@@ -6,6 +6,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AIRPORTS, getAirport } from "./config/airports.js";
 import { AirportPoller } from "./lib/pollers.js";
+import { loadAirportStatic, runwayThreshold } from "./lib/airportData.js";
+import { computeOccupancy } from "./lib/stands.js";
+import { routeBetweenPoints } from "./lib/taxigraph.js";
+import { project } from "./lib/projection.js";
 import { createFlightInfoProvider } from "./providers/flightInfo.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -45,10 +49,35 @@ app.get("/api/live/:icao", async (req, reply) => {
   await p.ensureFresh();
   const now = Date.now();
   const age = (at: number) => (at ? Math.round((now - at) / 1000) : null);
+  // Fase 2: ocupacion de stands cruzando aviones en tierra con la geometria.
+  const statik = await loadAirportStatic(geometryDir, cfg.icao);
+  const rawAircraft = p.adsb.data ?? [];
+  const groundPts = rawAircraft
+    .filter((a) => a.ground)
+    .map((a) => {
+      const [x, y] = project(a.lat, a.lon, cfg.lat, cfg.lon);
+      return { hex: a.hex, x, y };
+    });
+  const occ = computeOccupancy(statik.stands, groundPts);
+  const aircraft = rawAircraft.map((a) => ({
+    ...a,
+    stand: a.ground ? occ.byHex.get(a.hex) ?? null : null,
+  }));
   return {
     now,
     airport: cfg,
-    aircraft: p.adsb.data ?? [],
+    aircraft,
+    stands: {
+      total: statik.stands.length,
+      occupied: occ.occupied,
+      list: occ.list.map((s) => ({
+        ref: s.ref,
+        x: s.x,
+        y: s.y,
+        occupied: s.occupied,
+        hex: s.hex,
+      })),
+    },
     atis: p.atis.data
       ? {
           code: p.atis.data.code,
@@ -77,6 +106,71 @@ app.get("/api/live/:icao", async (req, reply) => {
       metar: { ageSec: age(p.metar.at), ok: p.metar.ok },
     },
   };
+});
+
+// Fase 2: ruta de rodaje predicha sobre el grafo de taxiways.
+// GET /api/taxi-route/:icao?fromLat=&fromLon=&to=dep|arr
+// Devuelve la polilinea en metros locales (mismo sistema que la geometria).
+app.get("/api/taxi-route/:icao", async (req, reply) => {
+  const { icao } = req.params as { icao: string };
+  const cfg = getAirport(icao);
+  if (!cfg) return reply.code(404).send({ error: "Aeropuerto no configurado" });
+  const q = req.query as { fromLat?: string; fromLon?: string; to?: string };
+  const fromLat = Number(q.fromLat);
+  const fromLon = Number(q.fromLon);
+  if (!Number.isFinite(fromLat) || !Number.isFinite(fromLon)) {
+    return reply.code(400).send({ error: "Faltan fromLat/fromLon validos" });
+  }
+  const mode = q.to === "arr" ? "arr" : "dep";
+  const statik = await loadAirportStatic(geometryDir, cfg.icao);
+  if (!statik.taxiGraph || !statik.taxiComponent) {
+    return reply.code(404).send({ error: "Grafo de taxiways no generado" });
+  }
+  const from = project(fromLat, fromLon, cfg.lat, cfg.lon);
+
+  let target: [number, number] | null = null;
+  let targetDesc: { type: string; runway?: string } = { type: mode };
+  if (mode === "arr") {
+    target = statik.apronCentroid;
+    targetDesc = { type: "arr" };
+  } else {
+    // Salida: se prueban todas las pistas de despegue del ATIS y gana la ruta
+    // mas corta; sin ATIS se cae a cualquier cabecera.
+    const p = pollers.get(cfg.icao)!;
+    await p.ensureFresh();
+    const departing = p.atis.data?.departing ?? [];
+    const candidates: { runway: string; pt: [number, number] }[] = [];
+    for (const d of departing) {
+      const pt = runwayThreshold(statik, d);
+      if (pt) candidates.push({ runway: d, pt });
+    }
+    if (!candidates.length) {
+      for (const r of statik.runways) {
+        candidates.push({ runway: r.ref, pt: r.start }, { runway: r.ref, pt: r.end });
+      }
+    }
+    let bestRoute = null as ReturnType<typeof routeBetweenPoints>;
+    let bestCand: { runway: string; pt: [number, number] } | null = null;
+    for (const c of candidates) {
+      const r = routeBetweenPoints(statik.taxiGraph, from, c.pt, statik.taxiComponent);
+      if (r && (!bestRoute || r.lengthM < bestRoute.lengthM)) {
+        bestRoute = r;
+        bestCand = c;
+      }
+    }
+    if (bestRoute && bestCand) {
+      return {
+        points: bestRoute.points,
+        lengthM: bestRoute.lengthM,
+        target: { type: "dep", runway: bestCand.runway },
+      };
+    }
+    return reply.code(422).send({ error: "Sin ruta posible en el grafo" });
+  }
+  if (!target) return reply.code(422).send({ error: "Sin destino de arribo definido" });
+  const route = routeBetweenPoints(statik.taxiGraph, from, target, statik.taxiComponent);
+  if (!route) return reply.code(422).send({ error: "Sin ruta posible en el grafo" });
+  return { points: route.points, lengthM: route.lengthM, target: targetDesc };
 });
 
 // En produccion sirve el build de la web (sin login, abierto en la LAN).

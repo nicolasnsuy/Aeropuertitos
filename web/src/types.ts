@@ -41,12 +41,52 @@ export interface LiveAircraft {
   vertRate: number | null;
   squawk: string | null;
   seenSec: number | null;
+  stand?: string | null;
+}
+
+export interface StandInfo {
+  ref: string | null;
+  x: number;
+  y: number;
+  occupied: boolean;
+  hex: string | null;
+}
+
+export interface NasrRunwayEnd {
+  end: string;
+  centerline: boolean;
+  tdz: boolean;
+  edgeLightsEnd: boolean | null;
+  als: string | null;
+  reil: boolean | null;
+  vgsi: string | null;
+  ils: string | null;
+}
+
+export interface NasrData {
+  icao: string;
+  source: string;
+  effectiveDate: string;
+  runways: {
+    id: string;
+    lengthFt: number | null;
+    widthFt: number | null;
+    edgeLights: string | null;
+    ends: NasrRunwayEnd[];
+  }[];
+}
+
+export interface TaxiRouteData {
+  points: [number, number][];
+  lengthM: number;
+  target: { type: string; runway?: string };
 }
 
 export interface LiveData {
   now: number;
   airport: AirportConfig;
   aircraft: LiveAircraft[];
+  stands?: { total: number; occupied: number; list: StandInfo[] };
   atis: {
     code: string | null;
     text: string;

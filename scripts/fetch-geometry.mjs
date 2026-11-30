@@ -102,3 +102,7 @@ await mkdir(outDir, { recursive: true });
 const outFile = path.join(outDir, `${icao}.json`);
 await writeFile(outFile, JSON.stringify(out));
 console.log(`Escrito ${outFile} (${(JSON.stringify(out).length / 1024).toFixed(0)} KB, ${features.length} features)`);
+
+// Paso companero (Fase 2): grafo de taxiways para rutas predichas.
+const { buildAndWrite } = await import("./build-taxi-graph.mjs");
+await buildAndWrite(icao);

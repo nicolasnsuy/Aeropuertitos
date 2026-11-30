@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AirportConfig, Geometry, LiveAircraft, LiveData } from "./types";
+import type { AirportConfig, Geometry, LiveAircraft, LiveData, NasrData, TaxiRouteData } from "./types";
+import { airlineForCallsign } from "./airlines";
 
 const R = 6371000;
 const DEG = Math.PI / 180;
@@ -51,6 +52,44 @@ function drawPlane(ctx: CanvasRenderingContext2D, size: number) {
   ctx.closePath();
 }
 
+// Salida y puesta del sol (algoritmo NOAA simplificado), en minutos UTC.
+// Regla de noche de la Fase 2: es de dia desde 30 min antes de la salida del
+// sol hasta 30 min despues de la puesta (aprox. el crepusculo civil); el
+// resto es noche.
+function sunMinutesUTC(date: Date, lat: number, lon: number): { sunrise: number; sunset: number } {
+  const start = Date.UTC(date.getUTCFullYear(), 0, 0);
+  const doy = Math.floor((date.getTime() - start) / 86400000);
+  const lngHour = lon / 15;
+  const calc = (isRise: boolean) => {
+    const t = doy + ((isRise ? 6 : 18) - lngHour) / 24;
+    const M = 0.9856 * t - 3.289;
+    let L = M + 1.916 * Math.sin(M * DEG) + 0.02 * Math.sin(2 * M * DEG) + 282.634;
+    L = ((L % 360) + 360) % 360;
+    let RA = Math.atan(0.91764 * Math.tan(L * DEG)) / DEG;
+    RA = ((RA % 360) + 360) % 360;
+    RA += Math.floor(L / 90) * 90 - Math.floor(RA / 90) * 90;
+    RA /= 15;
+    const sinDec = 0.39782 * Math.sin(L * DEG);
+    const cosDec = Math.cos(Math.asin(sinDec));
+    const cosH = (Math.cos(90.833 * DEG) - sinDec * Math.sin(lat * DEG)) / (cosDec * Math.cos(lat * DEG));
+    if (cosH > 1 || cosH < -1) return isRise ? 0 : 1439;
+    let H = Math.acos(cosH) / DEG;
+    if (isRise) H = 360 - H;
+    H /= 15;
+    const T = H + RA - 0.06571 * t - 6.622;
+    let UT = T - lngHour;
+    UT = ((UT % 24) + 24) % 24;
+    return UT * 60;
+  };
+  return { sunrise: calc(true), sunset: calc(false) };
+}
+
+function isNightAtAirport(cfg: AirportConfig, now = new Date()): boolean {
+  const { sunrise, sunset } = sunMinutesUTC(now, cfg.lat, cfg.lon);
+  const mins = now.getUTCHours() * 60 + now.getUTCMinutes();
+  return !(mins >= sunrise - 30 && mins <= sunset + 30);
+}
+
 function fmtAge(sec: number | null | undefined): string {
   if (sec == null) return "sin datos";
   if (sec < 5) return "ahora";
@@ -69,6 +108,10 @@ export default function App() {
   const [selectedHex, setSelectedHex] = useState<string | null>(null);
   const [follow, setFollow] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
+  const [nasr, setNasr] = useState<NasrData | null>(null);
+  const [mode, setMode] = useState<"auto" | "dia" | "noche">("auto");
+  const [nightTick, setNightTick] = useState(0);
+  const [taxiRoute, setTaxiRoute] = useState<TaxiRouteData | null>(null);
 
   const viewRef = useRef({ cx: 0, cy: 0, scale: 0.09 }); // centro en metros, px por metro
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -77,9 +120,33 @@ export default function App() {
   const selectedRef = useRef<string | null>(null);
   const followRef = useRef(false);
   const tvRef = useRef<{ hex: string | null; since: number }>({ hex: null, since: 0 });
+  const nightRef = useRef(false);
+  const routeRef = useRef<TaxiRouteData | null>(null);
+  const lightsRef = useRef<{ x: number; y: number; c: string; r: number }[]>([]);
   liveRef.current = live;
   selectedRef.current = selectedHex;
   followRef.current = follow;
+  routeRef.current = taxiRoute;
+
+  const cfgNow = airports.find((a) => a.icao === icao);
+  const night = mode === "noche" ? true : mode === "dia" ? false : cfgNow ? isNightAtAirport(cfgNow) : false;
+  nightRef.current = night;
+  void nightTick;
+
+  // Reloj para reevaluar el modo automatico dia/noche cada minuto
+  useEffect(() => {
+    const id = setInterval(() => setNightTick((t) => t + 1), 60000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Datos NASR (luces de pista) del aeropuerto elegido
+  useEffect(() => {
+    setNasr(null);
+    fetch(`/geometry/${icao}-nasr.json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setNasr)
+      .catch(() => setNasr(null));
+  }, [icao]);
 
   // Carga de aeropuertos y geometria
   useEffect(() => {
@@ -143,6 +210,63 @@ export default function App() {
     [live, selectedHex]
   );
 
+  // Ruta de rodaje predicha del avion seleccionado (solo en tierra).
+  // Regla: si esta en un stand o en movimiento va a la pista de despegue (dep);
+  // si esta detenido fuera de stand, va a la zona de terminales (arr).
+  const departingKey = live?.atis?.departing.join(",") ?? "";
+  useEffect(() => {
+    if (!selected || !selected.ground) {
+      setTaxiRoute(null);
+      return;
+    }
+    const to = selected.stand || (selected.speedKt ?? 0) > 2 ? "dep" : "arr";
+    let alive = true;
+    fetch(`/api/taxi-route/${icao}?fromLat=${selected.lat}&fromLon=${selected.lon}&to=${to}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (alive) setTaxiRoute(d); })
+      .catch(() => { if (alive) setTaxiRoute(null); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [icao, selected?.hex, selected?.ground, selected?.stand, departingKey]);
+
+  // Luces de pista precalculadas (borde cada 60 m, centerline cada 15 m si
+  // NASR dice que la pista lo tiene). Solo se dibujan de noche.
+  const lights = useMemo(() => {
+    if (!geometry || !nasr) return [] as { x: number; y: number; c: string; r: number }[];
+    const pts: { x: number; y: number; c: string; r: number }[] = [];
+    const nasrByRef = new Map<string, NasrData["runways"][number]>();
+    for (const r of nasr.runways) {
+      nasrByRef.set(r.id.toUpperCase(), r);
+      nasrByRef.set(r.id.split("/").reverse().join("/").toUpperCase(), r);
+    }
+    for (const f of geometry.features) {
+      if (f.kind !== "runway" || f.path.length < 2) continue;
+      const nr = f.ref ? nasrByRef.get(f.ref.toUpperCase()) : undefined;
+      const a = f.path[0];
+      const b = f.path[f.path.length - 1];
+      const dx = b[0] - a[0], dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 100) continue;
+      const ux = dx / len, uy = dy / len;
+      const nx = -uy, ny = ux;
+      const halfW = (f.width && f.width > 0 ? f.width : 45) / 2 + 3;
+      if (nr?.edgeLights) {
+        for (let d = 0; d <= len; d += 60) {
+          for (const s of [-1, 1]) {
+            pts.push({ x: a[0] + ux * d + nx * halfW * s, y: a[1] + uy * d + ny * halfW * s, c: "#ffd98a", r: 7 });
+          }
+        }
+      }
+      if (nr?.ends.some((e) => e.centerline)) {
+        for (let d = 7; d < len; d += 15) {
+          pts.push({ x: a[0] + ux * d, y: a[1] + uy * d, c: "#ffffff", r: 5 });
+        }
+      }
+    }
+    return pts;
+  }, [geometry, nasr]);
+  lightsRef.current = lights;
+
   // Loop de dibujo
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -158,7 +282,8 @@ export default function App() {
         canvas.width = W * dpr; canvas.height = H * dpr;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = "#b7c9a8";
+      const isNight = nightRef.current;
+      ctx.fillStyle = isNight ? "#243528" : "#b7c9a8";
       ctx.fillRect(0, 0, W, H);
 
       const view = viewRef.current;
@@ -193,10 +318,19 @@ export default function App() {
 
       // Geometria
       if (geometry) {
+        const NIGHT_STYLE: Record<string, { fill?: string; stroke?: string; width?: number }> = {
+          apron: { fill: "#4c4c45" },
+          terminal: { fill: "#5d594f", stroke: "#2c2c28" },
+          hangar: { fill: "#52504a", stroke: "#2c2c28" },
+          runway: { stroke: "#33373b", width: 45 },
+          taxiway: { stroke: "#40464a", width: 18 },
+          parking_position: { stroke: "#7e2d26", width: 2 },
+        };
+        const styleSet = isNight ? NIGHT_STYLE : KIND_STYLE;
         const order = ["apron", "taxiway", "runway", "terminal", "hangar", "parking_position"];
         const sorted = [...geometry.features].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
         for (const f of sorted) {
-          const st = KIND_STYLE[f.kind] || { stroke: "#999" };
+          const st = styleSet[f.kind] || { stroke: "#999" };
           ctx.beginPath();
           f.path.forEach(([x, y], i) => {
             const [sx, sy] = toScreen(x, y);
@@ -232,6 +366,68 @@ export default function App() {
         }
       }
 
+      // De noche: brillo verde de centerline de taxiways y luces de pista NASR
+      if (isNight && geometry) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(64, 255, 170, 0.20)";
+        ctx.lineWidth = 2;
+        ctx.lineCap = "round";
+        for (const f of geometry.features) {
+          if (f.kind !== "taxiway" || f.polygon) continue;
+          ctx.beginPath();
+          f.path.forEach(([x, y], i) => {
+            const [sx, sy] = toScreen(x, y);
+            if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+          });
+          ctx.stroke();
+        }
+        for (const p of lightsRef.current) {
+          const [sx, sy] = toScreen(p.x, p.y);
+          if (sx < -20 || sy < -20 || sx > W + 20 || sy > H + 20) continue;
+          const r = Math.max(1.6, p.r * view.scale);
+          ctx.globalAlpha = 0.22;
+          ctx.fillStyle = p.c;
+          ctx.beginPath(); ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2); ctx.fill();
+          ctx.globalAlpha = 0.95;
+          ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Stands: ocupados con marcador lleno, libres como puntos tenues
+      const standsList = liveRef.current?.stands?.list ?? [];
+      if (standsList.length && view.scale > 0.05) {
+        for (const s of standsList) {
+          const [sx, sy] = toScreen(s.x, s.y);
+          if (sx < -10 || sy < -10 || sx > W + 10 || sy > H + 10) continue;
+          if (s.occupied) {
+            ctx.fillStyle = "#e67e22";
+            ctx.strokeStyle = "#1d2733";
+            ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.arc(sx, sy, Math.max(3, 9 * view.scale), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          } else {
+            ctx.fillStyle = isNight ? "rgba(255,255,255,0.20)" : "rgba(29,39,51,0.20)";
+            ctx.beginPath(); ctx.arc(sx, sy, Math.max(1.5, 5 * view.scale), 0, Math.PI * 2); ctx.fill();
+          }
+        }
+      }
+
+      // Ruta de rodaje predicha del avion seleccionado (punteada, es estimacion)
+      const route = routeRef.current;
+      if (route && selectedRef.current) {
+        ctx.save();
+        ctx.strokeStyle = "#ffd54a";
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([9, 8]);
+        ctx.beginPath();
+        route.points.forEach(([x, y], i) => {
+          const [sx, sy] = toScreen(x, y);
+          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        });
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // Aviones interpolados
       const q = search.trim().toUpperCase();
       for (const t of tracksRef.current.values()) {
@@ -249,7 +445,8 @@ export default function App() {
         ctx.rotate(((a.track ?? 0) * Math.PI) / 180);
         ctx.globalAlpha = a.ground ? 0.65 : 1;
         drawPlane(ctx, size);
-        ctx.fillStyle = selectedRef.current === a.hex ? "#ffd54a" : "#ffffff";
+        const airline = airlineForCallsign(a.callsign);
+        ctx.fillStyle = selectedRef.current === a.hex ? "#ffd54a" : airline?.color ?? "#ffffff";
         ctx.fill();
         ctx.lineWidth = 1.2;
         ctx.strokeStyle = "#1d2733";
@@ -352,6 +549,15 @@ export default function App() {
           <div className="row"><span>Despegan</span><b>{live?.atis?.departing.join(", ") || "sin datos"}</b></div>
           <div className="row"><span>En el aire</span><b>{airborne}</b></div>
           <div className="row"><span>En tierra</span><b>{onGround}</b></div>
+          <div className="row"><span>Puertas ocupadas</span><b>{live?.stands ? `${live.stands.occupied} de ${live.stands.total}` : "sin datos"}</b></div>
+
+          <h2>Modo visual</h2>
+          <select value={mode} onChange={(e) => setMode(e.target.value as "auto" | "dia" | "noche")} aria-label="Modo dia/noche">
+            <option value="auto">Automático ({night ? "noche" : "día"} en {icao.replace(/^K/, "")})</option>
+            <option value="dia">Día</option>
+            <option value="noche">Noche</option>
+          </select>
+          {night && nasr && <p className="sub">Luces de pista según FAA NASR: borde {nasr.runways[0]?.edgeLights ?? ""} y centerline donde la pista lo tiene.</p>}
 
           <h2>Buscar</h2>
           <input type="text" placeholder="Callsign, matrícula o tipo..." value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -396,7 +602,23 @@ export default function App() {
           {selected && (
             <div className="detail">
               <h3>{selected.callsign || selected.reg || selected.hex}</h3>
+              {airlineForCallsign(selected.callsign) && (
+                <div className="row">
+                  <span>Aerolínea</span>
+                  <b>
+                    <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: airlineForCallsign(selected.callsign)!.color, marginRight: 5, border: "1px solid #1d2733" }} />
+                    {airlineForCallsign(selected.callsign)!.name}
+                  </b>
+                </div>
+              )}
               <div className="row"><span>Matrícula</span><b>{selected.reg ?? "?"}</b></div>
+              {selected.ground && <div className="row"><span>Stand/Puerta</span><b>{selected.stand ?? "fuera de stand"}</b></div>}
+              {selected.ground && taxiRoute && (
+                <div className="row">
+                  <span>Ruta predicha</span>
+                  <b>{Math.round(taxiRoute.lengthM)} m{taxiRoute.target.type === "dep" ? ` a pista ${taxiRoute.target.runway ?? ""}` : " a terminales"}</b>
+                </div>
+              )}
               <div className="row"><span>Tipo</span><b>{selected.type ?? "?"} {selected.desc ? `· ${selected.desc}` : ""}</b></div>
               <div className="row"><span>Año</span><b>{selected.year ?? "?"}</b></div>
               <div className="row"><span>Altitud</span><b>{selected.ground ? "en tierra" : `${selected.altFt ?? "?"} ft`}</b></div>
