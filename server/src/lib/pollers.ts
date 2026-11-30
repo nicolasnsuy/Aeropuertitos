@@ -1,0 +1,194 @@
+import { AirportConfig } from "../config/airports.js";
+import { parseAtis, ParsedAtis } from "./atis.js";
+
+export interface LiveAircraft {
+  hex: string;
+  callsign: string | null;
+  reg: string | null;
+  type: string | null;
+  desc: string | null;
+  year: number | null;
+  category: string | null;
+  lat: number;
+  lon: number;
+  altFt: number | null;
+  ground: boolean;
+  speedKt: number | null;
+  track: number | null;
+  vertRate: number | null;
+  squawk: string | null;
+  seenSec: number | null;
+}
+
+export interface AtisState extends ParsedAtis {
+  text: string;
+  time: string | null;
+  updatedAt: string | null;
+  fetchedAt: number;
+}
+
+export interface MetarState {
+  raw: string;
+  flightCategory: string | null;
+  windDir: number | null;
+  windKt: number | null;
+  gustKt: number | null;
+  visibility: string | null;
+  tempC: number | null;
+  altimeter: number | null;
+  fetchedAt: number;
+}
+
+interface FeedState<T> {
+  data: T | null;
+  at: number; // epoch ms de la ultima respuesta exitosa
+  ok: boolean;
+  fetching: Promise<void> | null;
+}
+
+export class AirportPoller {
+  adsb: FeedState<LiveAircraft[]> = { data: null, at: 0, ok: false, fetching: null };
+  atis: FeedState<AtisState> = { data: null, at: 0, ok: false, fetching: null };
+  metar: FeedState<MetarState> = { data: null, at: 0, ok: false, fetching: null };
+  private timers: NodeJS.Timeout[] = [];
+
+  constructor(private cfg: AirportConfig) {}
+
+  start() {
+    const loop = (ms: number, fn: () => Promise<void>) => {
+      const run = () => { fn().catch(() => {}); };
+      run();
+      this.timers.push(setInterval(run, ms));
+    };
+    loop(5000, () => this.fetchAdsb());
+    loop(60000, () => this.fetchAtis());
+    loop(300000, () => this.fetchMetar());
+  }
+
+  stop() { this.timers.forEach(clearInterval); }
+
+  private async fetchJson(url: string, timeoutMs = 10000): Promise<any> {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, headers: { "User-Agent": "Aeropuertitos/0.1 (uso interno)" } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  async fetchAdsb(): Promise<void> {
+    if (this.adsb.fetching) return this.adsb.fetching;
+    this.adsb.fetching = (async () => {
+      const { lat, lon, adsbRadiusNm } = this.cfg;
+      const urls = [
+        `https://opendata.adsb.fi/api/v3/lat/${lat}/lon/${lon}/dist/${adsbRadiusNm}`,
+        `https://api.adsb.lol/v2/point/${lat}/${lon}/${adsbRadiusNm}`,
+      ];
+      let lastErr: unknown = null;
+      for (const url of urls) {
+        try {
+          const data = await this.fetchJson(url);
+          const ac = Array.isArray(data?.ac) ? data.ac : [];
+          this.adsb.data = ac
+            .filter((a: any) => typeof a?.lat === "number" && typeof a?.lon === "number")
+            .map((a: any): LiveAircraft => {
+              const ground = a.alt_baro === "ground" || a.on_ground === true;
+              return {
+                hex: String(a.hex || ""),
+                callsign: a.flight ? String(a.flight).trim() : null,
+                reg: a.r ?? null,
+                type: a.t ?? null,
+                desc: a.desc ?? null,
+                year: a.year ? Number(a.year) : null,
+                category: a.category ?? null,
+                lat: a.lat,
+                lon: a.lon,
+                altFt: ground ? null : typeof a.alt_baro === "number" ? a.alt_baro : null,
+                ground,
+                speedKt: typeof a.gs === "number" ? a.gs : null,
+                track: typeof a.track === "number" ? a.track : null,
+                vertRate: typeof a.baro_rate === "number" ? a.baro_rate : null,
+                squawk: a.squawk ?? null,
+                seenSec: typeof a.seen === "number" ? a.seen : null,
+              };
+            });
+          this.adsb.at = Date.now();
+          this.adsb.ok = true;
+          return;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      this.adsb.ok = false;
+      if (lastErr) throw lastErr;
+    })().finally(() => { this.adsb.fetching = null; });
+    return this.adsb.fetching;
+  }
+
+  async fetchAtis(): Promise<void> {
+    if (this.atis.fetching) return this.atis.fetching;
+    this.atis.fetching = (async () => {
+      try {
+        const data = await this.fetchJson(`https://atis.info/api/${this.cfg.icao}`);
+        const rec = Array.isArray(data) ? data[0] : null;
+        if (!rec?.datis) throw new Error("ATIS vacio");
+        const parsed = parseAtis(rec.datis);
+        this.atis.data = {
+          ...parsed,
+          code: rec.code ?? parsed.code,
+          text: rec.datis,
+          time: rec.time ?? null,
+          updatedAt: rec.updatedAt ?? null,
+          fetchedAt: Date.now(),
+        };
+        this.atis.at = Date.now();
+        this.atis.ok = true;
+      } catch (e) {
+        this.atis.ok = false;
+        throw e;
+      }
+    })().finally(() => { this.atis.fetching = null; });
+    return this.atis.fetching;
+  }
+
+  async fetchMetar(): Promise<void> {
+    if (this.metar.fetching) return this.metar.fetching;
+    this.metar.fetching = (async () => {
+      try {
+        const data = await this.fetchJson(
+          `https://aviationweather.gov/api/data/metar?ids=${this.cfg.icao}&format=json`
+        );
+        const rec = Array.isArray(data) ? data[0] : null;
+        if (!rec) throw new Error("METAR vacio");
+        this.metar.data = {
+          raw: rec.rawOb ?? "",
+          flightCategory: rec.fltCat ?? null,
+          windDir: typeof rec.wdir === "number" ? rec.wdir : null,
+          windKt: typeof rec.wspd === "number" ? rec.wspd : null,
+          gustKt: typeof rec.wgst === "number" ? rec.wgst : null,
+          visibility: rec.visib != null ? String(rec.visib) : null,
+          tempC: typeof rec.temp === "number" ? rec.temp : null,
+          altimeter: typeof rec.altim === "number" ? rec.altim : null,
+          fetchedAt: Date.now(),
+        };
+        this.metar.at = Date.now();
+        this.metar.ok = true;
+      } catch (e) {
+        this.metar.ok = false;
+        throw e;
+      }
+    })().finally(() => { this.metar.fetching = null; });
+    return this.metar.fetching;
+  }
+
+  async ensureFresh() {
+    const jobs: Promise<void>[] = [];
+    if (!this.adsb.at) jobs.push(this.fetchAdsb().catch(() => {}));
+    if (!this.atis.at) jobs.push(this.fetchAtis().catch(() => {}));
+    if (!this.metar.at) jobs.push(this.fetchMetar().catch(() => {}));
+    await Promise.all(jobs);
+  }
+}

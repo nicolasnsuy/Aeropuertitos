@@ -1,0 +1,17 @@
+# Despliegue en Coolify (Raspberry Pi)
+
+Aeropuertitos no tiene login ni contraseñas: queda abierto en la red local.
+
+1. En Coolify: **+ New Resource → Application → Public Repository**.
+2. Pegar la URL del repo: `https://github.com/nicolasnsuy/Aeropuertitos` y elegir la rama `main`.
+3. Build Pack: **Dockerfile** (Coolify lo detecta solo; el repo ya trae `Dockerfile` y `docker-compose.yml`).
+4. Puerto expuesto: **8080**.
+5. Variables de entorno: ninguna obligatoria. Opcional: `AEROAPI_KEY` si algún día se quiere info de vuelo de FlightAware.
+6. **Deploy**. La primera build tarda unos minutos en la Pi (instala dependencias y compila web + server).
+7. Abrir la URL que asigne Coolify (o `http://<ip-de-la-pi>:8080` si se publica el puerto) y verificar que se vea el mapa de IAD con aviones en vivo.
+
+Notas:
+
+- La app necesita salida a internet desde la Pi para consultar adsb.fi, atis.info y aviationweather.gov. El mapa en sí es geometría local (OpenStreetMap ya procesada y commiteada), así que el dibujo anda aunque un feed se caiga.
+- Para sumar un aeropuerto: agregar la entrada en `server/src/config/airports.ts`, correr `node scripts/fetch-geometry.mjs <ICAO>` y redeploy.
+- Sin base de datos, sin volúmenes, sin estado: se puede borrar y redeployar sin perder nada.

@@ -1,0 +1,69 @@
+export interface AirportConfig {
+  icao: string;
+  iata: string;
+  name: string;
+  lat: number;
+  lon: number;
+  adsbRadiusNm: number;
+  timezone: string;
+}
+
+export interface GeoFeature {
+  kind: string;
+  ref: string | null;
+  name: string | null;
+  width: number | null;
+  path: [number, number][];
+  polygon: boolean;
+}
+
+export interface Geometry {
+  icao: string;
+  origin: { lat: number; lon: number };
+  osmTimestamp: string | null;
+  features: GeoFeature[];
+}
+
+export interface LiveAircraft {
+  hex: string;
+  callsign: string | null;
+  reg: string | null;
+  type: string | null;
+  desc: string | null;
+  year: number | null;
+  category: string | null;
+  lat: number;
+  lon: number;
+  altFt: number | null;
+  ground: boolean;
+  speedKt: number | null;
+  track: number | null;
+  vertRate: number | null;
+  squawk: string | null;
+  seenSec: number | null;
+}
+
+export interface LiveData {
+  now: number;
+  airport: AirportConfig;
+  aircraft: LiveAircraft[];
+  atis: {
+    code: string | null;
+    text: string;
+    time: string | null;
+    landing: string[];
+    departing: string[];
+    updatedAt: string | null;
+  } | null;
+  metar: {
+    raw: string;
+    flightCategory: string | null;
+    windDir: number | null;
+    windKt: number | null;
+    gustKt: number | null;
+    visibility: string | null;
+    tempC: number | null;
+    altimeter: number | null;
+  } | null;
+  feeds: Record<string, { ageSec: number | null; ok: boolean }>;
+}
