@@ -26,9 +26,24 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { GeoFeature, StandInfo } from "../types";
 import type { PrecompBuilding } from "../buildings";
-import { TILT_FACTOR, type ViewState } from "../view";
+import { TILT_FACTOR, screenToWorld, type ViewState } from "../view";
 import { prefixForCallsign, resolveLivery } from "../liveries";
 import { groundExtent, texturePlan, type GroundExtent } from "./groundTexture";
+import {
+  TILE_BLEED_M,
+  TILE_SIZE_M,
+  TILE_Y_OFFSET_M,
+  TileLru,
+  expandRect,
+  nextTilesActive,
+  parseTileKey,
+  tileCanvasPlan,
+  tileRangeForRect,
+  tileRect,
+  tileUvTransform,
+  visibleTileKeys,
+  type TileRange,
+} from "./groundTiles";
 import { geometryKey, modelParams, type ModelParams } from "./modelParams";
 import { TIER_PARAMS, type TierParams } from "../quality";
 import {
@@ -84,6 +99,10 @@ export interface GlBridge {
   getSelectedHex(): string | null;
   getAircraft(): GlAircraftState[];
   renderGroundCanvas(night: boolean, extent: GroundExtent): HTMLCanvasElement | null;
+  // Fase 8.2: render de UNA region arbitraria del suelo a la resolucion
+  // pedida (para los tiles de alta resolucion). Mismo dibujo que la
+  // textura base, recortado al rectangulo. null si no se pudo renderizar.
+  renderGroundCanvasRegion(night: boolean, rect: GroundExtent, ppm: number): HTMLCanvasElement | null;
   // Fase 6: parametros del escalon de calidad vigente (pixelRatio,
   // sombras, tope de FPS, resolucion de textura). El renderer los lee por
   // frame y aplica solo cuando cambian.
@@ -157,6 +176,23 @@ export class GlRenderer {
   private hemi: THREE.HemisphereLight;
   private sun: THREE.DirectionalLight;
   private groundMesh: THREE.Mesh | null = null;
+  // Fase 8.2: tiles de suelo de alta resolucion (ver groundTiles.ts).
+  // El grupo cuelga de la escena sobre el plano base; cada tile es un
+  // plano con su propia textura, generado perezosamente (maximo 1 por
+  // frame) y residente segun la LRU con el tope del escalon de calidad.
+  private tileGroup = new THREE.Group();
+  private tileMeshes = new Map<
+    string,
+    { mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; tex: THREE.CanvasTexture }
+  >();
+  private tileLru = new TileLru();
+  private tileQueue: string[] = [];
+  private tileFailed = new Set<string>();
+  private tilesActive = false;
+  private tileError = false;
+  private basePpm = 0;
+  private tileGridRange: TileRange | null = null;
+  private tileGeo: THREE.PlaneGeometry | null = null;
   private underMesh: THREE.Mesh;
   private buildingsMesh: THREE.Mesh | null = null;
   private roofMat = new THREE.MeshStandardMaterial({ color: "#f0ead9", roughness: 0.95 });
@@ -225,6 +261,9 @@ export class GlRenderer {
     this.underMesh.position.y = -0.6;
     this.scene.add(this.underMesh);
     this.disposables.push(underGeo);
+
+    this.tileGroup.visible = false;
+    this.scene.add(this.tileGroup);
 
     const ringGeo = new THREE.RingGeometry(0.86, 1, 48);
     this.ring = new THREE.Mesh(
@@ -325,6 +364,11 @@ export class GlRenderer {
     }
     for (const b of this.bridges.values()) this.scene.remove(b.group);
     this.bridges.clear();
+    this.clearTiles();
+    if (this.tileGeo) {
+      this.tileGeo.dispose();
+      this.tileGeo = null;
+    }
     for (const d of this.disposables) {
       try { d.dispose(); } catch { /* ya liberado */ }
     }
@@ -348,7 +392,7 @@ export class GlRenderer {
     const q = this.bridge.getQuality();
     const sig = [
       q.pixelRatioCap, q.shadowMapSize, q.fpsCap, q.groundTextureMaxPx,
-      q.fullLodCap, q.envReflections, q.strobes,
+      q.fullLodCap, q.envReflections, q.strobes, q.groundTileCap,
     ].join("|");
     if (sig === this.qualitySig) return;
     this.qualitySig = sig;
@@ -432,6 +476,11 @@ export class GlRenderer {
     if (sig === this.sceneSig) return;
     this.sceneSig = sig;
     this.night = night;
+    // Fase 8.2: cualquier cambio de escena (aeropuerto, paleta, tope de
+    // textura) invalida TODOS los tiles: se descartan y se regeneran
+    // perezosamente con la paleta y la base nuevas.
+    this.clearTiles();
+    this.tileError = false;
     this.buildGround(features, night);
     this.buildBuildings(night);
     this.buildLights(lights);
@@ -448,10 +497,18 @@ export class GlRenderer {
       this.groundMesh = null;
     }
     const extent = groundExtent(features);
+    this.basePpm = 0;
+    this.tileGridRange = null;
     if (!extent) return;
     const plan = texturePlan(extent, this.bridge.getQuality().groundTextureMaxPx);
     const canvas = this.bridge.renderGroundCanvas(night, extent);
     if (!canvas) return;
+    // Fase 8.2: la resolucion de esta base manda la histeresis de los
+    // tiles, y su extension acota la grilla (fuera no se generan tiles:
+    // serian pasto puro sin informacion). Se publica solo si la base
+    // existe: sin plano base no hay tiles flotando sobre el pasto.
+    this.basePpm = plan.ppm;
+    this.tileGridRange = tileRangeForRect(extent);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
@@ -467,6 +524,158 @@ export class GlRenderer {
     mesh.receiveShadow = true;
     this.scene.add(mesh);
     this.groundMesh = mesh;
+  }
+
+  // ---------- tiles de suelo de alta resolucion (Fase 8.2) ----------
+
+  private clearTiles(): void {
+    for (const { mesh, mat, tex } of this.tileMeshes.values()) {
+      this.tileGroup.remove(mesh);
+      mat.dispose();
+      tex.dispose();
+    }
+    this.tileMeshes.clear();
+    this.tileLru.clear();
+    this.tileQueue = [];
+    this.tileFailed.clear();
+    this.tilesActive = false;
+    this.tileGroup.visible = false;
+  }
+
+  private evictTile(key: string): void {
+    const entry = this.tileMeshes.get(key);
+    if (!entry) return;
+    this.tileGroup.remove(entry.mesh);
+    entry.mat.dispose();
+    entry.tex.dispose();
+    this.tileMeshes.delete(key);
+    this.tileLru.remove(key);
+  }
+
+  // Genera UN tile: pide al bridge el canvas de su rectangulo expandido
+  // por el sangrado y lo monta como plano sobre la base. Cualquier fallo
+  // marca la clave como fallida (no se reintenta hasta el proximo cambio
+  // de escena) y la base sigue visible debajo: nunca un hueco.
+  private generateTile(key: string): void {
+    const parsed = parseTileKey(key);
+    if (!parsed) return;
+    try {
+      const rect = tileRect(parsed.i, parsed.j);
+      const plan = tileCanvasPlan();
+      const canvas = this.bridge.renderGroundCanvasRegion(
+        this.night,
+        expandRect(rect, TILE_BLEED_M),
+        plan.ppm
+      );
+      if (!canvas) {
+        this.tileFailed.add(key);
+        return;
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+      const uv = tileUvTransform();
+      tex.repeat.set(uv.repeat, uv.repeat);
+      tex.offset.set(uv.offset, uv.offset);
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 1,
+        metalness: 0,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      if (!this.tileGeo) this.tileGeo = new THREE.PlaneGeometry(TILE_SIZE_M, TILE_SIZE_M);
+      const mesh = new THREE.Mesh(this.tileGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(
+        (rect.minX + rect.maxX) / 2,
+        TILE_Y_OFFSET_M,
+        -(rect.minY + rect.maxY) / 2
+      );
+      mesh.receiveShadow = true;
+      this.tileGroup.add(mesh);
+      this.tileMeshes.set(key, { mesh, mat, tex });
+      this.tileLru.touch(key);
+    } catch {
+      this.tileFailed.add(key);
+    }
+  }
+
+  // Por frame: decide si los tiles estan activos (histeresis contra la
+  // resolucion de la base), encola los que faltan para la huella visible
+  // y genera a lo sumo UNO (el render 2D de un tile es trabajo de CPU:
+  // repartirlo en frames evita tirones al hacer zoom). Debajo siempre
+  // queda la textura base, asi que un tile que todavia no llego no se
+  // nota como hueco, solo como zona menos nitida por unos frames.
+  private updateTiles(view: ViewState, W: number, H: number): void {
+    if (this.tileError) return;
+    try {
+      const cap = this.bridge.getQuality().groundTileCap;
+      if (cap <= 0 || !(this.basePpm > 0) || !this.tileGridRange) {
+        this.tilesActive = false;
+        this.tileGroup.visible = false;
+        this.tileQueue = [];
+        return;
+      }
+      this.tilesActive = nextTilesActive(this.tilesActive, view.scale, this.basePpm);
+      if (!this.tilesActive) {
+        this.tileGroup.visible = false;
+        this.tileQueue = [];
+        return;
+      }
+      // Huella visible sobre el suelo: las esquinas de pantalla llevadas
+      // a mundo con la proyeccion compartida (la camara GL la reproduce
+      // exacta, ver updateCamera).
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const [sx, sy] of [[0, 0], [W, 0], [0, H], [W, H]] as const) {
+        const [wx, wy] = screenToWorld(sx, sy, view, W, H);
+        if (wx < minX) minX = wx;
+        if (wx > maxX) maxX = wx;
+        if (wy < minY) minY = wy;
+        if (wy > maxY) maxY = wy;
+      }
+      const grid = this.tileGridRange;
+      const needed = visibleTileKeys({ minX, maxX, minY, maxY }).filter((k) => {
+        const p = parseTileKey(k);
+        return (
+          p !== null &&
+          p.i >= grid.i0 && p.i <= grid.i1 &&
+          p.j >= grid.j0 && p.j <= grid.j1
+        );
+      });
+      const target = needed.slice(0, cap);
+      const targetSet = new Set(target);
+      this.tileGroup.visible = this.tileMeshes.size > 0 || target.length > 0;
+      for (const key of target) {
+        if (this.tileMeshes.has(key)) {
+          this.tileLru.touch(key);
+        } else if (!this.tileFailed.has(key) && !this.tileQueue.includes(key)) {
+          this.tileQueue.push(key);
+        }
+      }
+      // Generacion perezosa: 1 tile por frame como maximo.
+      while (this.tileQueue.length) {
+        const key = this.tileQueue.shift()!;
+        if (!targetSet.has(key) || this.tileMeshes.has(key)) continue;
+        this.generateTile(key);
+        break;
+      }
+      // Desalojo LRU por encima del tope del escalon, protegiendo el
+      // conjunto vigente. Los residentes fuera de la huella quedan
+      // visibles (al panear aparecen al instante) hasta que el tope
+      // obliga a soltarlos.
+      for (const key of this.tileLru.evictable(cap, targetSet)) {
+        this.evictTile(key);
+      }
+    } catch (err) {
+      // Los tiles son un realce de nitidez, nunca un requisito: ante un
+      // error inesperado se apagan hasta el proximo cambio de escena y
+      // la vista sigue con la textura base.
+      console.warn("[Aeropuertitos] Tiles de suelo desactivados por error:", err);
+      this.tileError = true;
+      this.clearTiles();
+    }
   }
 
   private buildBuildings(night: boolean): void {
@@ -736,6 +945,7 @@ export class GlRenderer {
     const view = this.bridge.getView();
     this.updateCamera(view, W, H);
     this.updateSun(view);
+    this.updateTiles(view, W, H);
 
     const snapshot = this.bridge.getAircraft();
     const byHex = this.byHex;

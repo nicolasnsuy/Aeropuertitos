@@ -887,6 +887,52 @@ export default function App() {
         drawGroundLayer(g, airportsNow, treesRef.current, view, plan.widthPx, plan.heightPx, night, false);
         return c;
       },
+      // Fase 8.2: un tile de suelo de alta resolucion es ESTE mismo
+      // render 2D recortado a un rectangulo chico a ~2,5 px/m. Las
+      // compuertas de zoom del dibujo se evaluan contra la escala del
+      // tile (effScaleOf con tilt:false = ppm), asi que en el tile
+      // aparecen las marcas y rotulos de zoom cercano: designadores y
+      // marcas de pista, centerlines y letras de taxiway. Las features
+      // se filtran por bbox contra el rectangulo (expandido 90 m: un
+      // trazo ancho o un rotulo anclado cerca del borde puede nacer
+      // fuera y cruzar) para no recorrer las ~8000 features del
+      // aeropuerto por cada tile.
+      renderGroundCanvasRegion: (night: boolean, rect: GroundExtent, ppm: number) => {
+        const airportsNow = sceneAirportsRef.current;
+        if (!airportsNow.length) return null;
+        const widthPx = Math.max(1, Math.round((rect.maxX - rect.minX) * ppm));
+        const heightPx = Math.max(1, Math.round((rect.maxY - rect.minY) * ppm));
+        const c = document.createElement("canvas");
+        c.width = widthPx;
+        c.height = heightPx;
+        const g = c.getContext("2d");
+        if (!g) return null;
+        const MARGIN = 90;
+        const filtered = airportsNow.map((ap) => ({
+          ...ap,
+          features: ap.features.filter((f) => {
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (const [x, y] of f.path) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+            return (
+              maxX >= rect.minX - MARGIN && minX <= rect.maxX + MARGIN &&
+              maxY >= rect.minY - MARGIN && minY <= rect.maxY + MARGIN
+            );
+          }),
+        }));
+        const view: ViewState = {
+          cx: (rect.minX + rect.maxX) / 2,
+          cy: (rect.minY + rect.maxY) / 2,
+          scale: ppm,
+          tilt: false,
+        };
+        drawGroundLayer(g, filtered, treesRef.current, view, widthPx, heightPx, night, false);
+        return c;
+      },
     };
   }
 

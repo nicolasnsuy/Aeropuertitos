@@ -45,6 +45,9 @@ export interface TierParams {
   envReflections: boolean;
   // Fase 8.1: strobes de punta de ala en WebGL.
   strobes: boolean;
+  // Fase 8.2: tope de tiles de suelo de alta resolucion residentes en el
+  // WebGL (LRU). 0 en Baja = tiles apagados, solo la textura base.
+  groundTileCap: number;
 }
 
 export const TIER_PARAMS: Record<QualityTier, TierParams> = {
@@ -59,6 +62,7 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     fullLodCap: 25,
     envReflections: true,
     strobes: true,
+    groundTileCap: 24,
   },
   media: {
     pixelRatioCap: 1.5,
@@ -71,6 +75,7 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     fullLodCap: 12,
     envReflections: true,
     strobes: true,
+    groundTileCap: 14,
   },
   baja: {
     pixelRatioCap: 1,
@@ -83,6 +88,7 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     fullLodCap: -1,
     envReflections: false,
     strobes: false,
+    groundTileCap: 0,
   },
 };
 

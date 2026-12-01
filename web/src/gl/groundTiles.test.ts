@@ -1,0 +1,186 @@
+import { describe, expect, it } from "vitest";
+import {
+  TILE_SIZE_M,
+  TileLru,
+  expandRect,
+  nextTilesActive,
+  parseTileKey,
+  tileCanvasPlan,
+  tileKey,
+  tileRangeForRect,
+  tileRect,
+  tileUvTransform,
+  visibleTileKeys,
+} from "./groundTiles";
+
+describe("tileRect / tileKey", () => {
+  it("el tile (0,0) cubre [0,600) x [0,600) y los negativos van hacia -size", () => {
+    expect(tileRect(0, 0)).toEqual({ minX: 0, maxX: 600, minY: 0, maxY: 600 });
+    expect(tileRect(-1, -2)).toEqual({ minX: -600, maxX: 0, minY: -1200, maxY: -600 });
+    expect(tileRect(3, 1)).toEqual({ minX: 1800, maxX: 2400, minY: 600, maxY: 1200 });
+  });
+
+  it("key y parse son inversos, tambien con negativos", () => {
+    expect(parseTileKey(tileKey(-3, 7))).toEqual({ i: -3, j: 7 });
+    expect(parseTileKey("basura")).toBeNull();
+    expect(parseTileKey("1,2,3")).toBeNull();
+  });
+});
+
+describe("tileRangeForRect", () => {
+  it("rectangulo dentro de un solo tile", () => {
+    const r = tileRangeForRect({ minX: 100, maxX: 200, minY: 100, maxY: 200 });
+    expect(r).toEqual({ i0: 0, i1: 0, j0: 0, j1: 0 });
+  });
+
+  it("coordenadas negativas: floor ubica el tile correcto", () => {
+    // x=-1 ya es el tile -1 ([-600,0)); un rect que cruza el origen
+    // toca los tiles -1 y 0.
+    const r = tileRangeForRect({ minX: -1, maxX: 1, minY: -601, maxY: -599 });
+    expect(r.i0).toBe(-1);
+    expect(r.i1).toBe(0);
+    expect(r.j0).toBe(-2); // -601 cae en [-1200,-600)
+    expect(r.j1).toBe(-1); // -599 cae en [-600,0)
+  });
+
+  it("el borde maximo es inclusivo: maxX sobre la grilla incluye el siguiente", () => {
+    const r = tileRangeForRect({ minX: 0, maxX: 600, minY: 0, maxY: 599 });
+    expect(r.i1).toBe(1);
+    expect(r.j1).toBe(0);
+  });
+
+  it("un rectangulo grande cubre el rango esperado (grilla de IAD aprox)", () => {
+    // Extension base de IAD ~5200 x 7650 m corrida al negativo: al
+    // cruzar el origen y caer entre lineas de grilla, el conteo es el
+    // de los tiles intersectados, no ancho/600 redondeado.
+    const r = tileRangeForRect({ minX: -2600, maxX: 2600, minY: -3800, maxY: 3850 });
+    expect(r.i0).toBe(-5); // -2600 cae en [-3000,-2400)
+    expect(r.i1).toBe(4); // 2600 cae en [2400,3000)
+    expect(r.i1 - r.i0 + 1).toBe(10);
+    expect(r.j0).toBe(-7); // -3800 cae en [-4200,-3600)
+    expect(r.j1).toBe(6);
+    expect(r.j1 - r.j0 + 1).toBe(14);
+  });
+});
+
+describe("visibleTileKeys", () => {
+  it("sin margen devuelve solo los tiles de la huella, centro primero", () => {
+    const keys = visibleTileKeys({ minX: 250, maxX: 350, minY: 250, maxY: 350 }, TILE_SIZE_M, 0);
+    expect(keys).toEqual(["0,0"]);
+  });
+
+  it("con margen 1 agrega el anillo completo (3x3)", () => {
+    const keys = visibleTileKeys({ minX: 250, maxX: 350, minY: 250, maxY: 350 }, TILE_SIZE_M, 1);
+    expect(keys.length).toBe(9);
+    expect(keys[0]).toBe("0,0"); // el central primero
+    expect(new Set(keys).size).toBe(9);
+    expect(keys).toContain("-1,-1");
+    expect(keys).toContain("1,1");
+  });
+
+  it("ordena por distancia al centro de la huella", () => {
+    // Huella de 2 tiles en X x 1 en Y (maximos apenas adentro de la
+    // grilla para no disparar la inclusion del borde).
+    const keys = visibleTileKeys({ minX: 0, maxX: 1199, minY: 0, maxY: 599 }, TILE_SIZE_M, 0);
+    expect(new Set(keys)).toEqual(new Set(["0,0", "1,0"]));
+    const keys2 = visibleTileKeys({ minX: 100, maxX: 700, minY: 100, maxY: 500 }, TILE_SIZE_M, 0);
+    expect(keys2[0]).toBe("0,0"); // centro de huella (400,300), mas cerca de (300,300)
+  });
+});
+
+describe("nextTilesActive (histeresis)", () => {
+  const basePpm = 0.535; // IAD en Alta
+
+  it("inactivo: entra solo por encima de 1,1x la base", () => {
+    expect(nextTilesActive(false, basePpm * 1.05, basePpm)).toBe(false);
+    expect(nextTilesActive(false, basePpm * 1.1, basePpm)).toBe(false);
+    expect(nextTilesActive(false, basePpm * 1.2, basePpm)).toBe(true);
+  });
+
+  it("activo: se mantiene en la banda y sale por debajo de 0,95x", () => {
+    expect(nextTilesActive(true, basePpm * 1.05, basePpm)).toBe(true);
+    expect(nextTilesActive(true, basePpm * 0.96, basePpm)).toBe(true);
+    expect(nextTilesActive(true, basePpm * 0.9, basePpm)).toBe(false);
+  });
+
+  it("sin base valida nunca activa", () => {
+    expect(nextTilesActive(false, 2, 0)).toBe(false);
+    expect(nextTilesActive(true, 2, -1)).toBe(false);
+    expect(nextTilesActive(true, 0, basePpm)).toBe(false);
+  });
+});
+
+describe("tileCanvasPlan", () => {
+  it("a 0,4 m/px el tile de 600 m + sangrado da 1540 px y 2,5 px/m", () => {
+    const p = tileCanvasPlan();
+    expect(p.regionM).toBe(616);
+    expect(p.canvasPx).toBe(1540);
+    expect(p.ppm).toBeCloseTo(2.5);
+    expect(p.metersPerPixel).toBeCloseTo(0.4);
+  });
+
+  it("el tope de canvas manda si la region no entra", () => {
+    const p = tileCanvasPlan(600, 8, 2.5, 1000);
+    expect(p.canvasPx).toBe(1000);
+    expect(p.ppm).toBeCloseTo(1000 / 616);
+  });
+});
+
+describe("tileUvTransform (sangrado)", () => {
+  it("repeat y offset son la fraccion simetrica del sangrado", () => {
+    const t = tileUvTransform(600, 8);
+    expect(t.repeat).toBeCloseTo(600 / 616);
+    expect(t.offset).toBeCloseTo(8 / 616);
+    // La subregion util termina donde empieza el sangrado del otro lado.
+    expect(t.offset + t.repeat).toBeCloseTo(1 - 8 / 616);
+  });
+
+  it("sin sangrado es la identidad", () => {
+    expect(tileUvTransform(600, 0)).toEqual({ repeat: 1, offset: 0 });
+  });
+});
+
+describe("expandRect", () => {
+  it("expande simetrico", () => {
+    expect(expandRect({ minX: 0, maxX: 600, minY: 0, maxY: 600 }, 8)).toEqual({
+      minX: -8, maxX: 608, minY: -8, maxY: 608,
+    });
+  });
+});
+
+describe("TileLru", () => {
+  it("touch reordena: el tocado queda como mas nuevo", () => {
+    const lru = new TileLru();
+    lru.touch("a");
+    lru.touch("b");
+    lru.touch("c");
+    lru.touch("a");
+    expect(lru.size).toBe(3);
+    // Orden de viejo a nuevo: b, c, a. Con tope 2 sobra el mas viejo.
+    expect(lru.evictable(2, new Set())).toEqual(["b"]);
+  });
+
+  it("evictable respeta el tope y saltea protegidos", () => {
+    const lru = new TileLru();
+    for (const k of ["a", "b", "c", "d"]) lru.touch(k);
+    expect(lru.evictable(4, new Set())).toEqual([]);
+    expect(lru.evictable(2, new Set())).toEqual(["a", "b"]);
+    // Si el mas viejo esta protegido, desaloja el siguiente.
+    expect(lru.evictable(3, new Set(["a"]))).toEqual(["b"]);
+    // Todo protegido: no desaloja nada aunque supere el tope.
+    expect(lru.evictable(1, new Set(["a", "b", "c", "d"]))).toEqual([]);
+  });
+
+  it("remove y clear mantienen el estado consistente", () => {
+    const lru = new TileLru();
+    lru.touch("a");
+    lru.touch("b");
+    lru.remove("a");
+    expect(lru.has("a")).toBe(false);
+    expect(lru.size).toBe(1);
+    lru.remove("inexistente");
+    expect(lru.size).toBe(1);
+    lru.clear();
+    expect(lru.size).toBe(0);
+  });
+});

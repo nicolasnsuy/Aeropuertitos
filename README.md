@@ -234,8 +234,19 @@ La textura lateral se dibuja en un espacio lógico compartido y sale a 2048×512
 1. El tipo y su tamaño van en `AIRCRAFT_SIZES` (`web/src/aircraftTypes.ts`).
 2. Si su forma difiere del genérico de su familia: perfil en `PROFILE_BY_TYPE`, winglet en `WINGLET_BY_TYPE` y radio de góndola en `NACELLE_RADIUS` (`web/src/gl/modelParams.ts`). Sin eso, hereda el perfil genérico de su familia y se ve razonable igual.
 
-## Ideas para la Fase 8 (siguientes)
+## Fase 8.2 (hecha): nitidez del suelo por zonas (tiles)
 
-- Fase 8.2: nitidez del suelo por zonas (la textura única de 4096 px ablanda al acercar).
+La textura base única (lado largo capado: IAD 1,87 m/px, DCA 0,91 m/px) se ablandaba al acercar: marcas de pista, líneas de plataforma y rotulación salían borrosas en la vista WebGL. La 8.2 superpone **tiles de alta resolución** solo donde la cámara está cerca (`web/src/gl/groundTiles.ts`, lógica pura testeada; meshes en `gl/renderer.ts`; render de cada región en App vía el bridge, reutilizando `drawGroundLayer` sin duplicar código de dibujo):
+
+- **Grilla**: tiles cuadrados de 600 m × 600 m anclados al origen del marco local. La grilla que cubre la extensión del campo es de 10 × 14 tiles en IAD (140) y 7 × 6 en DCA (42), pero solo se generan los visibles.
+- **Resolución**: cada tile se renderiza a **0,4 m/px** (canvas de 1540 px con sangrado), unas 4,7× más fino que la base de IAD (1,87 m/px) y 2,3× que la de DCA (0,91 m/px). Las compuertas de zoom del dibujo se evalúan a la escala del tile, así que en el tile aparecen las marcas de zoom cercano con filo: designadores y marcas de pista, centerlines y letras de taxiway.
+- **Dos niveles con histéresis**: la base sigue siendo el fondo de todo (fuera de los tiles nunca hay vacío). Los tiles se activan cuando la escala de pantalla supera 1,1× la resolución de la base y se desactivan recién por debajo de 0,95×, para no parpadear al borde del zoom.
+- **Generación perezosa + LRU**: los tiles se generan bajo demanda, **máximo 1 por frame** (debajo queda la base, así que un tile que aún no llegó se ve solo menos nítido por unos frames), para la huella visible más un anillo de margen, ordenados del centro hacia afuera. Residencia con LRU según el escalón de Calidad: **Alta hasta 24 tiles, Media hasta 14, Baja tiles apagados** (solo base). La paleta día/noche o el cambio de aeropuerto invalidan todos los tiles; los desalojados liberan su textura.
+- **Costuras**: cada tile se renderiza expandido 8 m por lado (sangrado) y la UV del plano se inseta en la misma proporción, así el filtrado en los bordes muestrea píxeles reales y no aparecen líneas entre tiles. Los planos van 15 cm sobre la base con `polygonOffset`, anisotropía hasta 8, y el mismo espacio de color que la base (mismo dibujo y paleta: el tono coincide, también de noche). Las luces NASR no van en la textura: en WebGL son puntos three.js a 1,4 m de altura, por encima de los tiles, sin doble dibujo.
+- **Defensivo**: si un tile falla al generarse, esa zona queda con la textura base (nunca un hueco) y no se reintenta hasta el próximo cambio de escena; un error inesperado del sistema de tiles lo apaga hasta el próximo cambio de escena y la vista sigue con la base. La vista cenital y la escena Regional no cambian (motor 2D vectorial, ya nítido).
+
+## Ideas siguientes
+
 - Fase 8.3: detalles con firma propia (mobile lounges de IAD, vehículos de servicio) y, cuando Nico lo destrabe, transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).
+- Fase 9: cámara libre en la vista WebGL (rotar e inclinar, twist de dos dedos en el celular, arrastre con modificador en escritorio, botón de reset a la vista clásica).
 - Escena Regional también en WebGL.
