@@ -273,6 +273,42 @@ export function saveAircraftSize(
   }
 }
 
+// ---------- suelo (Fase 12) ----------
+//
+// Modo de suelo de las texturas WebGL (base y tiles de detalle):
+// "detallado" es el procedural propio enriquecido de la Fase 12;
+// "satelital" compone fotografia de Esri World Imagery bajada en vivo
+// por el proxy del server (con cache en la Pi) y cae a Detallado si la
+// foto no esta disponible. El motor 2D siempre usa el procedural (ver
+// README, Fase 12). Persistido como los demas ajustes.
+export type GroundSetting = "detallado" | "satelital";
+
+export const GROUND_KEY = "aeropuertitos-suelo";
+export const DEFAULT_GROUND: GroundSetting = "detallado";
+
+export function loadGroundSetting(
+  storage: StorageLike | null = defaultStorage()
+): GroundSetting {
+  try {
+    const raw = storage?.getItem(GROUND_KEY);
+    if (raw === "detallado" || raw === "satelital") return raw;
+  } catch {
+    // storage bloqueado: default
+  }
+  return DEFAULT_GROUND;
+}
+
+export function saveGroundSetting(
+  v: GroundSetting,
+  storage: StorageLike | null = defaultStorage()
+): void {
+  try {
+    storage?.setItem(GROUND_KEY, v);
+  } catch {
+    // sin persistencia no pasa nada
+  }
+}
+
 export function loadMotor(storage: StorageLike | null = defaultStorage()): MotorSetting {
   try {
     const raw = storage?.getItem(MOTOR_KEY);

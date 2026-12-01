@@ -13,6 +13,8 @@ import {
   screenToWorld,
   tiltFactor,
   worldToScreen,
+  ZOOM,
+  effScaleOf,
   type SourcedAircraft,
   type ViewState,
 } from "./view";
@@ -42,7 +44,8 @@ import { drawAircraftModel, paintLiveryPreview } from "./drawAircraft";
 import GlView from "./gl/GlView";
 import type { GlAircraftState, GlBridge, GlPlateData } from "./gl/renderer";
 import { offsetStands } from "./gl/plates";
-import { texturePlan, type GroundExtent } from "./gl/groundTexture";
+import { groundExtent, texturePlan, type GroundExtent } from "./gl/groundTexture";
+import { SAT_ATTRIBUTION, SatGroundManager, type SatPlateInfo } from "./satGround";
 import { resolveRenderer, shouldMountGl } from "./rendererSelect";
 import {
   TIER_LABEL,
@@ -50,20 +53,35 @@ import {
   aircraftSizeFactor,
   fpsGateAllows,
   loadAircraftSize,
+  loadGroundSetting,
   loadMotor,
   loadQualitySetting,
   nextAutoTier,
   resolveTier,
   saveAircraftSize,
+  saveGroundSetting,
   saveMotor,
   saveQualitySetting,
   type AircraftSizeSetting,
+  type GroundSetting,
   type MotorSetting,
   type QualitySetting,
   type QualityTier,
   type TierParams,
 } from "./quality";
 import { createLoungeFleet, type LoungeFleet } from "./lounges";
+import {
+  PALETTES,
+  drawGroundLayer,
+  fillBackground,
+  hash2,
+  mulberry32,
+  pointInPolygon,
+  polyCentroid,
+  type Palette,
+  type SceneAirport,
+  type ToScreen,
+} from "./groundLayer";
 import { selectServiceRoads } from "./servicePlan";
 import {
   loadMenuHiddenSaved,
@@ -98,28 +116,6 @@ import {
   type SelectedInfo,
 } from "./selectedInfo";
 
-// Umbrales de zoom para detalle y etiquetas: la vista amplia queda limpia
-// y el detalle aparece al acercar. Fases 3-4: TODOS los umbrales se
-// comparan contra la escala EFECTIVA (effScale = scale * factor de
-// inclinacion), no contra la escala cruda. Con la vista inclinada la
-// escala cruda de encuadre vale ~1,8x mas para el mismo tamanio aparente
-// (el eje Y se comprime 0,55), y comparar contra la cruda hacia que las
-// etiquetas de stands y las letras de taxiway se prendieran ya en la
-// vista inicial ajustada (bug de la Fase 3 corregido en la Fase 4).
-// Los anchos de linea en metros si usan la escala cruda (son geometria).
-const ZOOM = {
-  RUNWAY_MARKINGS: 0.1, // barras de umbral y centerline de pista
-  RUNWAY_EDGE_LINES: 0.06,
-  RUNWAY_LABELS: 0.05, // designadores de pista
-  TAXI_LABELS: 0.3, // letras de taxiway
-  TAXI_CENTERLINE: 0.06,
-  STAND_DOTS: 0.05,
-  STAND_LABELS: 0.28,
-  BUILDING_EXTRUDE: 0.05, // por debajo, techos planos (vista regional)
-  CARS_MIN: 0.03,
-  AIRCRAFT_LABELS: 0.05,
-  AIRPORT_NAME_LABELS: 0.07, // por debajo de esto se rotulan IAD / DCA
-};
 
 const REGIONAL = "REGIONAL";
 const REGIONAL_ICAOS = ["KIAD", "KDCA"];
@@ -127,10 +123,6 @@ const REGIONAL_ICAOS = ["KIAD", "KDCA"];
 // todavia" sin cambiar de identidad entre frames (ver getPlates).
 const EMPTY_STANDS: StandInfo[] = [];
 
-// Escala efectiva en pantalla: lo que realmente mide un metro en el eje Y.
-function effScaleOf(view: ViewState): number {
-  return view.scale * tiltFactor(view.tilt);
-}
 
 interface Track {
   prev: [number, number];
@@ -138,90 +130,6 @@ interface Track {
   prevAt: number;
   currAt: number;
   data: SourcedAircraft;
-}
-
-// Aeropuerto ya ubicado en el marco de la escena: features con el offset
-// aplicado (en vista simple el offset es [0,0] y se reusa el array original).
-interface SceneAirport {
-  icao: string;
-  cfg: AirportConfig | null;
-  features: GeoFeature[];
-  offset: [number, number];
-}
-
-const PALETTES = {
-  day: {
-    grass: "#c0d0aa", forest: "#8cab6d", water: "#7fb3c8",
-    parking: "#c7c7c0", road: "#a3a6ab", roadDash: "rgba(255,255,255,0.55)",
-    apron: "#c8c0aa", taxiway: "#babab3", taxiCenter: "#d9ba3c",
-    runway: "#565a5f", runwayMark: "#f4f4f0",
-    roof: "#f0ead9", wall: "#b3aa97", wallDark: "#9a917c",
-    label: "#3d4753", taxiLabel: "#5c5322", tree: "#5d7d43",
-    airportName: "rgba(29,39,51,0.35)",
-  },
-  night: {
-    grass: "#2a3d2a", forest: "#1e3020", water: "#274b5c",
-    parking: "#454540", road: "#3d4348", roadDash: "rgba(255,255,255,0.16)",
-    apron: "#4c4c45", taxiway: "#40464a", taxiCenter: "rgba(217,186,60,0.45)",
-    runway: "#33373b", runwayMark: "rgba(255,255,255,0.7)",
-    roof: "#6b665b", wall: "#4c483f", wallDark: "#3a372e",
-    label: "#cfd6cf", taxiLabel: "#c8a832", tree: "#16241a",
-    airportName: "rgba(255,255,255,0.30)",
-  },
-};
-type Palette = (typeof PALETTES)["day"];
-
-// RNG determinista (mulberry32) para arboles y textura: misma semilla por
-// poligono en cada carga, sin parpadeo entre frames ni entre visitas.
-function mulberry32(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-function hash2(x: number, y: number): number {
-  let h = Math.round(x) * 374761393 + Math.round(y) * 668265263;
-  h = (h ^ (h >>> 13)) * 1274126177;
-  return (h ^ (h >>> 16)) >>> 0;
-}
-function pointInPolygon(x: number, y: number, path: [number, number][]): boolean {
-  let inside = false;
-  for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
-    const [xi, yi] = path[i];
-    const [xj, yj] = path[j];
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-function polyCentroid(path: [number, number][]): [number, number] {
-  let x = 0, y = 0;
-  for (const p of path) { x += p[0]; y += p[1]; }
-  return [x / path.length, y / path.length];
-}
-
-// Textura de pasto: dos tonos con moteado, pre-renderizada una vez por modo.
-const grassPatterns: Partial<Record<"day" | "night", HTMLCanvasElement>> = {};
-function grassPatternCanvas(night: boolean): HTMLCanvasElement {
-  const key = night ? "night" : "day";
-  const hit = grassPatterns[key];
-  if (hit) return hit;
-  const c = document.createElement("canvas");
-  c.width = 128; c.height = 128;
-  const g = c.getContext("2d")!;
-  g.fillStyle = night ? "#243528" : "#b7c9a8";
-  g.fillRect(0, 0, 128, 128);
-  const rnd = mulberry32(night ? 777 : 1234);
-  for (let i = 0; i < 900; i++) {
-    g.fillStyle = rnd() > 0.5
-      ? (night ? "rgba(255,255,255,0.03)" : "rgba(70,100,50,0.10)")
-      : (night ? "rgba(0,0,0,0.10)" : "rgba(255,255,240,0.08)");
-    g.fillRect(rnd() * 128, rnd() * 128, 2, 2);
-  }
-  grassPatterns[key] = c;
-  return c;
 }
 
 // Salida y puesta del sol (algoritmo NOAA simplificado), en minutos UTC.
@@ -280,326 +188,6 @@ function localTime(cfg: AirportConfig): string {
 }
 
 // Eje de una pista: extremos del path, o el par mas lejano si es poligono.
-function runwayAxis(path: [number, number][]): [[number, number], [number, number]] {
-  let a = path[0];
-  let b = path[path.length - 1];
-  if (a[0] === b[0] && a[1] === b[1] && path.length > 3) {
-    let best = 0;
-    for (let i = 0; i < path.length; i++) {
-      for (let j = i + 1; j < path.length; j++) {
-        const d = Math.hypot(path[i][0] - path[j][0], path[i][1] - path[j][1]);
-        if (d > best) { best = d; a = path[i]; b = path[j]; }
-      }
-    }
-  }
-  return [a, b];
-}
-
-type ToScreen = (x: number, y: number) => [number, number];
-
-function tracePath(ctx: CanvasRenderingContext2D, path: [number, number][], toScreen: ToScreen) {
-  ctx.beginPath();
-  path.forEach(([x, y], i) => {
-    const [sx, sy] = toScreen(x, y);
-    if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-  });
-}
-
-// Marcas de pista (Fase 3): lineas de borde, centerline punteada, barras de
-// umbral y designadores rotados en ambos extremos, segun umbrales de zoom.
-function drawRunwayDetail(
-  ctx: CanvasRenderingContext2D,
-  f: GeoFeature,
-  toScreen: ToScreen,
-  view: ViewState,
-  pal: Palette,
-  W: number,
-  H: number
-) {
-  if (f.path.length < 2) return;
-  const [a, b] = runwayAxis(f.path);
-  const dx = b[0] - a[0], dy = b[1] - a[1];
-  const len = Math.hypot(dx, dy);
-  if (len < 100) return;
-  const ux = dx / len, uy = dy / len;
-  const nx = -uy, ny = ux;
-  const w = f.width && f.width > 0 ? f.width : 45;
-  const s = view.scale;
-  const zs = effScaleOf(view); // umbrales contra escala efectiva (Fase 4)
-
-  if (zs >= ZOOM.RUNWAY_EDGE_LINES) {
-    ctx.strokeStyle = pal.runwayMark;
-    ctx.lineWidth = Math.max(0.8, 0.9 * s);
-    for (const side of [-1, 1]) {
-      const off = (w / 2 - 2) * side;
-      ctx.beginPath();
-      const [x1, y1] = toScreen(a[0] + nx * off, a[1] + ny * off);
-      const [x2, y2] = toScreen(b[0] + nx * off, b[1] + ny * off);
-      ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-      ctx.stroke();
-    }
-  }
-
-  if (zs >= ZOOM.RUNWAY_MARKINGS) {
-    // Centerline punteada
-    ctx.strokeStyle = pal.runwayMark;
-    ctx.lineWidth = Math.max(1, 1.6 * s);
-    ctx.setLineDash([Math.max(6, 16 * s), Math.max(5, 12 * s)]);
-    ctx.beginPath();
-    const [cx1, cy1] = toScreen(a[0], a[1]);
-    const [cx2, cy2] = toScreen(b[0], b[1]);
-    ctx.moveTo(cx1, cy1); ctx.lineTo(cx2, cy2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    // Barras de umbral en ambos extremos
-    const bars = w >= 40 ? 6 : 4;
-    ctx.lineWidth = Math.max(1, 1.8 * s);
-    ctx.lineCap = "butt";
-    for (const end of [0, 1]) {
-      const ex = end === 0 ? a[0] : b[0];
-      const ey = end === 0 ? a[1] : b[1];
-      const dir = end === 0 ? 1 : -1;
-      for (let i = 0; i < bars; i++) {
-        const off = -w * 0.36 + (i * w * 0.72) / Math.max(1, bars - 1);
-        const [x1, y1] = toScreen(ex + ux * dir * 5 + nx * off, ey + uy * dir * 5 + ny * off);
-        const [x2, y2] = toScreen(ex + ux * dir * 16 + nx * off, ey + uy * dir * 16 + ny * off);
-        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-      }
-    }
-  }
-
-  if (zs >= ZOOM.RUNWAY_LABELS && f.ref) {
-    const parts = f.ref.split("/");
-    const fontPx = Math.min(34, Math.max(10, 30 * zs));
-    ctx.font = `700 ${fontPx}px system-ui, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = pal.runwayMark;
-    const ends: { p: [number, number]; dir: number; label: string | undefined }[] = [
-      { p: a, dir: 1, label: parts[0] },
-      { p: b, dir: -1, label: parts[1] || parts[0] },
-    ];
-    for (const e of ends) {
-      if (!e.label) continue;
-      const anchor: [number, number] = [e.p[0] + ux * e.dir * 30, e.p[1] + uy * e.dir * 30];
-      const [sx, sy] = toScreen(anchor[0], anchor[1]);
-      if (sx < -60 || sy < -60 || sx > W + 60 || sy > H + 60) continue;
-      const tip: [number, number] = [anchor[0] + ux * e.dir * 10, anchor[1] + uy * e.dir * 10];
-      const [tx, ty] = toScreen(tip[0], tip[1]);
-      ctx.save();
-      ctx.translate(sx, sy);
-      ctx.rotate(Math.atan2(ty - sy, tx - sx) + Math.PI / 2);
-      ctx.fillText(e.label.trim(), 0, 0);
-      ctx.restore();
-    }
-  }
-}
-
-// Fondo completo del frame: textura de pasto. Se usa dentro de la capa de
-// suelo y tambien como relleno fresco ANTES de pegar el cache en el loop:
-// ningun pixel de un frame anterior sobrevive (fix de smearing, Fase 4).
-// Fase 6: el CanvasPattern se cachea por modo (antes se creaba uno nuevo
-// en cada frame del camino de pegado).
-const bgPatterns: Partial<Record<"day" | "night", CanvasPattern | null>> = {};
-function fillBackground(ctx: CanvasRenderingContext2D, W: number, H: number, night: boolean) {
-  const key = night ? "night" : "day";
-  let pattern = bgPatterns[key];
-  if (pattern === undefined) {
-    try {
-      pattern = ctx.createPattern(grassPatternCanvas(night), "repeat");
-    } catch {
-      pattern = null;
-    }
-    bgPatterns[key] = pattern;
-  }
-  ctx.fillStyle = pattern ?? (night ? "#243528" : "#b7c9a8");
-  ctx.fillRect(0, 0, W, H);
-}
-
-// Capa de SUELO (Fase 4): todo lo plano: fondo, landuse, agua, rutas, campo
-// de vuelo y arboles. Los edificios elevados NO viven mas aca en vista
-// inclinada: se dibujan por frame en el pase ordenado con los aviones para
-// que los aviones pasen DETRAS de las terminales (oclusores). Solo en
-// cenital, o en inclinada a zoom muy amplio (fallback), los edificios
-// entran como techos planos (flatBuildings), igual que en la Fase 3.
-// Se renderiza a un canvas offscreen y se cachea (ver loop de dibujo).
-function drawGroundLayer(
-  ctx: CanvasRenderingContext2D,
-  airports: SceneAirport[],
-  trees: { x: number; y: number; r: number; forest: boolean }[],
-  view: ViewState,
-  W: number,
-  H: number,
-  night: boolean,
-  flatBuildings: boolean
-) {
-  const pal = night ? PALETTES.night : PALETTES.day;
-  const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
-  const s = view.scale;
-  const zs = effScaleOf(view);
-
-  fillBackground(ctx, W, H, night);
-
-  const byKind = (kinds: string[]) => {
-    const out: GeoFeature[] = [];
-    for (const ap of airports) for (const f of ap.features) if (kinds.includes(f.kind)) out.push(f);
-    return out;
-  };
-  const fillPolys = (features: GeoFeature[], fill: string) => {
-    ctx.fillStyle = fill;
-    for (const f of features) {
-      if (!f.polygon) continue;
-      tracePath(ctx, f.path, toScreen);
-      ctx.closePath();
-      ctx.fill();
-    }
-  };
-
-  // Contexto: pasto, bosque, agua, playas
-  fillPolys(byKind(["grass"]), pal.grass);
-  fillPolys(byKind(["forest"]), pal.forest);
-  fillPolys(byKind(["water"]), pal.water);
-  fillPolys(byKind(["parking"]), pal.parking);
-
-  // Arboles procedurales sobre bosque y pasto (solo en esta capa cacheada,
-  // nunca en el pase por frame: con el cache roto de la Fase 3 eran parte
-  // de las estelas punteadas al mover el mapa)
-  if (zs >= 0.02) {
-    for (const t of trees) {
-      const [sx, sy] = toScreen(t.x, t.y);
-      if (sx < -8 || sy < -8 || sx > W + 8 || sy > H + 8) continue;
-      ctx.fillStyle = pal.tree;
-      ctx.globalAlpha = t.forest ? 0.85 : 0.5;
-      ctx.beginPath();
-      ctx.arc(sx, sy, Math.max(0.8, t.r * s), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  // Rutas: banda gris y raya central al acercar
-  for (const f of byKind(["road"])) {
-    const wMeters = f.width && f.width > 0 ? f.width : 10;
-    tracePath(ctx, f.path, toScreen);
-    ctx.strokeStyle = pal.road;
-    ctx.lineWidth = Math.max(1, wMeters * s);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.stroke();
-    if (zs >= 0.05) {
-      tracePath(ctx, f.path, toScreen);
-      ctx.strokeStyle = pal.roadDash;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([8, 9]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-  }
-
-  // Plataformas (poligonos rellenos; lineas como banda)
-  fillPolys(byKind(["apron"]), pal.apron);
-  for (const f of byKind(["apron"])) {
-    if (f.polygon) continue;
-    tracePath(ctx, f.path, toScreen);
-    ctx.strokeStyle = pal.apron;
-    ctx.lineWidth = Math.max(1, (f.width && f.width > 0 ? f.width : 20) * s);
-    ctx.lineCap = "round";
-    ctx.stroke();
-  }
-
-  // Taxiways: banda y centerline amarilla
-  for (const f of byKind(["taxiway"])) {
-    if (f.polygon) {
-      tracePath(ctx, f.path, toScreen);
-      ctx.closePath();
-      ctx.fillStyle = pal.taxiway;
-      ctx.fill();
-      continue;
-    }
-    const wMeters = f.width && f.width > 0 ? f.width : 18;
-    tracePath(ctx, f.path, toScreen);
-    ctx.strokeStyle = pal.taxiway;
-    ctx.lineWidth = Math.max(1, wMeters * s);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.stroke();
-    if (zs >= ZOOM.TAXI_CENTERLINE) {
-      tracePath(ctx, f.path, toScreen);
-      ctx.strokeStyle = pal.taxiCenter;
-      ctx.lineWidth = Math.max(0.8, 1.1 * s);
-      ctx.stroke();
-    }
-  }
-
-  // Pistas: banda y detalle
-  for (const f of byKind(["runway"])) {
-    if (f.polygon) {
-      tracePath(ctx, f.path, toScreen);
-      ctx.closePath();
-      ctx.fillStyle = pal.runway;
-      ctx.fill();
-    } else {
-      const wMeters = f.width && f.width > 0 ? f.width : 45;
-      tracePath(ctx, f.path, toScreen);
-      ctx.strokeStyle = pal.runway;
-      ctx.lineWidth = Math.max(1.5, wMeters * s);
-      ctx.lineCap = "butt";
-      ctx.stroke();
-    }
-    drawRunwayDetail(ctx, f, toScreen, view, pal, W, H);
-  }
-
-  // Letras de taxiway solo con zoom cercano (escala efectiva)
-  if (zs >= ZOOM.TAXI_LABELS) {
-    ctx.font = "600 9px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    for (const f of byKind(["taxiway"])) {
-      if (!f.ref || f.polygon || f.path.length < 2) continue;
-      const mid = f.path[Math.floor(f.path.length / 2)];
-      const [sx, sy] = toScreen(mid[0], mid[1]);
-      if (sx < -20 || sy < -20 || sx > W + 20 || sy > H + 20) continue;
-      ctx.strokeStyle = night ? "rgba(20,26,20,0.8)" : "rgba(240,240,230,0.8)";
-      ctx.lineWidth = 2.5;
-      ctx.strokeText(f.ref, sx, sy);
-      ctx.fillStyle = pal.taxiLabel;
-      ctx.fillText(f.ref, sx, sy);
-    }
-  }
-
-  // Edificios como techos planos: solo cuando flatBuildings (cenital o
-  // fallback de zoom amplio). En inclinada normal NO se dibujan aca: van
-  // extruidos en el pase ordenado por frame (oclusores, Fase 4).
-  if (flatBuildings) {
-    for (const ap of airports) {
-      for (const f of ap.features) {
-        if (f.kind !== "building" && f.kind !== "terminal" && f.kind !== "hangar") continue;
-        if (!f.polygon || f.path.length < 3) continue;
-        tracePath(ctx, f.path, toScreen);
-        ctx.closePath();
-        ctx.fillStyle = pal.roof;
-        ctx.fill();
-        ctx.strokeStyle = night ? "rgba(0,0,0,0.4)" : "rgba(61,71,83,0.35)";
-        ctx.lineWidth = 0.7;
-        ctx.stroke();
-      }
-    }
-  }
-
-  // Rotulos de aeropuerto en vista amplia (regional)
-  if (zs < ZOOM.AIRPORT_NAME_LABELS) {
-    ctx.font = "700 30px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = pal.airportName;
-    for (const ap of airports) {
-      if (!ap.cfg) continue;
-      const [sx, sy] = toScreen(ap.offset[0], ap.offset[1] - 2600);
-      ctx.fillText(ap.cfg.iata, sx, sy);
-    }
-  }
-}
-
 // Edificio extruido para el pase ordenado (oclusores, Fase 4): paredes
 // sombreadas y techo claro, misma paleta que la Fase 3 (de noche, la paleta
 // nocturna). La geometria viene precalculada (buildings.ts); aca solo se
@@ -697,6 +285,27 @@ export default function App() {
   const [aircraftSizeSetting, setAircraftSizeSetting] = useState<AircraftSizeSetting>(() => loadAircraftSize());
   const aircraftSizeFactorRef = useRef(1.35);
   aircraftSizeFactorRef.current = aircraftSizeFactor(aircraftSizeSetting);
+  // Fase 12: modo de suelo (Detallado/Satelital), persistido. El gestor
+  // satelital vive en un ref: compone los canvas de foto por placa y
+  // avisa cuando un set de tiles se completa (satEpoch sube y el
+  // renderer reconstruye el suelo con la foto) o cuando una placa cae
+  // (satNotice en el panel y esa placa vuelve a Detallado).
+  const [groundSetting, setGroundSetting] = useState<GroundSetting>(() => loadGroundSetting());
+  const groundSettingRef = useRef<GroundSetting>(groundSetting);
+  groundSettingRef.current = groundSetting;
+  const [satEpoch, setSatEpoch] = useState(0);
+  const satEpochRef = useRef(0);
+  satEpochRef.current = satEpoch;
+  const [satNotice, setSatNotice] = useState<string | null>(null);
+  const satMgrRef = useRef<SatGroundManager | null>(null);
+  if (!satMgrRef.current) {
+    const mgr = new SatGroundManager();
+    mgr.onChange = () => setSatEpoch((e) => e + 1);
+    mgr.onPlateFailed = (icao) => {
+      setSatNotice(`Satelital no disponible en ${icao}: se usa el suelo Detallado.`);
+    };
+    satMgrRef.current = mgr;
+  }
   // Fase 7: en movil sin preferencia guardada el menu arranca oculto
   // (el panel fijo se comia la pantalla del celular). La preferencia
   // guardada manda siempre; el default movil no se persiste hasta que
@@ -797,6 +406,17 @@ export default function App() {
   useEffect(() => { saveQualitySetting(qualitySetting); }, [qualitySetting]);
   useEffect(() => { saveMotor(motor); }, [motor]);
   useEffect(() => { saveAircraftSize(aircraftSizeSetting); }, [aircraftSizeSetting]);
+  useEffect(() => { saveGroundSetting(groundSetting); }, [groundSetting]);
+  // Fase 12: el aviso de caida a Detallado es breve (se va solo) y los
+  // fallos satelitales se reintentan al cambiar de escena/aeropuerto.
+  useEffect(() => {
+    if (!satNotice) return;
+    const id = setTimeout(() => setSatNotice(null), 8000);
+    return () => clearTimeout(id);
+  }, [satNotice]);
+  useEffect(() => {
+    satMgrRef.current?.resetFailures();
+  }, [scene]);
   // Fase 7: la primera pasada no guarda: persistir el default movil
   // (menu oculto) convertiria un default en "preferencia elegida" y se
   // heredaria en el escritorio. Solo se guarda cuando el usuario toca
@@ -917,12 +537,48 @@ export default function App() {
     }
     return out;
   };
+  // Fase 12: placa satelital de una extension pedida por el renderer
+  // (la base de cada placa se pide con SU extension de suelo: se busca
+  // la placa cuya extension coincide) o de una region de detalle (la
+  // placa cuya extension contiene el centro del rectangulo).
+  const satPlateForExtent = (extent: GroundExtent): SatPlateInfo | null => {
+    for (const ap of sceneAirportsRef.current) {
+      if (!ap.cfg) continue;
+      const ext = groundExtent(ap.features);
+      if (!ext) continue;
+      if (
+        Math.abs(ext.minX - extent.minX) < 1 && Math.abs(ext.maxX - extent.maxX) < 1 &&
+        Math.abs(ext.minY - extent.minY) < 1 && Math.abs(ext.maxY - extent.maxY) < 1
+      ) {
+        return { icao: ap.icao, origin: { lat: ap.cfg.lat, lon: ap.cfg.lon }, offset: ap.offset };
+      }
+    }
+    return null;
+  };
+  const satPlateForRegion = (rect: GroundExtent): SatPlateInfo | null => {
+    const cx = (rect.minX + rect.maxX) / 2;
+    const cy = (rect.minY + rect.maxY) / 2;
+    for (const ap of sceneAirportsRef.current) {
+      if (!ap.cfg) continue;
+      const ext = groundExtent(ap.features);
+      if (!ext) continue;
+      if (cx >= ext.minX && cx <= ext.maxX && cy >= ext.minY && cy <= ext.maxY) {
+        return { icao: ap.icao, origin: { lat: ap.cfg.lat, lon: ap.cfg.lon }, offset: ap.offset };
+      }
+    }
+    return null;
+  };
   const glBridgeRef = useRef<GlBridge | null>(null);
   if (!glBridgeRef.current) {
     glBridgeRef.current = {
       anchors: new Map<string, [number, number]>(),
       getView: () => viewRef.current,
       getNight: () => nightRef.current,
+      // Fase 12: modo de suelo y sello de frescura satelital. El sello
+      // entra en la firma de escena del renderer: cambiar el ajuste o
+      // que se complete un set de tiles reconstruye el suelo una vez.
+      getGroundMode: () => groundSettingRef.current,
+      getGroundStamp: () => `${groundSettingRef.current}|${satEpochRef.current}`,
       // Fase 11: la escena como placas (1 en vista simple, 2 en
       // Regional), todo en el marco comun. Los stands en vivo se
       // trasladan con el offset de su placa (offsetStands, puro) con
@@ -966,6 +622,17 @@ export default function App() {
       renderGroundCanvas: (night: boolean, extent: GroundExtent, maxPx?: number) => {
         const airportsNow = sceneAirportsRef.current;
         if (!airportsNow.length) return null;
+        // Fase 12 (Satelital): si la foto de esta placa ya esta
+        // compuesta, es la base; si todavia no (o la placa cayo), se
+        // devuelve el procedural y el sello reconstruye cuando llegue.
+        if (groundSettingRef.current === "satelital") {
+          const mgr = satMgrRef.current;
+          const plate = satPlateForExtent(extent);
+          if (mgr && plate && !mgr.isFailed(plate.icao)) {
+            const sat = mgr.composeBase(plate, extent, maxPx ?? qualityRef.current.groundTextureMaxPx, night);
+            if (sat) return sat;
+          }
+        }
         const plan = texturePlan(extent, maxPx ?? qualityRef.current.groundTextureMaxPx);
         const c = document.createElement("canvas");
         c.width = plan.widthPx;
@@ -994,6 +661,17 @@ export default function App() {
       renderGroundCanvasRegion: (night: boolean, rect: GroundExtent, ppm: number) => {
         const airportsNow = sceneAirportsRef.current;
         if (!airportsNow.length) return null;
+        // Fase 12 (Satelital): la region se compone de la foto a zoom
+        // de detalle. Si los tiles todavia no llegaron se devuelve
+        // null y el renderer reintenta (no se hornea el procedural en
+        // un tile que despues quedaria distinto a sus vecinos).
+        if (groundSettingRef.current === "satelital") {
+          const mgr = satMgrRef.current;
+          const plate = satPlateForRegion(rect);
+          if (mgr && plate && !mgr.isFailed(plate.icao)) {
+            return mgr.composeRegion(plate, rect, ppm, night);
+          }
+        }
         const widthPx = Math.max(1, Math.round((rect.maxX - rect.minX) * ppm));
         const heightPx = Math.max(1, Math.round((rect.maxY - rect.minY) * ppm));
         const c = document.createElement("canvas");
@@ -1917,6 +1595,23 @@ export default function App() {
         const a = item.t.data;
         const isSel = selectedRef.current === a.hex;
         let anchor: [number, number] | null = null;
+        // Fase 12: de noche, charco de luz de plataforma bajo cada
+        // avion en tierra tambien en 2D (en WebGL lo pone el renderer
+        // y en la textura van los charcos de los stands): el avion
+        // estacionado se ubica de un vistazo.
+        if (isNight && a.ground) {
+          const [gx, gy] = toScreen(item.x, item.y);
+          const gr = 38 * view.scale;
+          if (gr > 3) {
+            const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+            g.addColorStop(0, "rgba(255,206,132,0.20)");
+            g.addColorStop(1, "rgba(255,206,132,0)");
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
         try {
           anchor = drawAircraftModel(ctx, toScreen, item.x, item.y, a, view, {
             selected: isSel,
@@ -2307,6 +2002,9 @@ export default function App() {
           <button onClick={() => setGlNoteDismissed(true)} aria-label="Cerrar aviso">×</button>
         </div>
       )}
+      {glEnabled && groundSetting === "satelital" && (
+        <div className="sat-attribution">{SAT_ATTRIBUTION}</div>
+      )}
       {!tvMode && menuHidden && (
         <div className="map-tools">
           <button className="tool-btn" onClick={() => setMenuHidden(false)} title="Mostrar menú (M)" aria-label="Mostrar menú">☰</button>
@@ -2448,6 +2146,17 @@ export default function App() {
           <p className="sub" style={{ margin: "6px 0 0" }}>
             A escala real los aviones se leen chicos: Grande y Extra exageran solo el dibujo (como el ejemplo), sin tocar posiciones ni rutas. Los vehículos de servicio van siempre a escala real.
           </p>
+          <div className="row" style={{ marginTop: 6 }}><span>Suelo</span></div>
+          <select value={groundSetting} onChange={(e) => setGroundSetting(e.target.value as GroundSetting)} aria-label="Modo de suelo">
+            <option value="detallado">Detallado (dibujo propio)</option>
+            <option value="satelital">Satelital (foto Esri)</option>
+          </select>
+          <p className="sub" style={{ margin: "6px 0 0" }}>
+            {groundSetting === "satelital"
+              ? "Foto satelital en vivo (Esri World Imagery) cacheada en este equipo; si no hay red, vuelve solo a Detallado. Solo afecta la vista 3D."
+              : "Suelo dibujado por la app con el detalle de la Fase 12: losas, goma en las zonas de contacto, manchas y líneas de puerta."}
+          </p>
+          {satNotice && <p className="sub" style={{ margin: "6px 0 0", color: "#b3543f" }}>{satNotice}</p>}
 
           <h2>Buscar</h2>
           <input type="text" placeholder="Callsign, matrícula o tipo..." value={search} onChange={(e) => setSearch(e.target.value)} />

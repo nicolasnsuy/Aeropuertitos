@@ -31,10 +31,18 @@ export const TILE_CANVAS_MAX_PX = 2048;
 export const TILE_Y_OFFSET_M = 0.15;
 // Histeresis de activacion contra la resolucion de la base: los tiles
 // entran cuando la escala de pantalla supera ENTER x la ppm de la base
-// (la textura base ya se estaria magnificando) y salen recien por debajo
-// de EXIT x, para no parpadear en el borde al hacer zoom suave.
-export const TILE_ENTER_RATIO = 1.1;
-export const TILE_EXIT_RATIO = 0.95;
+// y salen recien por debajo de EXIT x, para no parpadear en el borde al
+// hacer zoom suave. Fase 12 (ajuste): ENTER bajo de 1,1 a 0,8 tras la
+// captura de Nico donde el suelo se veia borroso en un zoom de trabajo:
+// con 1,1 los tiles recien aparecian cuando la base ya se magnificaba
+// (pantalla a 1,70 m/px en IAD con base de 1,87 m/px, Calidad Alta), y
+// entre la generacion perezosa (1 tile por frame) y el angulo rasante
+// de la vista inclinada el tramo borroso se notaba. Con 0,8 los tiles
+// (0,4 m/px nativos) empiezan a generarse con la base todavia en
+// minificacion leve (pantalla a 2,34 m/px en IAD Alta) y ya estan
+// puestos cuando el usuario llega a la resolucion de la base.
+export const TILE_ENTER_RATIO = 0.8;
+export const TILE_EXIT_RATIO = 0.65;
 // Margen alrededor de la huella visible, en tiles: los del anillo
 // exterior ya estan listos cuando el usuario panea un poco.
 export const TILE_MARGIN = 1;

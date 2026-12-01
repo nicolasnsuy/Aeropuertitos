@@ -151,3 +151,31 @@ export function mergeAircraft(
   }
   return [...byHex.values()];
 }
+
+// Umbrales de zoom para detalle y etiquetas: la vista amplia queda limpia
+// y el detalle aparece al acercar. Fases 3-4: TODOS los umbrales se
+// comparan contra la escala EFECTIVA (effScale = scale * factor de
+// inclinacion), no contra la escala cruda. Con la vista inclinada la
+// escala cruda de encuadre vale ~1,8x mas para el mismo tamanio aparente
+// (el eje Y se comprime 0,55), y comparar contra la cruda hacia que las
+// etiquetas de stands y las letras de taxiway se prendieran ya en la
+// vista inicial ajustada (bug de la Fase 3 corregido en la Fase 4).
+// Los anchos de linea en metros si usan la escala cruda (son geometria).
+export const ZOOM = {
+  RUNWAY_MARKINGS: 0.1, // barras de umbral y centerline de pista
+  RUNWAY_EDGE_LINES: 0.06,
+  RUNWAY_LABELS: 0.05, // designadores de pista
+  TAXI_LABELS: 0.3, // letras de taxiway
+  TAXI_CENTERLINE: 0.06,
+  STAND_DOTS: 0.05,
+  STAND_LABELS: 0.28,
+  BUILDING_EXTRUDE: 0.05, // por debajo, techos planos (vista regional)
+  CARS_MIN: 0.03,
+  AIRCRAFT_LABELS: 0.05,
+  AIRPORT_NAME_LABELS: 0.07, // por debajo de esto se rotulan IAD / DCA
+};
+
+// Escala efectiva en pantalla: lo que realmente mide un metro en el eje Y.
+export function effScaleOf(view: ViewState): number {
+  return view.scale * tiltFactor(view.tilt);
+}

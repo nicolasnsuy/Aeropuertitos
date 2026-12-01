@@ -147,16 +147,17 @@ describe("allocateTiles (tope compartido entre placas, Fase 11)", () => {
 describe("nextTilesActive (histeresis)", () => {
   const basePpm = 0.535; // IAD en Alta
 
-  it("inactivo: entra solo por encima de 1,1x la base", () => {
-    expect(nextTilesActive(false, basePpm * 1.05, basePpm)).toBe(false);
-    expect(nextTilesActive(false, basePpm * 1.1, basePpm)).toBe(false);
+  it("inactivo: entra solo por encima de 0,8x la base (Fase 12)", () => {
+    expect(nextTilesActive(false, basePpm * 0.75, basePpm)).toBe(false);
+    expect(nextTilesActive(false, basePpm * 0.8, basePpm)).toBe(false);
+    expect(nextTilesActive(false, basePpm * 0.85, basePpm)).toBe(true);
     expect(nextTilesActive(false, basePpm * 1.2, basePpm)).toBe(true);
   });
 
-  it("activo: se mantiene en la banda y sale por debajo de 0,95x", () => {
-    expect(nextTilesActive(true, basePpm * 1.05, basePpm)).toBe(true);
-    expect(nextTilesActive(true, basePpm * 0.96, basePpm)).toBe(true);
-    expect(nextTilesActive(true, basePpm * 0.9, basePpm)).toBe(false);
+  it("activo: se mantiene en la banda y sale por debajo de 0,65x", () => {
+    expect(nextTilesActive(true, basePpm * 0.75, basePpm)).toBe(true);
+    expect(nextTilesActive(true, basePpm * 0.66, basePpm)).toBe(true);
+    expect(nextTilesActive(true, basePpm * 0.6, basePpm)).toBe(false);
   });
 
   it("sin base valida nunca activa", () => {

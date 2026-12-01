@@ -19,6 +19,13 @@ canvas.glmap { z-index: 1; pointer-events: none; }
   font: inherit; border: 1px solid rgb(255 255 255 / 0.4); background: transparent; color: #fff;
   border-radius: 6px; padding: 1px 8px; cursor: pointer;
 }
+/* Fase 12: atribucion de la imagery satelital, discreta en la esquina
+   inferior derecha, solo con el modo Satelital activo en WebGL. */
+.sat-attribution {
+  position: fixed; right: 10px; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 3;
+  background: rgb(20 26 34 / 0.55); color: rgb(255 255 255 / 0.85); padding: 2px 7px; border-radius: 5px;
+  font-size: 10.5px; pointer-events: none;
+}
 .panel {
   position: fixed; z-index: 2; top: 12px; left: 12px; width: 288px; max-height: calc(100% - 24px);
   overflow-y: auto; background: rgb(255 255 255 / 0.94); border-radius: 12px;

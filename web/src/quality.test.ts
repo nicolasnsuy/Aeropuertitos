@@ -3,10 +3,14 @@ import {
   AIRCRAFT_SIZE_FACTORS,
   AIRCRAFT_SIZE_KEY,
   DEFAULT_AIRCRAFT_SIZE,
+  DEFAULT_GROUND,
+  GROUND_KEY,
   TIER_PARAMS,
   aircraftSizeFactor,
   fpsGateAllows,
   loadAircraftSize,
+  loadGroundSetting,
+  saveGroundSetting,
   loadMotor,
   loadQualitySetting,
   nextAutoTier,
@@ -213,6 +217,22 @@ describe("tamano de aviones (Fase 8.3)", () => {
     expect(loadAircraftSize(st)).toBe("grande");
     expect(loadAircraftSize(null)).toBe("grande");
     expect(() => saveAircraftSize("grande", null)).not.toThrow();
+  });
+
+  it("suelo (Fase 12): default Detallado y roundtrip en aeropuertitos-suelo", () => {
+    expect(DEFAULT_GROUND).toBe("detallado");
+    expect(loadGroundSetting(fakeStorage())).toBe("detallado");
+    const st = fakeStorage();
+    saveGroundSetting("satelital", st);
+    expect(st.map.get(GROUND_KEY)).toBe("satelital");
+    expect(loadGroundSetting(st)).toBe("satelital");
+    saveGroundSetting("detallado", st);
+    expect(loadGroundSetting(st)).toBe("detallado");
+    const bad = fakeStorage();
+    bad.map.set(GROUND_KEY, "lunar");
+    expect(loadGroundSetting(bad)).toBe("detallado");
+    expect(loadGroundSetting(null)).toBe("detallado");
+    expect(() => saveGroundSetting("satelital", null)).not.toThrow();
   });
 
   it("gating de la Fase 8.3: sets de servicio y elevacion de lounges", () => {

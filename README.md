@@ -14,6 +14,7 @@ Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado e
 - **Fase 4**: liveries pintadas por aerolínea y especiales por matrícula, modelos pseudo 3D por tipo con deriva vertical pintada, **colección de liveries vistas**, y edificios **oclusores** (los aviones pasan detrás de las terminales). Incluye además el fix del smearing del cache estático y de los umbrales de zoom en vista inclinada (ver la sección Fase 4).
 - **Fase 5**: vista inclinada en **3D real con WebGL** (three.js) para un aeropuerto por vez: modelos procedurales por tipo con texturas de livery generadas, edificios como prismas con oclusión real por profundidad, sombras, luces NASR de noche y **jet bridges por puerta** que se acoplan al avión parado. La cenital, la vista Regional y el modo TV siguen en el motor 2D; si WebGL no está disponible, la inclinada cae al 2D clásico con un aviso (ver la sección Fase 5).
 - **Fase 11**: la **Regional inclinada también en WebGL**: las dos placas (IAD y DCA) en una misma escena 3D con sus suelos en alta resolución por zonas, edificios, luces completas, jet bridges, vehículos y la cámara libre, con los presupuestos de calidad compartidos entre placas (ver la sección Fase 11).
+- **Fase 12**: el suelo, en serio: selector **Suelo** con dos modos en WebGL. **Detallado** (default): el dibujo propio enriquecido con losas de hormigón, goma en zonas de contacto, manchas de puerta, lead-ins pintados y pasto con variación, horneado en las texturas sin costo por frame. **Satelital**: foto real de Esri World Imagery servida por un proxy propio con caché en disco, con calificación nocturna y fallback automático. La fase incluye además el rebalanceo de luz día/noche (la noche deja de ser un pozo: floodlights de plataforma horneados y charco de luz bajo cada avión estacionado) y la entrada anticipada de los tiles de detalle contra el desenfoque al hacer zoom (ver la sección Fase 12).
 - **Fase 6**: rendimiento y UI: selectores de **Calidad** (Alta/Media/Baja/Automática) y de **Motor** (Automático/3D WebGL/Clásico 2D) persistidos, tope de FPS y sombras WebGL bajo demanda, **tarjeta flotante** con la ficha del avión al hacer click (picking por raycast en 3D), **menú lateral plegable** (botón « o tecla M) con barra flotante, y readout de fps en vivo (ver la sección Fase 6).
 - **Fase 6.1 (fix)**: la vista cenital quedaba en blanco al salir de la inclinada WebGL; la selección de renderer ahora es una función pura testeada sobre toda la matriz de modos y el flag de "GL activo" ya no se escribe durante el render (ver la sección Fase 6.1).
 - **Fase 7**: usable en el celular (probado por el usuario en **Safari de iPhone**, donde no se podía ni mover ni hacer zoom): gestos táctiles completos (pan, pinza, tap, doble tap, botones + / −), layout responsive tipo app con hoja inferior, e instalable en la pantalla de inicio (PWA sin service worker) (ver la sección Fase 7).
@@ -408,11 +409,54 @@ Arreglo:
 
 ### Constantes de ajuste rápido
 
-Luces: `LIGHT_MIN_PX` 3, `LIGHT_MAX_PX` 13, `FLASHER_MAX_PX` 16, `LIGHT_SIZE_WORLD_M` y `LIGHT_FADE_RANGES` en `airfieldLights.ts`; sprite con paradas 1 / 0,9@0,28 / 0,30@0,62 / 0. Noche: `NIGHT_ENV_INTENSITY` 0,25 y `NIGHT_FACADE_EMISSIVE` 0,85 en `gl/renderer.ts`; azulejo de fachada de 12 m. Edificios: `buildingTint` (pared 0,92–1,05, deriva ±0,03; techo ×[0,78, 0,80, 0,84]). Estacionados: `NOSE_GEAR_FROM_NOSE_FRAC` 0,14 y `NOSE_GEAR_FROM_CENTER_FRAC` 0,36 en `parkedAnchor.ts`.
+Luces: `LIGHT_MIN_PX` 3, `LIGHT_MAX_PX` 13, `FLASHER_MAX_PX` 16, `LIGHT_SIZE_WORLD_M` y `LIGHT_FADE_RANGES` en `airfieldLights.ts`; sprite con paradas 1 / 0,9@0,28 / 0,30@0,62 / 0. Noche: `NIGHT_ENV_INTENSITY` 0,25 y `NIGHT_FACADE_EMISSIVE` 0,85 en `gl/renderer.ts` (la Fase 12 subió el entorno nocturno a 0,5, ver su sección); azulejo de fachada de 12 m. Edificios: `buildingTint` (pared 0,92–1,05, deriva ±0,03; techo ×[0,78, 0,80, 0,84]). Estacionados: `NOSE_GEAR_FROM_NOSE_FRAC` 0,14 y `NOSE_GEAR_FROM_CENTER_FRAC` 0,36 en `parkedAnchor.ts`.
 
 ### No verificable desde el entorno de desarrollo
 
 Esta fase es visual por definición y nada de lo visual se puede verificar sin navegador: ni el sprite en pantalla, ni el declutter al hacer zoom, ni la fachada nocturna, ni las liveries nuevas, ni que los estacionados queden fuera de la terminal. La confirmación es de Nico con capturas nuevas tras redesplegar en Coolify; las constantes de arriba son los diales para la siguiente ronda de ajuste.
+
+## Fase 12 (hecha): suelo Detallado propio y modo Satelital
+
+Selector **Suelo** en el panel (sección Rendimiento), persistido como `aeropuertitos-suelo`, hermano de Calidad/Motor/Tamaño. Aplica solo a la vista WebGL (base y tiles de detalle); el motor 2D siempre dibuja el suelo Detallado procedural, decisión documentada: el 2D es el fallback y su suelo ya es el dibujo propio.
+
+### Modo Detallado: el dibujo propio, enriquecido
+
+Todo el detalle se hornea en las texturas de suelo (base y tiles) al generarlas, con matemática pura y determinista por semilla en `web/src/groundDetail.ts` y el dibujo en `web/src/groundLayer.ts` (la capa se extrajo de App.tsx a un módulo propio para poder renderizarla fuera del navegador). Sin costo por frame.
+
+- **Losas de hormigón** en plataformas: grilla de 6,5 m (`SLAB_STEP_M`), tono propio por losa y juntas, recortadas al rectángulo visible.
+- **Goma en zonas de contacto**: depósitos en los primeros ~900 m desde cada umbral, con perfil de uso por pista y dos bandas de huella (±3,1 m) más la mancha central, bajo las marcas blancas.
+- **Desgaste de plataforma**: manchas de aceite bajo cada stand (radio 6-11 m), suciedad en bordes de pavimento, parches de reparación en taxiways y pistas.
+- **Pintura de puerta**: al acercar mucho, la línea de ingreso real del stand (el path OSM), su barra de parada y el número de puerta pintado sobre el pavimento.
+- **Pasto con variación**: lavado por polígono, parches por ruido de valor en tres octavas (150 m, 90 m, 45 m), borde propio en el agua.
+
+Cada pasada tiene su compuerta de resolución (`DETAIL_GATES` en px/m): la base (~0,5-1,1 px/m) recibe lo que se lee a esa escala y los tiles de 0,4 m/px reciben todo.
+
+El detalle se desarrolló en un **bucle de rondas puntuadas**: un harness programático renderiza la capa de suelo en Node (base + tile de plataforma + tile de pista, de día y de noche, por aeropuerto) y puntúa la lista de control de la referencia (paleta cálida, losas, goma, marcas, desgaste, pasto, agua, caminos, densidad pareja, más los ítems de día y noche de abajo) con muestreo de píxeles. La base de partida puntuó 6/18 (IAD) y 7/18 (DCA) sobre 9 ítems; la lista original cerró en 18/18 en ambos, y la extendida (14 ítems, 28 puntos) en 28/28. Los puntajes son proxies programáticos (histogramas y muestreos), no un juicio visual: la similitud final con la referencia la juzga Nico con capturas tras redesplegar.
+
+### Día y noche legibles (corrección sobre capturas de Nico)
+
+- **Día**: la paleta diurna subió en saturación y calidez (pasto `#aac284`, hormigón `#c9b995`, agua `#6ea9c6`) y subió el contraste del detalle (juntas, tonos de losa, goma y parches con alfas mayores), porque de día no hay luces que le den vida a la escena: el detalle se tiene que leer con luz plena.
+- **Noche**: la calificación de la Fase 10.1 había quedado demasiado oscura. `NIGHT_ENV_INTENSITY` sube de 0,25 a **0,5**, con hemisferica 0,45 y luna 0,35: azul profundo y claramente nocturno, pero con el suelo y los aviones legibles, sin quedar por debajo de la noche del motor 2D. Y se suma el ingrediente que faltaba: **floodlights de plataforma horneados** en la textura nocturna (constantes `FLOODLIGHT` en `groundDetail.ts`): un charco de luz cálida (radio 46 m, alfa 0,17) por stand y uno por frente de terminal/hangar grande (radio 55-120 m según superficie, alfa 0,21). En WebGL, cada avión estacionado lleva además su propio charco aditivo bajo el fuselaje (plano a 0,22 m, diámetro 2,1× el mayor entre largo y envergadura, sin raycast ni sombra); en 2D, un resplandor radial equivalente al dibujar cada avión en tierra de noche. Resultado buscado: el avión en puerta se ubica de un vistazo, como en un aeropuerto real de noche.
+
+### Contra el desenfoque al hacer zoom
+
+Los tiles de detalle ahora entran a **0,8×** la resolución de la base (antes 1,1×; salida a 0,65×): en IAD con Calidad Alta la pantalla a la que aparecen pasa de 1,70 m/px a **2,34 m/px**, es decir, empiezan a generarse con la base todavía en minificación leve y ya están puestos cuando el usuario llega a la resolución nativa de la base (1,87 m/px). La anisotropía de las texturas de suelo (base y tiles) sube de 8 a **16**, que es lo que ataca el desenfoque en ángulo rasante de la vista inclinada.
+
+### Modo Satelital: foto real, servida por la casa
+
+- Fuente: **Esri World Imagery** (atribución visible en pantalla con el modo activo: «Imagery © Esri, Maxar, Earthstar Geographics»). La foto **nunca** se commitea ni se empaqueta: se baja en runtime.
+- Servidor: proxy `GET /api/sat/:z/:x/:y` (zoom 12-19) con caché en disco fuera de git en `.sat-cache/` (o `SAT_CACHE_DIR`), tope de **200 MB** con purga LRU, concurrencia máxima 6 hacia Esri, User-Agent identificable y deduplicación de pedidos en vuelo. La caché vive en el contenedor y **se repuebla sola** tras un redeploy: no requiere volumen en Coolify.
+- Cliente (`web/src/satMath.ts` y `web/src/satGround.ts`): composición por proyección Web Mercator alineada al marco local equirectangular; la base se compone al zoom que iguala su resolución (z16 en IAD a 4096 px) y los tiles de detalle desde recortes z18 alineados a la grilla de la Fase 8.2. Sobre la foto **no** se dibuja overlay vectorial: las marcas reales ya están en la imagen. De noche la foto se califica (`SAT_NIGHT_GRADE`: multiplicación [0,42, 0,50, 0,66] y velo azul).
+- Fallback: si un set de tiles falla en más de la mitad, esa placa cae al suelo Detallado con un aviso breve en el panel («Satelital no disponible en XXX: se usa el suelo Detallado.») y reintenta al cambiar de aeropuerto; un tile de detalle que todavía está bajando se reintenta a los 2,5 s en vez de marcarse fallido.
+- Nota de alineación: la composición se verificó programáticamente (cobertura 100% en ambos aeropuertos; en DCA el contraste de la franja de pista pica exacto en desplazamiento cero). Los trazados OSM/NASR (luces, stands) pueden caer a unos metros de su posición en la foto: es inherente a mezclar foto satelital con vectores relevados por terceros.
+
+### Constantes de ajuste rápido
+
+Detalle: `DETAIL_GATES` y `SLAB_STEP_M` 6,5 en `groundDetail.ts`. Floodlight: `FLOODLIGHT` (color `255,206,132`, stand 46 m/0,17, terminal 0,21 y radio 55-120 m). Noche WebGL: `NIGHT_ENV_INTENSITY` 0,5 en `gl/renderer.ts`. Tiles: `TILE_ENTER_RATIO` 0,8 y `TILE_EXIT_RATIO` 0,65 en `gl/groundTiles.ts`. Satelital: `SAT_ZOOM_MIN/MAX` 12/19, `SAT_CACHE_MAX_BYTES` 200 MB y `SAT_USER_AGENT` en `server/src/lib/sat.ts`; `SAT_NIGHT_GRADE` en `satMath.ts`.
+
+### No verificable desde el entorno de desarrollo
+
+Sin navegador ni acceso a la red cerrada de la Pi: ni el render WebGL final (noche rebalanceada, charcos bajo los aviones, foto satelital en pantalla), ni el rendimiento en la Pi. La confirmación visual es de Nico tras redesplegar: selector Suelo en ambos modos, noche con aviones ubicables, día con detalle, y zoom medio sin tramo borroso.
 
 ## Ideas futuras (sin fecha)
 

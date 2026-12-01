@@ -77,7 +77,7 @@ import {
   type TileRange,
 } from "./groundTiles";
 import { geometryKey, modelParams, type ModelParams } from "./modelParams";
-import { TIER_PARAMS, type TierParams } from "../quality";
+import { TIER_PARAMS, type GroundSetting, type TierParams } from "../quality";
 import {
   buildAircraft,
   disposeAircraftCaches,
@@ -182,6 +182,11 @@ export interface GlBridge {
   // (1,0 / 1,35 / 1,7). Solo escala lo dibujado: modelos, puerta del
   // jet bridge, umbrales de LOD y anillo de seleccion.
   getAircraftSizeFactor(): number;
+  // Fase 12: modo de suelo vigente (Detallado/Satelital) y un sello que
+  // cambia cuando el ajuste cambia o cuando un set de tiles satelitales
+  // se completa: entra en la firma de escena para reconstruir el suelo.
+  getGroundMode(): GroundSetting;
+  getGroundStamp(): string;
   // Fase 9: estado de orbita de la camara libre (acimut e inclinacion).
   // App lo guarda en un ref de sesion; el renderer lo lee por frame y
   // lo sanea (sanitizeOrbit): un valor roto cae al default, nunca a una
@@ -191,12 +196,22 @@ export interface GlBridge {
 
 // Fase 10.1: calificacion nocturna de la escena. La luz de entorno
 // (PMREM) a 1 de noche dejaba el agua azul de dia, los lounges
-// blancos papel y el pasto saturado: baja a 0,25 (el dia queda en 1).
-export const NIGHT_ENV_INTENSITY = 0.25;
+// blancos papel y el pasto saturado: bajo a 0,25 (el dia queda en 1).
+// Fase 12 (rebalanceo): 0,25 resulto demasiado oscuro en la iPad de
+// Nico (no se distinguia el suelo ni donde estaban los aviones). Sube
+// a 0,5: la escena sigue siendo azul profunda y claramente nocturna,
+// pero el suelo horneado (con sus charcos de luz de plataforma, ver
+// groundLayer) y los fuselajes se leen como en la vista 2D nocturna,
+// que es la referencia de legibilidad. El resto del balance acompana:
+// hemisferica 0,3 -> 0,45 y luna 0,25 -> 0,35 en applyDayNight.
+export const NIGHT_ENV_INTENSITY = 0.5;
 // Intensidad del emisivo de fachada (ventanas de los edificios) de
 // noche; de dia es 0.
 export const NIGHT_FACADE_EMISSIVE = 0.85;
 const CAM_DIST = 9000;
+// Fase 12: espera entre reintentos de un tile satelital cuya foto aun
+// no termino de bajar.
+export const TILE_SAT_RETRY_MS = 2500;
 const MAX_ALT_Y_M = 900; // tope visual de altitud (los sobrevuelos no se van del cuadro)
 const SHADOW_OFF_AIRCRAFT_OVER = 100; // con mas aviones que esto, sin sombras de aviones
 
@@ -219,6 +234,11 @@ interface AircraftNode {
   lights: AircraftLights;
   // Fase 8.3: factor de tamano de dibujo aplicado al grupo.
   sizeF: number;
+  // Fase 12: charco de luz de plataforma bajo el avion estacionado de
+  // noche (plano aditivo, hijo de outer: hereda posicion, rumbo y la
+  // escala de dibujo). Se crea perezosamente la primera noche en
+  // puerta y se muestra/oculta por frame.
+  glow: THREE.Mesh | null;
 }
 
 interface BridgeNode {
@@ -315,6 +335,11 @@ export class GlRenderer {
   private tileLru = new TileLru();
   private tileQueue: string[] = [];
   private tileFailed = new Set<string>();
+  // Fase 12: en modo Satelital un tile sin canvas no es un fallo sino
+  // una espera (la foto todavia esta bajando): se reintenta a los
+  // TILE_SAT_RETRY_MS en vez de quedar marcado hasta el cambio de
+  // escena.
+  private tileRetryAt = new Map<string, number>();
   private tileError = false;
   private tileGeo: THREE.PlaneGeometry | null = null;
   private underMesh: THREE.Mesh;
@@ -409,7 +434,7 @@ export class GlRenderer {
     const underGeo = new THREE.PlaneGeometry(140000, 140000);
     this.underMesh = new THREE.Mesh(
       underGeo,
-      new THREE.MeshStandardMaterial({ color: "#b7c9a8", roughness: 1 })
+      new THREE.MeshStandardMaterial({ color: "#aac284", roughness: 1 })
     );
     this.underMesh.rotation.x = -Math.PI / 2;
     this.underMesh.position.y = -0.6;
@@ -635,7 +660,7 @@ export class GlRenderer {
     }
     const sig = [
       data.map((p) => `${p.icao}:${p.features.length}:${p.lights.length}`).join("/"),
-      night, texMax,
+      night, texMax, this.bridge.getGroundStamp(),
     ].join("|");
     if (sig === this.sceneSig) return;
     this.sceneSig = sig;
@@ -787,7 +812,7 @@ export class GlRenderer {
     plate.tileRange = tileRangeForRect(extent);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    tex.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
     const geo = new THREE.PlaneGeometry(plan.widthM, plan.heightM);
     const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 1, metalness: 0 });
     const mesh = new THREE.Mesh(geo, mat);
@@ -815,6 +840,7 @@ export class GlRenderer {
     this.tileLru.clear();
     this.tileQueue = [];
     this.tileFailed.clear();
+    this.tileRetryAt.clear();
     for (const p of this.plates) p.tilesActive = false;
     this.tileGroup.visible = false;
   }
@@ -845,12 +871,19 @@ export class GlRenderer {
         plan.ppm
       );
       if (!canvas) {
-        this.tileFailed.add(key);
+        // Fase 12: en Satelital, null suele ser "la foto todavia no
+        // bajo": reintento temporizado en vez de fallo permanente.
+        if (this.bridge.getGroundMode() === "satelital") {
+          this.tileRetryAt.set(key, performance.now() + TILE_SAT_RETRY_MS);
+        } else {
+          this.tileFailed.add(key);
+        }
         return;
       }
+      this.tileRetryAt.delete(key);
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+      tex.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
       const uv = tileUvTransform();
       tex.repeat.set(uv.repeat, uv.repeat);
       tex.offset.set(uv.offset, uv.offset);
@@ -924,6 +957,10 @@ export class GlRenderer {
         if (this.tileMeshes.has(key)) {
           this.tileLru.touch(key);
         } else if (!this.tileFailed.has(key) && !this.tileQueue.includes(key)) {
+          // Fase 12: un tile satelital en espera no se reencola hasta
+          // que vence su reintento.
+          const retryAt = this.tileRetryAt.get(key);
+          if (retryAt !== undefined && performance.now() < retryAt) continue;
           this.tileQueue.push(key);
         }
       }
@@ -1120,9 +1157,9 @@ export class GlRenderer {
   }
 
   private applyPalette(night: boolean): void {
-    const bg = new THREE.Color(night ? "#243528" : "#b7c9a8");
+    const bg = new THREE.Color(night ? "#243528" : "#aac284");
     this.scene.background = bg;
-    (this.underMesh.material as THREE.MeshStandardMaterial).color.set(night ? "#243528" : "#b7c9a8");
+    (this.underMesh.material as THREE.MeshStandardMaterial).color.set(night ? "#243528" : "#aac284");
     this.roofMat.color.set(night ? "#6b665b" : "#f0ead9");
     this.wallMat.color.set(night ? "#8a857c" : "#b3aa97");
     // Fase 10.1: la fachada de ventanas es un mapa EMISIVO (negro =
@@ -1146,9 +1183,9 @@ export class GlRenderer {
     // motor 2D: el agua de la textura de suelo oscurece igual que el
     // resto porque recibe la misma luz.
     this.scene.environmentIntensity = night ? NIGHT_ENV_INTENSITY : 1;
-    this.hemi.intensity = night ? 0.3 : 1.1;
+    this.hemi.intensity = night ? 0.45 : 1.1;
     this.hemi.color.set(night ? "#8fa8cc" : "#cfe5ff");
-    this.sun.intensity = night ? 0.25 : 2.4;
+    this.sun.intensity = night ? 0.35 : 2.4;
     this.sun.color.set(night ? "#a8c0e8" : "#fff2dd");
     for (const p of this.plates) {
       for (const pts of Object.values(p.lightPoints)) {
@@ -1157,6 +1194,42 @@ export class GlRenderer {
       if (p.flasherPoints) p.flasherPoints.visible = night;
       if (p.papiMesh) p.papiMesh.visible = night;
     }
+  }
+
+  // Charco de luz de plataforma bajo un avion estacionado (Fase 12):
+  // plano con el mismo gradiente radial suave de los sprites de luz,
+  // material aditivo calido compartido por toda la flota (geometria
+  // unitaria escalada por avion al diametro del modelo). No recibe
+  // raycast de picking (el click es del avion, no del charco) ni
+  // proyecta sombra, y va a 22 cm sobre el suelo: por encima de los
+  // tiles de detalle (15 cm) para que el charco se vea tambien con el
+  // zoom cercano, y por debajo de la carroceria de los vehiculos de
+  // servicio.
+  private glowTex: THREE.CanvasTexture | null = null;
+  private glowGeo: THREE.PlaneGeometry | null = null;
+  private glowMat: THREE.MeshBasicMaterial | null = null;
+  private makeAircraftGlow(params: ModelParams): THREE.Mesh {
+    if (!this.glowTex) this.glowTex = this.makeLightSpriteTexture();
+    if (!this.glowGeo) this.glowGeo = new THREE.PlaneGeometry(1, 1);
+    if (!this.glowMat) {
+      this.glowMat = new THREE.MeshBasicMaterial({
+        map: this.glowTex,
+        color: "#ffc987",
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+    }
+    const mesh = new THREE.Mesh(this.glowGeo, this.glowMat);
+    mesh.name = "apronGlow";
+    const d = Math.max(params.length, params.span) * 2.1;
+    mesh.scale.set(d, d, 1);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = 0.22;
+    mesh.castShadow = false;
+    mesh.raycast = () => undefined;
+    return mesh;
   }
 
   // Sprite redondo de los puntos de luz (Fase 10.1): gradiente radial
@@ -1648,6 +1721,8 @@ export class GlRenderer {
       this.lastCastShadows = castShadows;
       for (const node of this.aircraft.values()) {
         node.outer.traverse((o) => {
+          // El charco de luz nocturno (Fase 12) nunca proyecta sombra.
+          if (o.name === "apronGlow") { (o as THREE.Mesh).castShadow = false; return; }
           if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = castShadows;
         });
       }
@@ -1716,6 +1791,7 @@ export class GlRenderer {
           heading: ac.headingDeg ?? 0, bank: 0, pitch: 0, lastSeenAt: nowMs,
           lod, phase: phaseForId(ac.hex), lights: built.lights,
           sizeF: 0, // se aplica abajo, junto con el resto del frame
+          glow: null,
         };
         this.aircraft.set(ac.hex, node);
       }
@@ -1779,6 +1855,18 @@ export class GlRenderer {
       // asume retraido. Turbohelices FULL: disco girando en movimiento
       // o en el aire, palas quietas en puerta (propMode).
       if (node.gear) node.gear.visible = gearVisible(ac.ground, ac.altFt);
+      // Fase 12: de noche, cada avion en puerta queda dentro de un
+      // charco de luz calida de plataforma (los floodlights reales
+      // iluminan el avion y el hormigon alrededor): es lo que permite
+      // ubicar los aviones estacionados de un vistazo, sumado a los
+      // charcos horneados en la textura de suelo. En el aire o de dia
+      // no hay charco.
+      const wantGlow = this.night && ac.ground;
+      if (wantGlow && !node.glow) {
+        node.glow = this.makeAircraftGlow(params);
+        node.outer.add(node.glow);
+      }
+      if (node.glow) node.glow.visible = wantGlow;
       if (node.propBlades.length > 0) {
         const spinning = propMode(params.propellers, ac.ground, ac.speedKt) === "spin";
         for (const d of node.props) d.visible = spinning;
