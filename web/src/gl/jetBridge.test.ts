@@ -130,3 +130,25 @@ describe("JetBridgeFSM", () => {
     expect(fsm.extension).toBe(0);
   });
 });
+
+describe("doorPosition con el factor de tamano de aviones (Fase 8.3)", () => {
+  it("los offsets de la puerta escalan linealmente con el factor", () => {
+    // El renderer pasa largo y radio ya multiplicados por el factor de
+    // dibujo (1,35 en Grande): la puerta tiene que quedar sobre el
+    // fuselaje DIBUJADO, no sobre el de escala real.
+    const base = doorPosition(500, 500, 30, 40, 2);
+    for (const f of [1.35, 1.7]) {
+      const scaled = doorPosition(500, 500, 30, 40 * f, 2 * f);
+      // El offset longitudinal escala exacto; el lateral es el radio
+      // escalado MAS el margen fijo de 0,4 m (DOOR_EXTRA_M es una
+      // holgura, no parte del fuselaje: no escala). La diferencia
+      // contra el escalado puro es 0,4*(f-1) repartida por el rumbo.
+      expect(Math.abs(scaled[0] - 500 - (base[0] - 500) * f)).toBeLessThan(0.3);
+      expect(Math.abs(scaled[1] - 500 - (base[1] - 500) * f)).toBeLessThan(0.3);
+      const dist = Math.hypot(scaled[0] - 500, scaled[1] - 500);
+      const baseDist = Math.hypot(base[0] - 500, base[1] - 500);
+      expect(dist).toBeGreaterThan(baseDist * f - 0.4);
+      expect(dist).toBeLessThan(baseDist * f + 0.01);
+    }
+  });
+});

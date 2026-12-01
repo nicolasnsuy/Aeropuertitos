@@ -68,6 +68,8 @@ import {
   standBridgeAnchor,
   type Pt,
 } from "./jetBridge";
+import { createLoungeFleet, type LoungeFleet } from "../lounges";
+import { LoungeLayer, ServiceLayer, VansLayer } from "./vehicles";
 
 export interface GlAircraftState {
   hex: string;
@@ -114,6 +116,10 @@ export interface GlBridge {
   // renderer vivo; App la usa en el click antes que el fallback por
   // anclas. null mientras no hay renderer.
   pick: ((clientX: number, clientY: number) => string | null) | null;
+  // Fase 8.3: factor de dibujo del selector "Tamano de aviones"
+  // (1,0 / 1,35 / 1,7). Solo escala lo dibujado: modelos, puerta del
+  // jet bridge, umbrales de LOD y anillo de seleccion.
+  getAircraftSizeFactor(): number;
 }
 
 const SIN_ELEV = TILT_FACTOR; // sin(elevacion) = 0,55 -> compresion vertical
@@ -135,6 +141,8 @@ interface AircraftNode {
   lod: Lod;
   phase: number;
   lights: AircraftLights;
+  // Fase 8.3: factor de tamano de dibujo aplicado al grupo.
+  sizeF: number;
 }
 
 interface BridgeNode {
@@ -223,6 +231,15 @@ export class GlRenderer {
   private envTex: THREE.Texture | null = null;
   private envKind: "room" | "gradient" | "none" = "none";
   private fullCount = 0;
+  // Fase 8.3: vehiculos de superficie (lounges de IAD, sets de
+  // servicio, camionetas). Capa defensiva: si algo falla se apaga
+  // (vehiclesError) y el render de aviones sigue como si no existiera.
+  private loungeFleet: LoungeFleet | null = null;
+  private loungeLayer: LoungeLayer | null = null;
+  private vehicleIcao: string | null | undefined = undefined;
+  private serviceLayer: ServiceLayer | null = null;
+  private vansLayer: VansLayer | null = null;
+  private vehiclesError = false;
 
   constructor(canvas: HTMLCanvasElement, bridge: GlBridge) {
     this.bridge = bridge;
@@ -364,6 +381,7 @@ export class GlRenderer {
     }
     for (const b of this.bridges.values()) this.scene.remove(b.group);
     this.bridges.clear();
+    this.clearVehicles();
     this.clearTiles();
     if (this.tileGeo) {
       this.tileGeo.dispose();
@@ -393,6 +411,7 @@ export class GlRenderer {
     const sig = [
       q.pixelRatioCap, q.shadowMapSize, q.fpsCap, q.groundTextureMaxPx,
       q.fullLodCap, q.envReflections, q.strobes, q.groundTileCap,
+      q.serviceCap, q.loungeRaise,
     ].join("|");
     if (sig === this.qualitySig) return;
     this.qualitySig = sig;
@@ -476,6 +495,14 @@ export class GlRenderer {
     if (sig === this.sceneSig) return;
     this.sceneSig = sig;
     this.night = night;
+    // Fase 8.3: la capa de vehiculos es por aeropuerto (los lounges
+    // son solo de IAD): se descarta solo cuando cambia el aeropuerto,
+    // no con la paleta dia/noche (eso resetearia los tiempos de
+    // estacionado y el ciclo de los lounges dos veces al dia).
+    if (icao !== this.vehicleIcao) {
+      this.vehicleIcao = icao;
+      this.clearVehicles();
+    }
     // Fase 8.2: cualquier cambio de escena (aeropuerto, paleta, tope de
     // textura) invalida TODOS los tiles: se descartan y se regeneran
     // perezosamente con la paleta y la base nuevas.
@@ -902,7 +929,14 @@ export class GlRenderer {
       node.group.visible = ext > 0.02;
       if (!node.group.visible || !ac) continue;
       const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
-      const door = doorPosition(ac.x, ac.y, ac.headingDeg ?? 0, params.length, params.fuselageRadius);
+      // Fase 8.3: la puerta se calcula sobre el fuselaje DIBUJADO
+      // (largo y radio por el factor de tamano), para que la cabina
+      // del puente siga encontrando la puerta del modelo escalado.
+      const sizeF = this.bridge.getAircraftSizeFactor();
+      const door = doorPosition(
+        ac.x, ac.y, ac.headingDeg ?? 0,
+        params.length * sizeF, params.fuselageRadius * sizeF
+      );
       // Posicion retraida: tocon corto apuntando al stand
       const parked: Pt = [
         def.anchorPt[0] + (def.standPt[0] - def.anchorPt[0]) * 0.22,
@@ -922,6 +956,79 @@ export class GlRenderer {
       node.segB.scale.x = len * 0.54;
       node.cab.position.x = len;
       node.column.position.x = len * 0.74;
+    }
+  }
+
+  // ---------- vehiculos de superficie (Fase 8.3) ----------
+
+  private clearVehicles(): void {
+    try {
+      this.loungeLayer?.dispose();
+      this.serviceLayer?.dispose();
+      this.vansLayer?.dispose();
+    } catch {
+      // liberacion defensiva: nunca tumba el dispose general
+    }
+    this.loungeLayer = null;
+    this.loungeFleet = null;
+    this.serviceLayer = null;
+    this.vansLayer = null;
+  }
+
+  // Lounges (solo IAD), sets de servicio y camionetas. Todo envuelto:
+  // un fallo en esta capa la apaga (vehiclesError) y el resto de la
+  // escena sigue; nunca pantalla en blanco por un vehiculo.
+  private updateVehicles(
+    dt: number,
+    nowMs: number,
+    byHex: Map<string, GlAircraftState>,
+    view: ViewState
+  ): void {
+    if (this.vehiclesError) return;
+    try {
+      const icao = this.bridge.getAirportIcao();
+      const quality = this.bridge.getQuality();
+      const features = this.bridge.getFeatures();
+      const stands = this.bridge.getStands();
+      // Stands para docks/rutas: los del vivo si ya llegaron; si no,
+      // las posiciones de estacionamiento de la geometria (mismo dato,
+      // sin ocupacion) alcanzan para derivar docks y bbox.
+      const standPts = stands.length
+        ? stands
+        : features
+            .filter((f) => f.kind === "parking_position" && f.path.length)
+            .map((f) => ({ x: f.path[0][0], y: f.path[0][1] }));
+
+      if (icao === "KIAD") {
+        if (!this.loungeFleet) {
+          this.loungeFleet = createLoungeFleet(features, standPts);
+          this.loungeLayer = new LoungeLayer(this.scene, this.loungeFleet);
+        }
+        this.loungeLayer?.update(dt, this.night, quality.loungeRaise);
+      }
+
+      if (quality.serviceCap > 0) {
+        if (!this.vansLayer) this.vansLayer = new VansLayer(this.scene);
+        this.vansLayer.ensure(features, standPts);
+        this.vansLayer.update(dt, this.night);
+        if (!this.serviceLayer) this.serviceLayer = new ServiceLayer(this.scene);
+        this.serviceLayer.update({
+          stands,
+          byHex,
+          viewCx: view.cx,
+          viewCy: view.cy,
+          cap: quality.serviceCap,
+          nowMs,
+        });
+      } else {
+        // Baja: sin sets ni camionetas (los lounges siguen, sin subir).
+        this.serviceLayer?.clear();
+        this.vansLayer?.clear();
+      }
+    } catch (err) {
+      console.warn("[Aeropuertitos] Capa de vehiculos desactivada por error:", err);
+      this.vehiclesError = true;
+      this.clearVehicles();
     }
   }
 
@@ -953,6 +1060,7 @@ export class GlRenderer {
     for (const a of snapshot) byHex.set(a.hex, a);
     this.updateAircraft(snapshot, dt, nowMs);
     this.updateBridges(dt, nowMs, this.bridge.getStands(), byHex);
+    this.updateVehicles(dt, nowMs, byHex, view);
     this.updateRing(byHex);
     this.updateAnchors(W, H);
 
@@ -1038,6 +1146,9 @@ export class GlRenderer {
     // largo proyectado usa la escala de la vista compartida.
     const view = this.bridge.getView();
     const selectedHex = this.bridge.getSelectedHex();
+    // Fase 8.3: factor de tamano de dibujo; el LOD se decide por el
+    // largo PROYECTADO del modelo ya escalado.
+    const sizeF = this.bridge.getAircraftSizeFactor();
     const paramsByHex = new Map<string, ModelParams>();
     const lodItems: LodItem[] = [];
     for (const ac of snapshot) {
@@ -1045,7 +1156,7 @@ export class GlRenderer {
       paramsByHex.set(ac.hex, params);
       lodItems.push({
         hex: ac.hex,
-        px: params.length * view.scale,
+        px: params.length * view.scale * sizeF,
         selected: ac.hex === selectedHex,
         current: this.aircraft.get(ac.hex)?.lod ?? "simple",
       });
@@ -1083,8 +1194,16 @@ export class GlRenderer {
           outer, inner, props: built.props, paramsKey: key,
           heading: ac.headingDeg ?? 0, bank: 0, pitch: 0, lastSeenAt: nowMs,
           lod, phase: phaseForId(ac.hex), lights: built.lights,
+          sizeF: 0, // se aplica abajo, junto con el resto del frame
         };
         this.aircraft.set(ac.hex, node);
+      }
+      // Fase 8.3: escala uniforme de dibujo sobre el grupo (la sombra
+      // sale del propio modelo escalado). Se reaplica si el usuario
+      // cambia el selector con el avion ya en escena.
+      if (node.sizeF !== sizeF) {
+        node.sizeF = sizeF;
+        node.outer.scale.setScalar(sizeF);
       }
       node.lastSeenAt = nowMs;
       node.lod = lod;
@@ -1138,7 +1257,8 @@ export class GlRenderer {
       return;
     }
     const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
-    const r = Math.max(params.length, params.span) * 0.72;
+    // El anillo rodea al modelo DIBUJADO: tambien escala (Fase 8.3).
+    const r = Math.max(params.length, params.span) * 0.72 * this.bridge.getAircraftSizeFactor();
     this.ring.scale.set(r, r, 1);
     this.ring.position.set(ac.x, 0.4, -ac.y);
     this.ring.visible = true;

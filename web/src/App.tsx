@@ -42,18 +42,24 @@ import { resolveRenderer, shouldMountGl } from "./rendererSelect";
 import {
   TIER_LABEL,
   TIER_PARAMS,
+  aircraftSizeFactor,
   fpsGateAllows,
+  loadAircraftSize,
   loadMotor,
   loadQualitySetting,
   nextAutoTier,
   resolveTier,
+  saveAircraftSize,
   saveMotor,
   saveQualitySetting,
+  type AircraftSizeSetting,
   type MotorSetting,
   type QualitySetting,
   type QualityTier,
   type TierParams,
 } from "./quality";
+import { createLoungeFleet, type LoungeFleet } from "./lounges";
+import { selectServiceRoads } from "./servicePlan";
 import {
   loadMenuHiddenSaved,
   resolveInitialMenuHidden,
@@ -617,6 +623,10 @@ interface Car {
   speed: number;
   dir: 1 | -1;
   light: boolean;
+  // Fase 8.3: camioneta de servicio (blanca, mas grande, ida y vuelta
+  // en vez de dar la vuelta completa).
+  van?: boolean;
+  pingpong?: boolean;
 }
 
 function carPosition(car: Car, distOverride?: number): { x: number; y: number; ang: number } {
@@ -659,6 +669,11 @@ export default function App() {
   const [qualitySetting, setQualitySetting] = useState<QualitySetting>(() => loadQualitySetting());
   const [autoTier, setAutoTier] = useState<QualityTier>("media");
   const [motor, setMotor] = useState<MotorSetting>(() => loadMotor());
+  // Fase 8.3: tamano de dibujo de los aviones (Real/Grande/Extra),
+  // persistido; default Grande (1,35x) a pedido del usuario.
+  const [aircraftSizeSetting, setAircraftSizeSetting] = useState<AircraftSizeSetting>(() => loadAircraftSize());
+  const aircraftSizeFactorRef = useRef(1.35);
+  aircraftSizeFactorRef.current = aircraftSizeFactor(aircraftSizeSetting);
   // Fase 7: en movil sin preferencia guardada el menu arranca oculto
   // (el panel fijo se comia la pantalla del celular). La preferencia
   // guardada manda siempre; el default movil no se persiste hasta que
@@ -706,6 +721,12 @@ export default function App() {
   const fittedForRef = useRef<string | null>(null);
   const carsRef = useRef<Car[]>([]);
   const carsKeyRef = useRef("");
+  // Fase 8.3: camionetas de servicio 2D y flota de mobile lounges de
+  // IAD (la misma maquina de estados pura que usa el WebGL).
+  const serviceVansRef = useRef<Car[]>([]);
+  const loungeFleetRef = useRef<LoungeFleet | null>(null);
+  const loungeFleetKeyRef = useRef("");
+  const loungeErrorRef = useRef(false);
   const staticRef = useRef<{
     canvas: HTMLCanvasElement;
     key: string;
@@ -752,6 +773,7 @@ export default function App() {
   // Persistencia de los selectores y del menu (Fase 6).
   useEffect(() => { saveQualitySetting(qualitySetting); }, [qualitySetting]);
   useEffect(() => { saveMotor(motor); }, [motor]);
+  useEffect(() => { saveAircraftSize(aircraftSizeSetting); }, [aircraftSizeSetting]);
   // Fase 7: la primera pasada no guarda: persistir el default movil
   // (menu oculto) convertiria un default en "preferencia elegida" y se
   // heredaria en el escritorio. Solo se guarda cuando el usuario toca
@@ -864,6 +886,7 @@ export default function App() {
       getAircraft: () => glSnapshotRef.current(),
       // Fase 6: calidad vigente y medidor de FPS para el renderer GL.
       getQuality: () => qualityRef.current,
+      getAircraftSizeFactor: () => aircraftSizeFactorRef.current,
       onFrame: () => frameTickRef.current(),
       pick: null,
       // La textura de suelo GL es ESTE mismo render 2D de la capa de
@@ -1376,6 +1399,33 @@ export default function App() {
       });
     }
     carsRef.current = cars;
+    // Fase 8.3: camionetas de servicio en las vias de plataforma junto
+    // a las terminales (solo escenas de un aeropuerto; en Regional las
+    // rutas no llevan el offset aplicado y se omiten). Blancas, mas
+    // lentas, ida y vuelta sobre la misma via.
+    const vans: Car[] = [];
+    if (scene !== REGIONAL) {
+      const ap = sceneAirports.find((a) => a.icao === scene) ?? sceneAirports[0];
+      if (ap) {
+        const parkingPts = ap.features
+          .filter((f) => f.kind === "parking_position" && f.path.length)
+          .map((f) => ({ x: f.path[0][0], y: f.path[0][1] }));
+        const serviceRoads = selectServiceRoads(ap.features, parkingPts, 6);
+        for (let i = 0; i < 5 && serviceRoads.length; i++) {
+          const road = serviceRoads[i % serviceRoads.length];
+          vans.push({
+            path: road.path, cum: road.cum, len: road.len,
+            dist: road.len * ((i * 0.37 + 0.11) % 1),
+            speed: 6.5 * (0.85 + (i % 3) * 0.15),
+            dir: i % 2 === 0 ? 1 : -1,
+            light: true,
+            van: true,
+            pingpong: true,
+          });
+        }
+      }
+    }
+    serviceVansRef.current = vans;
   }, [scene, sceneAirports]);
 
   // Loop de dibujo
@@ -1627,27 +1677,99 @@ export default function App() {
       }
 
       // Autos animados sobre las rutas (sutiles, no en modo TV; en
-      // calidad Baja la animacion se apaga, Fase 6)
+      // calidad Baja la animacion se apaga, Fase 6). Fase 8.3: la
+      // misma pasada dibuja las camionetas de servicio (blancas, en
+      // ida y vuelta por las vias de plataforma).
       if (!tvMode && qual.cars && effS >= ZOOM.CARS_MIN) {
-        for (const car of carsRef.current) {
+        for (const car of [...carsRef.current, ...serviceVansRef.current]) {
           car.dist += car.speed * car.dir * dt;
-          if (car.dist > car.len) car.dist = 0;
-          if (car.dist < 0) car.dist = car.len;
+          if (car.pingpong) {
+            if (car.dist >= car.len) { car.dist = car.len; car.dir = -1; }
+            else if (car.dist <= 0) { car.dist = 0; car.dir = 1; }
+          } else {
+            if (car.dist > car.len) car.dist = 0;
+            if (car.dist < 0) car.dist = car.len;
+          }
           const pos = carPosition(car);
           const [sx, sy] = toScreen(pos.x, pos.y);
           if (sx < -6 || sy < -6 || sx > W + 6 || sy > H + 6) continue;
           const p2 = carPosition(car, car.dist + car.dir * 4);
           const [tx2, ty2] = toScreen(p2.x, p2.y);
           const ang = Math.atan2(ty2 - sy, tx2 - sx);
-          const carLen = Math.max(2.6, 4.6 * view.scale);
+          const carLen = Math.max(2.6, (car.van ? 5.4 : 4.6) * view.scale);
           ctx.save();
           ctx.translate(sx, sy);
           ctx.rotate(ang);
-          ctx.fillStyle = car.light
-            ? (isNight ? "#cfd4d8" : "#eef0ee")
-            : (isNight ? "#22262a" : "#3a3f45");
+          ctx.fillStyle = car.van
+            ? (isNight ? "#d8dde2" : "#f2f3ef")
+            : car.light
+              ? (isNight ? "#cfd4d8" : "#eef0ee")
+              : (isNight ? "#22262a" : "#3a3f45");
           ctx.fillRect(-carLen / 2, -carLen / 4, carLen, carLen / 2);
+          if (car.van) {
+            // Banda de ventanillas de la camioneta
+            ctx.fillStyle = isNight ? "#2c3844" : "#22303c";
+            ctx.fillRect(-carLen / 2, -carLen / 8, carLen, carLen / 4);
+          }
           ctx.restore();
+        }
+      }
+
+      // Mobile lounges de IAD (Fase 8.3, solo escena IAD): rectangulo
+      // redondeado blanco con la banda de ventanillas, moviendose con
+      // la misma maquina de estados pura que el WebGL (lounges.ts).
+      // En cenital la elevacion de la cabina no se lee; el viaje si.
+      if (!tvMode && sceneRef.current === "KIAD" && !loungeErrorRef.current) {
+        try {
+          const ap = sceneAirportsRef.current.find((a) => a.icao === "KIAD");
+          if (ap) {
+            const key = `KIAD:${ap.features.length}`;
+            if (loungeFleetKeyRef.current !== key) {
+              const liveStands = liveMapRef.current["KIAD"]?.stands?.list ?? [];
+              const pts = liveStands.length
+                ? liveStands
+                : ap.features
+                    .filter((f) => f.kind === "parking_position" && f.path.length)
+                    .map((f) => ({ x: f.path[0][0], y: f.path[0][1] }));
+              loungeFleetRef.current = createLoungeFleet(ap.features, pts);
+              loungeFleetKeyRef.current = key;
+            }
+            const fleet = loungeFleetRef.current;
+            if (fleet) {
+              fleet.update(dt);
+              for (const s of effS >= ZOOM.CARS_MIN ? fleet.snapshots() : []) {
+                const hRad = (s.headingDeg * Math.PI) / 180;
+                const fx = Math.sin(hRad), fy = Math.cos(hRad);
+                const [ax, ay] = toScreen(s.x - fx * 7.5, s.y - fy * 7.5);
+                const [bx, by] = toScreen(s.x + fx * 7.5, s.y + fy * 7.5);
+                const ang = Math.atan2(by - ay, bx - ax);
+                const lenPx = Math.max(6, Math.hypot(bx - ax, by - ay));
+                const widPx = Math.max(2.5, 4.5 * view.scale);
+                ctx.save();
+                ctx.translate((ax + bx) / 2, (ay + by) / 2);
+                ctx.rotate(ang);
+                ctx.fillStyle = isNight ? "#d8dde2" : "#f4f4ef";
+                ctx.strokeStyle = "rgba(29,39,51,0.55)";
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                if (typeof ctx.roundRect === "function") {
+                  ctx.roundRect(-lenPx / 2, -widPx / 2, lenPx, widPx, Math.min(4, widPx / 2));
+                } else {
+                  ctx.rect(-lenPx / 2, -widPx / 2, lenPx, widPx);
+                }
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = isNight ? "#3a4a5a" : "#22303c";
+                ctx.fillRect(-lenPx / 2, -widPx / 6, lenPx, widPx / 3);
+                ctx.restore();
+              }
+            }
+          }
+        } catch (err) {
+          // Un fallo de los lounges no puede tumbar el frame: se apaga
+          // la capa 2D de lounges y el resto sigue.
+          console.warn("[Aeropuertitos] Lounges 2D desactivados por error:", err);
+          loungeErrorRef.current = true;
         }
       }
 
@@ -1718,6 +1840,7 @@ export default function App() {
             night: isNight,
             livery: resolveLivery(a.callsign, a.reg),
             nowMs: now,
+            sizeFactor: aircraftSizeFactorRef.current,
           });
         } catch {
           // Un tipo raro no tiene que tumbar el loop de dibujo.
@@ -1734,7 +1857,8 @@ export default function App() {
       // Etiquetas al final, alineadas a pantalla como siempre
       for (const job of labelJobs) {
         const size = aircraftSize(job.a.type, job.a.category);
-        const off = Math.max(size.length, size.span) * view.scale * 0.55 + 6;
+        // El offset sale del modelo DIBUJADO (con el factor de tamano).
+        const off = Math.max(size.length, size.span) * aircraftSizeFactorRef.current * view.scale * 0.55 + 6;
         ctx.font = "600 10px system-ui, sans-serif";
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
@@ -2116,6 +2240,15 @@ export default function App() {
             {motor === "2d"
               ? "Motor clásico 2D forzado: WebGL no se usa."
               : "La calidad ajusta FPS, sombras y resolución; en Automática sube y baja sola según los fps medidos."}
+          </p>
+          <div className="row" style={{ marginTop: 6 }}><span>Tamaño de aviones</span></div>
+          <select value={aircraftSizeSetting} onChange={(e) => setAircraftSizeSetting(e.target.value as AircraftSizeSetting)} aria-label="Tamaño de aviones">
+            <option value="real">Real (1,0×)</option>
+            <option value="grande">Grande (1,35×)</option>
+            <option value="extra">Extra (1,7×)</option>
+          </select>
+          <p className="sub" style={{ margin: "6px 0 0" }}>
+            A escala real los aviones se leen chicos: Grande y Extra exageran solo el dibujo (como el ejemplo), sin tocar posiciones ni rutas. Los vehículos de servicio van siempre a escala real.
           </p>
 
           <h2>Buscar</h2>

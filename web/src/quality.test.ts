@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  AIRCRAFT_SIZE_FACTORS,
+  AIRCRAFT_SIZE_KEY,
+  DEFAULT_AIRCRAFT_SIZE,
   TIER_PARAMS,
+  aircraftSizeFactor,
   fpsGateAllows,
+  loadAircraftSize,
   loadMotor,
   loadQualitySetting,
   nextAutoTier,
   resolveEngine,
   resolveTier,
+  saveAircraftSize,
   saveMotor,
   saveQualitySetting,
   stepDownTier,
@@ -176,5 +182,45 @@ describe("fpsGateAllows (compuerta de FPS, fix Fase 6.1)", () => {
   });
   it("tras una pausa larga (pestana oculta) el primer frame dibuja", () => {
     expect(fpsGateAllows(1000, 1000 + 60_000, 30)).toBe(true);
+  });
+});
+
+describe("tamano de aviones (Fase 8.3)", () => {
+  it("factores: Real 1,0 / Grande 1,35 / Extra 1,7", () => {
+    expect(AIRCRAFT_SIZE_FACTORS).toEqual({ real: 1.0, grande: 1.35, extra: 1.7 });
+    expect(aircraftSizeFactor("real")).toBe(1.0);
+    expect(aircraftSizeFactor("grande")).toBe(1.35);
+    expect(aircraftSizeFactor("extra")).toBe(1.7);
+  });
+
+  it("el default es Grande (lo pidio el usuario)", () => {
+    expect(DEFAULT_AIRCRAFT_SIZE).toBe("grande");
+    expect(loadAircraftSize(fakeStorage())).toBe("grande");
+  });
+
+  it("roundtrip de persistencia en la clave aeropuertitos-aviones", () => {
+    const st = fakeStorage();
+    saveAircraftSize("extra", st);
+    expect(st.map.get(AIRCRAFT_SIZE_KEY)).toBe("extra");
+    expect(loadAircraftSize(st)).toBe("extra");
+    saveAircraftSize("real", st);
+    expect(loadAircraftSize(st)).toBe("real");
+  });
+
+  it("un valor guardado invalido cae al default sin romper", () => {
+    const st = fakeStorage();
+    st.map.set(AIRCRAFT_SIZE_KEY, "enorme");
+    expect(loadAircraftSize(st)).toBe("grande");
+    expect(loadAircraftSize(null)).toBe("grande");
+    expect(() => saveAircraftSize("grande", null)).not.toThrow();
+  });
+
+  it("gating de la Fase 8.3: sets de servicio y elevacion de lounges", () => {
+    expect(TIER_PARAMS.alta.serviceCap).toBe(14);
+    expect(TIER_PARAMS.media.serviceCap).toBe(8);
+    expect(TIER_PARAMS.baja.serviceCap).toBe(0);
+    expect(TIER_PARAMS.alta.loungeRaise).toBe(true);
+    expect(TIER_PARAMS.media.loungeRaise).toBe(true);
+    expect(TIER_PARAMS.baja.loungeRaise).toBe(false);
   });
 });

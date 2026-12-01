@@ -126,6 +126,10 @@ export interface DrawAircraftOpts {
   livery: Livery;
   // Fase 8.1: reloj del frame para el pulso de la baliza nocturna.
   nowMs?: number;
+  // Fase 8.3: factor de dibujo del selector "Tamano de aviones"
+  // (1,0 real / 1,35 / 1,7). Escala silueta, deriva y sombra; las
+  // miniaturas de la coleccion no lo pasan (escala propia, fija).
+  sizeFactor?: number;
 }
 
 // Dibuja el avion y devuelve su ancla en pantalla (centro del modelo, con
@@ -142,8 +146,9 @@ export function drawAircraftModel(
 ): [number, number] {
   const spec = opts.livery.spec;
   const size = aircraftSize(a.type, a.category);
-  const L = size.length;
-  const S = size.span;
+  const sizeF = opts.sizeFactor ?? 1;
+  const L = size.length * sizeF;
+  const S = size.span * sizeF;
   const boost = Math.max(1, 11 / Math.max(1, L * view.scale));
   const Ld = L * boost;
   const Sd = S * boost;
@@ -260,7 +265,7 @@ export function drawAircraftModel(
   // Deriva vertical (solo inclinada): se levanta desde la cola con la
   // altura real de cola del tipo, pintada con el patron de la livery.
   if (view.tilt) {
-    const finH = Math.max(3, size.tailHeight * view.scale * boost * 0.95);
+    const finH = Math.max(3, size.tailHeight * sizeF * view.scale * boost * 0.95);
     const frontBase = pt(-0.335 * Ld, 0, raise);
     const rearBase = pt(-0.5 * Ld, 0, raise);
     const topFront: [number, number] = [frontBase[0] + finH * 0.34, frontBase[1] - finH];

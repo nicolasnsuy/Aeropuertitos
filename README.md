@@ -245,8 +245,41 @@ La textura base única (lado largo capado: IAD 1,87 m/px, DCA 0,91 m/px) se abla
 - **Costuras**: cada tile se renderiza expandido 8 m por lado (sangrado) y la UV del plano se inseta en la misma proporción, así el filtrado en los bordes muestrea píxeles reales y no aparecen líneas entre tiles. Los planos van 15 cm sobre la base con `polygonOffset`, anisotropía hasta 8, y el mismo espacio de color que la base (mismo dibujo y paleta: el tono coincide, también de noche). Las luces NASR no van en la textura: en WebGL son puntos three.js a 1,4 m de altura, por encima de los tiles, sin doble dibujo.
 - **Defensivo**: si un tile falla al generarse, esa zona queda con la textura base (nunca un hueco) y no se reintenta hasta el próximo cambio de escena; un error inesperado del sistema de tiles lo apaga hasta el próximo cambio de escena y la vista sigue con la base. La vista cenital y la escena Regional no cambian (motor 2D vectorial, ya nítido).
 
+## Fase 8.3 (hecha): detalles con firma (mobile lounges, servicio en puerta) y tamaño de aviones
+
+Los detalles que hacen que IAD se lea como IAD, más vida de plataforma alrededor de los aviones estacionados. La lógica es pura y testeada (`web/src/lounges.ts`, `web/src/servicePlan.ts`); el dibujo WebGL vive en `web/src/gl/vehicles.ts` y el motor 2D comparte la misma lógica.
+
+### Mobile lounges de IAD (solo KIAD)
+
+- **Modelo procedural**: la cabina clásica de 15 m × 4,5 m con banda de ventanillas oscura y frente inclinado, sobre chasis con ruedas; la cabina **sube con la tijera de 1,2 m (viaje) a 5,5 m (atracado)** y baja para viajar. Dos tonos (blanco y banda oscura), banda emisiva y faros de noche.
+- **Docks derivados de la geometría**: se buscan las terminales con nombre ("Main Terminal" y los "Concourse ...") y el punto de atraque es el borde del edificio más cercano al centroide de sus 40 stands vecinos, corrido 16 m hacia la plataforma. En KIAD se derivan **4 docks** (Terminal principal, Concourse A, Concourse E, Concourses C & D). Si los nombres no aparecen, cae a una tabla aproximada documentada en `lounges.ts` (`FALLBACK_DOCKS`).
+- **Rutas sin cruzar pistas**: tramo directo si no cruza ninguna pista (con margen de 30 m sobre la media pista); si cruza, un punto intermedio corrido que libere ambos tramos. Con los docks reales de IAD ninguna ruta necesita desvío.
+- **Flota de 3** ciclando por todos los docks (ciclo rotado por unidad, arranques desfasados): viaja a ~25 km/h (7 m/s), llega, sube (5 s), permanece 20-40 s (determinista por unidad y parada), baja (5 s) y sigue. En el motor 2D se dibujan como rectángulos redondeados con la banda de ventanillas, con la misma máquina de estados.
+
+### Sets de servicio en puerta (IAD y DCA)
+
+- Para cada stand **ocupado** (misma condición que acopla el jet bridge: en tierra, velocidad < 2 kt) aparece un set junto al avión, posicionado por su rumbo y tamaño según `servicePlan.ts`:
+  - **Widebody y narrowbody**: tren de equipaje (tractor + 2 dollys, lado derecho trasero), camión de catering (lado derecho trasero, caja levantada a la altura de la puerta), camión de combustible (bajo el ala izquierda) y cinta transportadora (bodega delantera, angulada).
+  - **Regional**: equipaje y cinta. **Turbohélice**: solo equipaje.
+- **Tiempos**: el set empieza a los 15 s de estacionado (base, parejo con los 10 s del puente) y cada vehículo suma un escalón determinista de 0-9 s por stand, para que no aparezcan todos el mismo frame que el puente. Al moverse el avión, el set se retira limpio.
+- **Pushback**: si el avión tenía set y empieza a moverse, un remolcador queda enganchado al tren de nariz los primeros 6 s de movimiento.
+- **Tope**: como máximo ~14 sets simultáneos (los más cercanos al centro de la vista ganan); el escalón de Calidad lo baja (ver abajo).
+- **Camionetas circulando**: 5 camionetas blancas en ida y vuelta por las vías de servicio junto a las terminales. La geometría no distingue vías de plataforma de rutas comunes, así que se eligen los caminos de 250+ m cuyo punto medio cae en el bbox de stands expandido 200 m (criterio documentado en `servicePlan.ts`). En WebGL son modelos con faros nocturnos; en 2D, rectángulos blancos con banda, con la misma selección de rutas.
+- Los vehículos **no** son clickeables (el picking sigue siendo solo de aviones) y **no** proyectan sombras, para no re-renderizar el shadow map por su movimiento.
+
+### Tamaño de aviones (selector nuevo)
+
+A escala real los aviones se leían chicos (el ejemplo exagera el tamaño para legibilidad). El selector **Tamaño de aviones** (sección Rendimiento, persistido en `aeropuertitos-aviones`) ofrece **Real (1,0×)**, **Grande (1,35×)** y **Extra (1,7×)**; el default es **Grande**, a pedido de Nico. Es un factor de dibujo solamente: no cambia posiciones, rumbos, ocupación de stands ni rutas. Sí escala todo lo derivado del tamaño dibujado: el modelo 3D (y su sombra), la silueta 2D y su deriva, la puerta a la que apunta el jet bridge (se calcula con el largo y el radio ya escalados), los umbrales de LOD por largo proyectado, el offset de las etiquetas y el anillo de selección. Las miniaturas de la colección conservan su escala propia. Los vehículos de superficie (lounges, servicio, camionetas) **no** escalan: van siempre a escala real.
+
+### Calidad (Fase 8.3)
+
+- **Alta**: hasta 14 sets de servicio, lounges con animación de elevación completa.
+- **Media**: hasta 8 sets, lounges completos.
+- **Baja**: sin sets de servicio ni camionetas; los lounges circulan pero la cabina queda a altura de viaje (sin subir ni bajar).
+- Toda la capa de vehículos es defensiva: un error la apaga y el render de aviones sigue (en WebGL queda deshabilitada hasta cambiar de aeropuerto; en 2D, hasta recargar).
+
 ## Ideas siguientes
 
-- Fase 8.3: detalles con firma propia (mobile lounges de IAD, vehículos de servicio) y, cuando Nico lo destrabe, transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).
 - Fase 9: cámara libre en la vista WebGL (rotar e inclinar, twist de dos dedos en el celular, arrastre con modificador en escritorio, botón de reset a la vista clásica).
+- Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).
 - Escena Regional también en WebGL.

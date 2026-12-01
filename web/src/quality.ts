@@ -48,6 +48,13 @@ export interface TierParams {
   // Fase 8.2: tope de tiles de suelo de alta resolucion residentes en el
   // WebGL (LRU). 0 en Baja = tiles apagados, solo la textura base.
   groundTileCap: number;
+  // Fase 8.3: tope de sets de vehiculos de servicio simultaneos junto a
+  // aviones estacionados (WebGL). 0 en Baja = sin sets de servicio.
+  serviceCap: number;
+  // Fase 8.3: animacion de elevacion de la cabina de los mobile lounges
+  // de IAD. En Baja los lounges circulan pero la cabina queda a altura
+  // de viaje (sin subir/bajar al atracar).
+  loungeRaise: boolean;
 }
 
 export const TIER_PARAMS: Record<QualityTier, TierParams> = {
@@ -63,6 +70,8 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     envReflections: true,
     strobes: true,
     groundTileCap: 24,
+    serviceCap: 14,
+    loungeRaise: true,
   },
   media: {
     pixelRatioCap: 1.5,
@@ -76,6 +85,8 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     envReflections: true,
     strobes: true,
     groundTileCap: 14,
+    serviceCap: 8,
+    loungeRaise: true,
   },
   baja: {
     pixelRatioCap: 1,
@@ -89,6 +100,8 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     envReflections: false,
     strobes: false,
     groundTileCap: 0,
+    serviceCap: 0,
+    loungeRaise: false,
   },
 };
 
@@ -208,6 +221,53 @@ export function saveQualitySetting(
 ): void {
   try {
     storage?.setItem(QUALITY_KEY, v);
+  } catch {
+    // sin persistencia no pasa nada
+  }
+}
+
+// ---------- tamano de aviones (Fase 8.3) ----------
+//
+// El usuario pidio aviones "un poquito mas grandes": a escala real se
+// leen chicos (el ejemplo, Tiny SFO, exagera el tamanio para que se
+// lean). Es un factor de DIBUJO solamente: no cambia posiciones,
+// rumbos, ocupacion de stands ni rutas; si cambia todo lo que se
+// deriva del tamanio dibujado (puerta del jet bridge, umbrales de LOD
+// por largo proyectado, offset de etiquetas). Persistido aparte, en la
+// misma seccion Rendimiento del panel.
+export type AircraftSizeSetting = "real" | "grande" | "extra";
+
+export const AIRCRAFT_SIZE_KEY = "aeropuertitos-aviones";
+export const AIRCRAFT_SIZE_FACTORS: Record<AircraftSizeSetting, number> = {
+  real: 1.0,
+  grande: 1.35,
+  extra: 1.7,
+};
+// Default Grande (1,35x): es lo que el usuario pidio explicitamente.
+export const DEFAULT_AIRCRAFT_SIZE: AircraftSizeSetting = "grande";
+
+export function aircraftSizeFactor(s: AircraftSizeSetting): number {
+  return AIRCRAFT_SIZE_FACTORS[s] ?? AIRCRAFT_SIZE_FACTORS[DEFAULT_AIRCRAFT_SIZE];
+}
+
+export function loadAircraftSize(
+  storage: StorageLike | null = defaultStorage()
+): AircraftSizeSetting {
+  try {
+    const raw = storage?.getItem(AIRCRAFT_SIZE_KEY);
+    if (raw === "real" || raw === "grande" || raw === "extra") return raw;
+  } catch {
+    // storage bloqueado: default
+  }
+  return DEFAULT_AIRCRAFT_SIZE;
+}
+
+export function saveAircraftSize(
+  v: AircraftSizeSetting,
+  storage: StorageLike | null = defaultStorage()
+): void {
+  try {
+    storage?.setItem(AIRCRAFT_SIZE_KEY, v);
   } catch {
     // sin persistencia no pasa nada
   }
