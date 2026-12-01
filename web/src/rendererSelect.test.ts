@@ -51,18 +51,42 @@ describe("resolveRenderer / shouldMountGl (matriz completa)", () => {
     expect(resolveRenderer(i)).toBe("2d");
   });
 
-  it("regional y TV nunca montan GL", () => {
-    expect(shouldMountGl(inputs({ scene: REGIONAL }))).toBe(false);
-    expect(resolveRenderer(inputs({ scene: REGIONAL }))).toBe("2d");
+  it("TV nunca monta GL, ni en un aeropuerto ni en regional", () => {
     expect(shouldMountGl(inputs({ tvMode: true }))).toBe(false);
     expect(resolveRenderer(inputs({ tvMode: true }))).toBe("2d");
+    expect(shouldMountGl(inputs({ tvMode: true, scene: REGIONAL }))).toBe(false);
+    expect(resolveRenderer(inputs({ tvMode: true, scene: REGIONAL }))).toBe("2d");
   });
 
-  it("el unico caso GL: inclinada, un aeropuerto, sin TV, motor auto/gl y renderer listo", () => {
+  it("Fase 11: la regional inclinada monta GL y lo activa con motor auto/gl y renderer listo", () => {
     for (const motor of ["auto", "gl"] as MotorSetting[]) {
-      const i = inputs({ motor, glReady: true });
+      const i = inputs({ scene: REGIONAL, motor, glReady: true });
       expect(shouldMountGl(i)).toBe(true);
       expect(resolveRenderer(i)).toBe("gl");
+    }
+  });
+
+  it("Fase 11: la regional con Motor 2d nunca monta GL", () => {
+    const i = inputs({ scene: REGIONAL, motor: "2d", glReady: true });
+    expect(shouldMountGl(i)).toBe(false);
+    expect(resolveRenderer(i)).toBe("2d");
+  });
+
+  it("Fase 11: la regional inclinada sin renderer listo monta el canvas pero dibuja el 2D", () => {
+    // Mismo contrato que un aeropuerto: si el GL falla o tarda, el 2D
+    // regional dibuja (nunca una escena en blanco).
+    const i = inputs({ scene: REGIONAL, glReady: false });
+    expect(shouldMountGl(i)).toBe(true);
+    expect(resolveRenderer(i)).toBe("2d");
+  });
+
+  it("los casos GL: inclinada (un aeropuerto o regional), sin TV, motor auto/gl y renderer listo", () => {
+    for (const motor of ["auto", "gl"] as MotorSetting[]) {
+      for (const scene of ESCENAS) {
+        const i = inputs({ motor, scene, glReady: true });
+        expect(shouldMountGl(i)).toBe(true);
+        expect(resolveRenderer(i)).toBe("gl");
+      }
     }
   });
 

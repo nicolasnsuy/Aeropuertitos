@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   TILE_SIZE_M,
   TileLru,
+  allocateTiles,
   expandRect,
   nextTilesActive,
   parseTileKey,
@@ -85,6 +86,61 @@ describe("visibleTileKeys", () => {
     expect(new Set(keys)).toEqual(new Set(["0,0", "1,0"]));
     const keys2 = visibleTileKeys({ minX: 100, maxX: 700, minY: 100, maxY: 500 }, TILE_SIZE_M, 0);
     expect(keys2[0]).toBe("0,0"); // centro de huella (400,300), mas cerca de (300,300)
+  });
+});
+
+describe("allocateTiles (tope compartido entre placas, Fase 11)", () => {
+  // Dos placas chicas y separadas en el marco comun: A alrededor del
+  // origen y B corrida 10 tiles al este (como DCA respecto de IAD, en
+  // miniatura). Rangos de 2x2 tiles cada una.
+  const rangeA = tileRangeForRect({ minX: 0, maxX: 1199, minY: 0, maxY: 1199 });
+  const rangeB = tileRangeForRect({ minX: 6000, maxX: 7199, minY: 0, maxY: 1199 });
+  const inRange = (k: string, r: typeof rangeA) => {
+    const p = parseTileKey(k)!;
+    return p.i >= r.i0 && p.i <= r.i1 && p.j >= r.j0 && p.j <= r.j1;
+  };
+
+  it("con una placa y tope amplio equivale a visibleTileKeys filtrado por su rango", () => {
+    const fp = { minX: 100, maxX: 500, minY: 100, maxY: 500 };
+    const got = allocateTiles(fp, [rangeA], 100, TILE_SIZE_M, 0);
+    const want = visibleTileKeys(fp, TILE_SIZE_M, 0).filter((k) => inRange(k, rangeA));
+    expect(got).toEqual(want);
+    expect(got.length).toBeGreaterThan(0);
+  });
+
+  it("descarta los tiles de la huella que no caen en ninguna placa (el vacio entre aeropuertos)", () => {
+    // Huella ancha que cubre A, el vacio del medio y B.
+    const fp = { minX: 100, maxX: 7100, minY: 100, maxY: 500 };
+    const got = allocateTiles(fp, [rangeA, rangeB], 100, TILE_SIZE_M, 0);
+    expect(got.length).toBeGreaterThan(0);
+    for (const k of got) {
+      expect(inRange(k, rangeA) || inRange(k, rangeB)).toBe(true);
+    }
+    // El tile del medio (5,0) no pertenece a ninguna placa.
+    expect(got).not.toContain("5,0");
+  });
+
+  it("con tope compartido chico, la placa mas cercana al centro se sirve primero", () => {
+    // Placas adyacentes con un tile de vacio entre ellas (i=2): A en
+    // i 0..1 y B en i 3..4. La huella cubre ambas pero su centro
+    // (1350,300) queda mas cerca de A: el reparto ordena por distancia
+    // al centro, asi que A recibe primero y B despues.
+    const rangeB2 = tileRangeForRect({ minX: 1800, maxX: 2999, minY: 0, maxY: 599 });
+    const fp = { minX: 100, maxX: 2600, minY: 100, maxY: 500 };
+    // El candidato mas cercano al centro es el vacio (2,0): se filtra.
+    expect(allocateTiles(fp, [rangeA, rangeB2], 1, TILE_SIZE_M, 0)).toEqual(["1,0"]);
+    expect(allocateTiles(fp, [rangeA, rangeB2], 3, TILE_SIZE_M, 0)).toEqual([
+      "1,0", // A, a 450 m del centro
+      "3,0", // B, a 750 m
+      "0,0", // A, a 1050 m
+    ]);
+  });
+
+  it("sin placas activas o con tope 0 no reparte nada", () => {
+    const fp = { minX: 100, maxX: 500, minY: 100, maxY: 500 };
+    expect(allocateTiles(fp, [], 24)).toEqual([]);
+    expect(allocateTiles(fp, [rangeA], 0)).toEqual([]);
+    expect(allocateTiles(fp, [rangeA], -1)).toEqual([]);
   });
 });
 

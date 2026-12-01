@@ -13,6 +13,7 @@ Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado e
 - **Fase 3**: vista inclinada (pseudo 3D) o cenital, edificios extruidos con alturas OSM, marcas de pista completas (umbrales, centerline, designadores rotados), siluetas de avión a escala real por tipo, entorno con rutas, agua, bosque y autos animados, viñeta de nubes, y vista **Regional IAD + DCA** en una sola escena.
 - **Fase 4**: liveries pintadas por aerolínea y especiales por matrícula, modelos pseudo 3D por tipo con deriva vertical pintada, **colección de liveries vistas**, y edificios **oclusores** (los aviones pasan detrás de las terminales). Incluye además el fix del smearing del cache estático y de los umbrales de zoom en vista inclinada (ver la sección Fase 4).
 - **Fase 5**: vista inclinada en **3D real con WebGL** (three.js) para un aeropuerto por vez: modelos procedurales por tipo con texturas de livery generadas, edificios como prismas con oclusión real por profundidad, sombras, luces NASR de noche y **jet bridges por puerta** que se acoplan al avión parado. La cenital, la vista Regional y el modo TV siguen en el motor 2D; si WebGL no está disponible, la inclinada cae al 2D clásico con un aviso (ver la sección Fase 5).
+- **Fase 11**: la **Regional inclinada también en WebGL**: las dos placas (IAD y DCA) en una misma escena 3D con sus suelos en alta resolución por zonas, edificios, luces completas, jet bridges, vehículos y la cámara libre, con los presupuestos de calidad compartidos entre placas (ver la sección Fase 11).
 - **Fase 6**: rendimiento y UI: selectores de **Calidad** (Alta/Media/Baja/Automática) y de **Motor** (Automático/3D WebGL/Clásico 2D) persistidos, tope de FPS y sombras WebGL bajo demanda, **tarjeta flotante** con la ficha del avión al hacer click (picking por raycast en 3D), **menú lateral plegable** (botón « o tecla M) con barra flotante, y readout de fps en vivo (ver la sección Fase 6).
 - **Fase 6.1 (fix)**: la vista cenital quedaba en blanco al salir de la inclinada WebGL; la selección de renderer ahora es una función pura testeada sobre toda la matriz de modos y el flag de "GL activo" ya no se escribe durante el render (ver la sección Fase 6.1).
 - **Fase 7**: usable en el celular (probado por el usuario en **Safari de iPhone**, donde no se podía ni mover ni hacer zoom): gestos táctiles completos (pan, pinza, tap, doble tap, botones + / −), layout responsive tipo app con hoja inferior, e instalable en la pantalla de inicio (PWA sin service worker) (ver la sección Fase 7).
@@ -20,7 +21,7 @@ Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado e
 ## Arquitectura
 
 - `server/` — Fastify + TypeScript. Pollers con cache en memoria por aeropuerto: ADS-B cada 5 s (adsb.fi v3, con fallback a adsb.lol), ATIS cada 60 s (atis.info), METAR cada 5 min (aviationweather.gov). En producción también sirve el build de la web.
-- `web/` — Vite + React + TypeScript. Canvas propio, sin librerías de mapas. La transformación de vista (inclinada/cenital) vive en `web/src/view.ts` y los tamaños reales de avión en `web/src/aircraftTypes.ts`, ambos con tests (vitest, `npm test` en la raíz corre server y web). La Fase 5 suma un renderer WebGL con three.js en `web/src/gl/` (solo vista inclinada de un aeropuerto; el resto sigue en el canvas 2D). Todo el 3D es procedural y empaquetado: ningún modelo ni textura se descarga en runtime, así que la app sigue andando offline en la LAN.
+- `web/` — Vite + React + TypeScript. Canvas propio, sin librerías de mapas. La transformación de vista (inclinada/cenital) vive en `web/src/view.ts` y los tamaños reales de avión en `web/src/aircraftTypes.ts`, ambos con tests (vitest, `npm test` en la raíz corre server y web). La Fase 5 suma un renderer WebGL con three.js en `web/src/gl/` (vista inclinada; desde la Fase 11 también la Regional inclinada, compuesta de dos placas; el resto sigue en el canvas 2D). Todo el 3D es procedural y empaquetado: ningún modelo ni textura se descarga en runtime, así que la app sigue andando offline en la LAN.
 - `scripts/fetch-geometry.mjs` — baja de Overpass (OpenStreetMap) las features `aeroway` del aeropuerto más el contexto visual de la Fase 3 (edificios con altura, rutas principales, agua, bosque/pasto, parkings), las proyecta a metros locales y escribe `web/public/geometry/<ICAO>.json`. En zonas urbanas aplica filtros de tamaño y distancia para que el archivo no se infle. Al final llama a `scripts/build-taxi-graph.mjs`, que arma el grafo de taxiways (nodos por snap de 15 m, aristas con largo) en `web/public/geometry/<ICAO>-taxi.json`.
 - `scripts/fetch-nasr.mjs` — baja la suscripción NASR de 28 días de la FAA y escribe `web/public/geometry/<ICAO>-nasr.json` con la iluminación por pista y cabecera (borde HIRL/MIRL, centerline, TDZ, ALS, VGSI).
 - El server calcula la ocupación de stands en cada respuesta de `/api/live/<ICAO>` (avión en tierra a menos de 40 m de un stand) y expone `GET /api/taxi-route/<ICAO>?fromLat=&fromLon=&to=dep|arr` con la ruta predicha (Dijkstra sobre el grafo) en metros locales.
@@ -329,7 +330,38 @@ La lista se calcula por cabecera desde la geometría OSM y el NASR ya cargado (q
 - **Día**: luces apagadas en ambos motores (regla simple: en VMC diurno las luces están apagadas; sin dato de torre, día = apagadas). La textura de suelo diurna no cambia.
 - **Conteos**: IAD **7.304** puntos (borde 440, centerline 872, TDZ 1.080, ALS 754 + 100 laterales rojas, 144 destelladores, 32 PAPI, taxiways 3.770) y DCA **1.535**. En WebGL son dos draw calls de puntos más las cajas PAPI fusionadas; el costo por frame del rabbit es un float por destellador.
 
-## Fase 11 (siguiente): escena Regional en WebGL
+## Fase 11 (hecha): escena Regional en WebGL
 
-- La escena Regional (IAD + DCA en un mismo mapa) pasa al motor WebGL con la misma cámara libre, modelos y luces de la vista individual. Hoy es 2D.
+La Regional inclinada (IAD + DCA en un mismo mapa) pasa al motor WebGL con la misma cámara libre, modelos, luces y vehículos de la vista individual. Hasta la Fase 10 era la última escena que quedaba solo en 2D.
+
+### Selección de renderer
+
+- `rendererSelect` ya no excluye a la Regional: inclinada + Motor Automático/3D + WebGL disponible = WebGL, igual que un aeropuerto solo. La cenital regional sigue en 2D (como la cenital simple), el modo TV sigue en 2D y Motor en "Clásico 2D" apaga el WebGL en todo. Si el WebGL falla al montar o en runtime, la caída automática al 2D regional de siempre es la de las Fases 5/6.1: nunca una escena en blanco. El selector Motor queda como vía de escape permanente.
+
+### Dos placas, una escena (`gl/plates.ts`, `GlPlateData` en el bridge)
+
+- El bridge ahora entrega la escena como **lista de placas**: por aeropuerto, sus features, edificios precalculados, luces y stands, **todo ya en el marco común** (App aplica el offset de DCA, ~+35.998 m este / −11.331 m sur, a features, luces y stands con las mismas cuentas que usa el motor 2D; `offsetStands` es pura y está testeada). El renderer compone placas sin conocer offsets: con una sola placa el comportamiento es el de las Fases 5-10.
+- Cada placa tiene su **textura base** (su extensión de campo de vuelo en el marco común), sus **edificios** fusionados, sus **luces** completas de la Fase 10 (los dos sistemas por cabecera como puntos 3D: en la Regional son ~8.800 puntos entre ambos aeropuertos, con el rabbit ALS animado en los dos) y sus **jet bridges** (stands y edificios de su placa).
+- **Entre los aeropuertos** no hay nada nuevo: igual que en el 2D regional, entre placa y placa queda el fondo verde plano (el plano base del WebGL con el color del pasto). El contexto OSM de cada aeropuerto (rutas, agua, bosque) entra en su textura solo dentro de la extensión de su placa, como en la vista individual.
+- La **cámara** trabaja sobre el marco común sin cambios: pan, zoom y órbita libre de la Fase 9 valen para la escena entera, seguir un avión cruza de aeropuerto sin corte, y el encuadre inicial es el de siempre (el rectángulo que abarca las dos placas; la matemática de encuadre se extrajo a `view.ts` como funciones puras testeadas). Único ajuste interno: el plano lejano de la cámara se extiende con el alcance de la huella visible, porque la escena regional mide ~40 km y el `far` fijo anterior recortaría las esquinas al encuadrarla entera.
+
+### Presupuestos compartidos (la calidad manda sobre la escena, no por placa)
+
+- **Tiles de suelo**: la grilla es la del marco común (claves de mundo, disjuntas entre placas), la histéresis de activación es **por placa** contra la resolución de su propia base, pero el **tope de residencia y la LRU son de la escena**: `allocateTiles` (puro, testeado) reparte el tope del escalón por distancia al centro de la huella: la placa cercana se sirve primero y la lejana recibe lo que queda. Baja sigue siendo 0 tiles.
+- **Texturas base regionales a 2048 px**: con dos placas hay dos bases residentes a la vez; cada una se capa a 2048 px de lado largo (`baseTextureMaxPx`, testeado) en vez de los 4096 de un aeropuerto solo, para no duplicar memoria de GPU en la Pi. De cerca mandan los tiles (0,4 m/px) igual que siempre.
+- **Sets de servicio**: una sola capa y **un solo tope** (14/8/0 según escalón) repartido entre los stands de ambos aeropuertos por cercanía al centro de la vista. Las camionetas circulan por las rutas de **las dos** placas y los mobile lounges siguen siendo solo de IAD. Los topes de LOD de modelos se aplican a la flota combinada.
+- **Edificios**: el combinado regional de hoy es **4.150** (IAD 1.031 + DCA 3.119) y se **extruye completo**, como en la vista individual (DCA solo ya extruía sus 3.119). Queda un fallback documentado y testeado (`buildingsMode` en `plates.ts`): si el combinado supera 6.000, las huellas pasan a prismas chatos de 0,5 m sin sombras proyectadas, el equivalente WebGL del fallback de techos planos del 2D, en vez de recortar edificios en silencio.
+- **Sombras**: la cobertura del shadow map sigue siendo la huella visible con el tope de 6.000 m de siempre; en la vista regional amplia eso cubre el centro del cuadro (al acercar a un aeropuerto, cubre ese aeropuerto, como en la vista individual).
+
+### Paridad y diferencias con la vista individual
+
+- En WebGL los stands no se dibujan como puntos ni rótulos **en ninguna** vista (eso es del pase 2D): la ocupación se lee en los jet bridges y los sets de servicio, en Regional igual que en individual. El panel, la ficha del avión y la colección funcionan igual (las anclas salen de la misma proyección).
+- Lo que no cambia: el motor 2D (la Regional cenital y el fallback son los de siempre), el modo TV y la vista individual en WebGL.
+
+### No verificable desde el entorno de desarrollo
+
+El render regional en pantalla, su frame rate en la Pi y el comportamiento de memoria de GPU con las dos placas no se pueden verificar sin navegador ni Docker: la confirmación es de Nico al redesplegar en Coolify. Si la Regional WebGL rindiera mal en la Pi, el selector Motor en "Clásico 2D" la devuelve al motor de siempre sin tocar nada más, y la Calidad Automática puede bajar el escalón sola.
+
+## Ideas futuras (sin fecha)
+
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

@@ -45,6 +45,21 @@ export function groundExtent(
   return { minX: minX - padM, maxX: maxX + padM, minY: minY - padM, maxY: maxY + padM };
 }
 
+// Fase 11 (Regional en WebGL): con DOS placas en la escena hay dos
+// texturas base residentes a la vez. En un navegador de Raspberry Pi
+// eso es memoria de GPU real: la base de cada placa se capa a 2048 px
+// de lado largo cuando la escena tiene mas de una placa (la mitad de
+// memoria por textura que el tope de 4096 de un solo aeropuerto). De
+// cerca mandan los tiles de la Fase 8.2 (0,4 m/px), asi que la base
+// regional mas blanda solo se nota en la vista amplia, donde de todos
+// modos se esta magnificando poco. Con una sola placa no cambia nada.
+export const REGIONAL_BASE_MAX_PX = 2048;
+
+export function baseTextureMaxPx(qualityMaxPx: number, plateCount: number): number {
+  if (plateCount > 1) return Math.min(qualityMaxPx, REGIONAL_BASE_MAX_PX);
+  return qualityMaxPx;
+}
+
 export interface TexturePlan {
   ppm: number; // pixeles por metro
   metersPerPixel: number;

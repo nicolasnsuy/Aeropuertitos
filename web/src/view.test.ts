@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   TILT_FACTOR,
   airportOffset,
+  fitRectForFeatures,
+  fitViewForRect,
   mergeAircraft,
   screenToWorld,
   worldToScreen,
@@ -71,6 +73,72 @@ describe("offset entre aeropuertos (marco regional)", () => {
     const [x2, y2] = airportOffset(DCA, IAD);
     expect(Math.abs(x2 + x1)).toBeLessThan(120);
     expect(Math.abs(y2 + y1)).toBeLessThan(1);
+  });
+});
+
+describe("encuadre inicial (fit, Fase 11)", () => {
+  const feat = (kind: string, path: [number, number][]) => ({
+    kind, ref: null, name: null, width: null, path, polygon: false,
+  });
+
+  it("fitRectForFeatures usa solo los kinds del campo y devuelve null sin ellos", () => {
+    expect(fitRectForFeatures([feat("road", [[-9999, -9999], [9999, 9999]])])).toBeNull();
+    expect(fitRectForFeatures([])).toBeNull();
+    const r = fitRectForFeatures([
+      feat("runway", [[-100, -50], [100, 50]]),
+      feat("water", [[-9999, -9999], [9999, 9999]]), // no cuenta
+    ]);
+    expect(r).toEqual({ minX: -100, maxX: 100, minY: -50, maxY: 50 });
+  });
+
+  it("la regional: el rectangulo abarca las dos placas y la vista las contiene a ambas", () => {
+    const IAD = { lat: 38.9531, lon: -77.4565 };
+    const DCA = { lat: 38.8512, lon: -77.0402 };
+    const [ox, oy] = airportOffset(IAD, DCA);
+    // IAD alrededor de su origen; DCA (mas chico) trasladado por el offset.
+    const features = [
+      feat("runway", [[-3200, -1900], [3200, 1900]]),
+      feat("runway", [[ox - 1500, oy - 1100], [ox + 1500, oy + 1100]]),
+      feat("terminal", [[ox - 300, oy - 200], [ox + 300, oy + 200]]),
+    ];
+    const rect = fitRectForFeatures(features)!;
+    expect(rect.minX).toBeCloseTo(-3200);
+    expect(rect.maxX).toBeCloseTo(ox + 1500);
+    expect(rect.minY).toBeCloseTo(oy - 1100);
+    expect(rect.maxY).toBeCloseTo(1900);
+    // La vista de encuadre (1920x1080, inclinada) contiene en pantalla
+    // las cuatro esquinas de AMBAS placas: entran los dos aeropuertos.
+    const view = fitViewForRect(rect, 1920, 1080, true);
+    for (const [x, y] of [
+      [rect.minX, rect.minY], [rect.minX, rect.maxY],
+      [rect.maxX, rect.minY], [rect.maxX, rect.maxY],
+      [-3200, -1900], [3200, 1900],
+      [ox - 1500, oy - 1100], [ox + 1500, oy + 1100],
+    ] as const) {
+      const [sx, sy] = worldToScreen(x, y, view, 1920, 1080);
+      expect(sx).toBeGreaterThanOrEqual(0);
+      expect(sx).toBeLessThanOrEqual(1920);
+      expect(sy).toBeGreaterThanOrEqual(0);
+      expect(sy).toBeLessThanOrEqual(1080);
+    }
+    // El centro de la vista es el punto medio entre las dos placas.
+    expect(view.cx).toBeCloseTo((rect.minX + rect.maxX) / 2);
+    expect(view.cy).toBeCloseTo((rect.minY + rect.maxY) / 2);
+  });
+
+  it("un aeropuerto solo: misma cuenta de siempre (margen 1,1 y topes de escala)", () => {
+    const rect = { minX: -3500, maxX: 3500, minY: -2000, maxY: 2000 };
+    const view = fitViewForRect(rect, 1600, 900, true);
+    const bw = 7000 * 1.1;
+    const bh = 4000 * 1.1;
+    const want = Math.min(2.5, Math.max(0.012, Math.min(1600 / bw, 900 / (bh * TILT_FACTOR))));
+    expect(view.scale).toBeCloseTo(want, 10);
+    expect(view.cx).toBe(0);
+    expect(view.cy).toBe(0);
+    expect(view.tilt).toBe(true);
+    // Rectangulo minusculo: el piso de 500 m por lado manda.
+    const tiny = fitViewForRect({ minX: 0, maxX: 10, minY: 0, maxY: 10 }, 1600, 900, false);
+    expect(tiny.scale).toBeCloseTo(Math.min(1600 / 500, 900 / 500), 10);
   });
 });
 

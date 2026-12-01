@@ -20,6 +20,10 @@
 // solo se escribe desde efectos y desde el cleanup de desmontaje de
 // GlView, nunca durante el render. La vista cenital SIEMPRE resuelve al
 // motor 2D y el canvas GL no se monta.
+//
+// Fase 11: la escena Regional inclinada tambien resuelve a WebGL (el
+// renderer GL compone las dos placas en el marco comun). La cenital
+// regional sigue en 2D, igual que la cenital de un aeropuerto.
 import type { MotorSetting } from "./quality";
 
 export interface RendererInputs {
@@ -41,12 +45,13 @@ export interface RendererInputs {
 
 export type ActiveRenderer = "gl" | "2d";
 
-// ¿Debe estar montado el canvas WebGL? Solo para la inclinada de un
-// solo aeropuerto, sin TV y con Motor en auto/gl. En cenital (y en
-// regional, TV o Motor 2d) el canvas GL no existe en el arbol: no puede
-// tapar el canvas 2D ni dejar un frame viejo visible.
+// ¿Debe estar montado el canvas WebGL? Para cualquier escena inclinada
+// (un aeropuerto o la Regional, Fase 11), sin TV y con Motor en
+// auto/gl. En cenital (y en TV o Motor 2d) el canvas GL no existe en el
+// arbol: no puede tapar el canvas 2D ni dejar un frame viejo visible.
 export function shouldMountGl(i: Omit<RendererInputs, "glReady">): boolean {
-  return i.motor !== "2d" && i.tilt && i.scene !== i.regionalScene && !i.tvMode;
+  void i.regionalScene; // Fase 11: la Regional ya no excluye al WebGL
+  return i.motor !== "2d" && i.tilt && !i.tvMode;
 }
 
 // Renderer que dibuja: exactamente uno, siempre. Cenital => "2d" sin

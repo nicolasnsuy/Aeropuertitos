@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GeoFeature } from "../types";
-import { groundExtent, texturePlan } from "./groundTexture";
+import { REGIONAL_BASE_MAX_PX, baseTextureMaxPx, groundExtent, texturePlan } from "./groundTexture";
 
 function feat(kind: string, path: [number, number][]): GeoFeature {
   return { kind, ref: null, name: null, width: null, path, polygon: false };
@@ -41,5 +41,22 @@ describe("texturePlan", () => {
     const plan = texturePlan({ minX: 0, maxX: 1000, minY: 0, maxY: 1000 }, 500);
     expect(plan.widthPx).toBe(500);
     expect(plan.ppm).toBeCloseTo(0.5);
+  });
+});
+
+describe("baseTextureMaxPx (Fase 11: dos placas residentes)", () => {
+  it("con una sola placa manda el tope de calidad, sin cambios", () => {
+    expect(baseTextureMaxPx(4096, 1)).toBe(4096);
+    expect(baseTextureMaxPx(3072, 1)).toBe(3072);
+    expect(baseTextureMaxPx(2048, 1)).toBe(2048);
+  });
+
+  it("con dos placas cada base se capa a 2048 (memoria de GPU en la Pi)", () => {
+    expect(REGIONAL_BASE_MAX_PX).toBe(2048);
+    expect(baseTextureMaxPx(4096, 2)).toBe(2048);
+    expect(baseTextureMaxPx(3072, 2)).toBe(2048);
+    // Un tope de calidad ya menor (Baja: 2048) no sube nunca.
+    expect(baseTextureMaxPx(2048, 2)).toBe(2048);
+    expect(baseTextureMaxPx(1024, 2)).toBe(1024);
   });
 });

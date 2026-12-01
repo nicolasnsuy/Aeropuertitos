@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, TaxiRouteData } from "./types";
+import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData } from "./types";
 import { airlineForCallsign } from "./airlines";
 import { buildAirfieldLights, type AirfieldLight } from "./airfieldLights";
 import {
   TILT_FACTOR,
   airportOffset,
+  fitRectForFeatures,
+  fitViewForRect,
   mergeAircraft,
   projectLatLon,
   screenToWorld,
@@ -37,7 +39,8 @@ import {
 import { planStatic } from "./staticCache";
 import { drawAircraftModel, paintLiveryPreview } from "./drawAircraft";
 import GlView from "./gl/GlView";
-import type { GlAircraftState, GlBridge } from "./gl/renderer";
+import type { GlAircraftState, GlBridge, GlPlateData } from "./gl/renderer";
+import { offsetStands } from "./gl/plates";
 import { texturePlan, type GroundExtent } from "./gl/groundTexture";
 import { resolveRenderer, shouldMountGl } from "./rendererSelect";
 import {
@@ -119,6 +122,9 @@ const ZOOM = {
 
 const REGIONAL = "REGIONAL";
 const REGIONAL_ICAOS = ["KIAD", "KDCA"];
+// Lista de stands vacia y ESTABLE: el bridge GL la usa como "sin datos
+// todavia" sin cambiar de identidad entre frames (ver getPlates).
+const EMPTY_STANDS: StandInfo[] = [];
 
 // Escala efectiva en pantalla: lo que realmente mide un metro en el eje Y.
 function effScaleOf(view: ViewState): number {
@@ -803,10 +809,11 @@ export default function App() {
     saveMenuHidden(menuHidden);
   }, [menuHidden]);
 
-  // Fase 5 (WebGL): la vista inclinada de un solo aeropuerto la dibuja el
-  // renderer 3D (GlView) cuando esta disponible; cenital, Regional y TV
-  // siguen en el motor 2D. glActiveRef decide por frame quien dibuja y
-  // que anclas se usan para picking y coleccion.
+  // Fase 5 (WebGL): la vista inclinada la dibuja el renderer 3D
+  // (GlView) cuando esta disponible; cenital y TV siguen en el motor
+  // 2D. Fase 11: la Regional inclinada tambien es WebGL (dos placas).
+  // glActiveRef decide por frame quien dibuja y que anclas se usan
+  // para picking y coleccion.
   // Fase 6: el selector Motor manda: "2d" ni monta GlView; "auto"/"gl"
   // montan y si WebGL falla se cae al 2D con el aviso de siempre.
   // Fix Fase 6.1: la decision sale de la funcion pura de rendererSelect
@@ -915,14 +922,30 @@ export default function App() {
       anchors: new Map<string, [number, number]>(),
       getView: () => viewRef.current,
       getNight: () => nightRef.current,
-      getAirportIcao: () => (sceneRef.current === REGIONAL ? null : sceneRef.current),
-      getFeatures: () =>
-        sceneAirportsRef.current.find((a) => a.icao === sceneRef.current)?.features ??
-        sceneAirportsRef.current[0]?.features ??
-        [],
-      getBuildings: () => sceneBuildingsRef.current,
-      getLights: () => lightsRef.current,
-      getStands: () => liveMapRef.current[sceneRef.current]?.stands?.list ?? [],
+      // Fase 11: la escena como placas (1 en vista simple, 2 en
+      // Regional), todo en el marco comun. Los stands en vivo se
+      // trasladan con el offset de su placa (offsetStands, puro) con
+      // cache por identidad de la lista: entre polls el renderer
+      // recibe siempre los mismos arrays.
+      getPlates: () => {
+        const out: GlPlateData[] = [];
+        for (const p of scenePlatesRef.current) {
+          const src = liveMapRef.current[p.icao]?.stands?.list ?? EMPTY_STANDS;
+          let hit = glStandsCacheRef.current.get(p.icao);
+          if (!hit || hit.src !== src) {
+            hit = { src, out: offsetStands(src, p.offset) };
+            glStandsCacheRef.current.set(p.icao, hit);
+          }
+          out.push({
+            icao: p.icao,
+            features: p.features,
+            buildings: p.buildings,
+            lights: p.lights,
+            stands: hit.out,
+          });
+        }
+        return out;
+      },
       getSelectedHex: () => selectedRef.current,
       getAircraft: () => glSnapshotRef.current(),
       // Fase 6: calidad vigente y medidor de FPS para el renderer GL.
@@ -935,11 +958,14 @@ export default function App() {
       pick: null,
       // La textura de suelo GL es ESTE mismo render 2D de la capa de
       // suelo, dibujado sobre la extension del campo de vuelo a la
-      // resolucion del plan de textura (lado largo <= 4096 px).
-      renderGroundCanvas: (night: boolean, extent: GroundExtent) => {
+      // resolucion del plan de textura (lado largo <= 4096 px; en
+      // Regional el renderer pide 2048 por placa, Fase 11). El render
+      // dibuja TODOS los aeropuertos de la escena, pero el canvas solo
+      // cubre la extension pedida: la otra placa cae fuera del canvas.
+      renderGroundCanvas: (night: boolean, extent: GroundExtent, maxPx?: number) => {
         const airportsNow = sceneAirportsRef.current;
         if (!airportsNow.length) return null;
-        const plan = texturePlan(extent, qualityRef.current.groundTextureMaxPx);
+        const plan = texturePlan(extent, maxPx ?? qualityRef.current.groundTextureMaxPx);
         const c = document.createElement("canvas");
         c.width = plan.widthPx;
         c.height = plan.heightPx;
@@ -1140,36 +1166,49 @@ export default function App() {
   const sceneBuildingsRef = useRef<PrecompBuilding[]>([]);
   sceneBuildingsRef.current = sceneBuildings;
 
-  // Encuadre inicial al cambiar de escena (cuando ya cargo la geometria)
+  // Placas de la escena para el renderer WebGL (Fase 11): por
+  // aeropuerto, sus features (ya en el marco comun), sus edificios
+  // precalculados y sus luces (la misma lista por aeropuerto que el
+  // memo combinado de abajo, pero separada por placa). Los stands no
+  // viven aca: llegan con el poll en vivo y el bridge los suma con su
+  // offset al entregar las placas (con cache por lista, ver getPlates).
+  const scenePlatesStatic = useMemo(() => {
+    return sceneAirports.map((ap) => ({
+      icao: ap.icao,
+      offset: ap.offset,
+      features: ap.features,
+      buildings: precomputeBuildings(ap.features),
+      lights: geoMap[ap.icao]
+        ? buildAirfieldLights(geoMap[ap.icao]!.features, nasrMap[ap.icao] ?? null, ap.offset)
+        : [],
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sceneAirports, geoMap, nasrMap]);
+  const scenePlatesRef = useRef<typeof scenePlatesStatic>([]);
+  scenePlatesRef.current = scenePlatesStatic;
+  // Cache de stands trasladados por aeropuerto: la lista en vivo solo
+  // cambia con el poll (5 s); entre polls se devuelve el MISMO array
+  // trasladado para que el renderer no vea datos "nuevos" por frame.
+  const glStandsCacheRef = useRef(new Map<string, { src: StandInfo[]; out: StandInfo[] }>());
+
+  // Encuadre inicial al cambiar de escena (cuando ya cargo la
+  // geometria). La matematica vive en view.ts (fitRectForFeatures /
+  // fitViewForRect, puras y testeadas): en Regional el rectangulo
+  // abarca las features de TODAS las placas, asi que el encuadre
+  // inicial muestra los dos aeropuertos en 2D y en WebGL por igual
+  // (el estado de vista es compartido).
   useEffect(() => {
     if (fittedForRef.current === scene) return;
     const ready = sceneIcaos.every((i) => geoMap[i]);
     if (!ready || !sceneAirports.length) return;
-    const FIT_KINDS = new Set(["runway", "taxiway", "apron", "terminal", "building", "parking_position", "hangar"]);
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const ap of sceneAirports) {
-      for (const f of ap.features) {
-        if (!FIT_KINDS.has(f.kind)) continue;
-        for (const [x, y] of f.path) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-    if (!Number.isFinite(minX)) return;
-    const bw = Math.max(500, (maxX - minX) * 1.1);
-    const bh = Math.max(500, (maxY - minY) * 1.1);
-    const W = window.innerWidth, H = window.innerHeight;
-    const tf = tiltRef.current ? TILT_FACTOR : 1;
-    const scale = Math.min(2.5, Math.max(0.012, Math.min(W / bw, H / (bh * tf))));
-    viewRef.current = {
-      cx: (minX + maxX) / 2,
-      cy: (minY + maxY) / 2,
-      scale,
-      tilt: tiltRef.current,
-    };
+    const rect = fitRectForFeatures(sceneAirports.flatMap((ap) => ap.features));
+    if (!rect) return;
+    viewRef.current = fitViewForRect(
+      rect,
+      window.innerWidth,
+      window.innerHeight,
+      tiltRef.current
+    );
     fittedForRef.current = scene;
     lastInteractRef.current = 0;
     staticRef.current = null;
@@ -2326,16 +2365,16 @@ export default function App() {
             <button className={tilt ? "on" : ""} onClick={() => onTiltChange(true)}>Inclinada</button>
             <button className={!tilt ? "on" : ""} onClick={() => onTiltChange(false)}>Cenital</button>
           </div>
-          {tilt && scene !== REGIONAL && glStatus === "ready" && (
-            <p className="sub" style={{ margin: "0 0 6px" }}>Inclinada en 3D (WebGL): modelos por tipo, liveries con textura y jet bridges por puerta.</p>
+          {tilt && glStatus === "ready" && (
+            <p className="sub" style={{ margin: "0 0 6px" }}>Inclinada en 3D (WebGL): modelos por tipo, liveries con textura y jet bridges por puerta{scene === REGIONAL ? ", en los dos aeropuertos a la vez" : ""}.</p>
           )}
-          {tilt && scene !== REGIONAL && glStatus === "ready" && (
+          {tilt && glStatus === "ready" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>
               Cámara libre: Alt + arrastrar (o botón derecho) gira e inclina; en el celular, girá dos dedos sobre el mapa.
               La brújula o la tecla R vuelven a la vista clásica{isDefaultOrbit(orbitUi) ? "" : ` (ahora: ${Math.round(orbitUi.azimuthDeg)}°)`}.
             </p>
           )}
-          {tilt && scene !== REGIONAL && glStatus === "failed" && (
+          {tilt && glStatus === "failed" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>WebGL no disponible en este navegador: inclinada en 2D clásico.</p>
           )}
           <select value={mode} onChange={(e) => setMode(e.target.value as "auto" | "dia" | "noche")} aria-label="Modo dia/noche">

@@ -1,13 +1,23 @@
-// Renderer WebGL (Fase 5): vista inclinada de UN aeropuerto (IAD o DCA)
-// con three.js. La vista cenital, la escena Regional y el modo TV siguen
-// en el motor canvas 2D de las Fases 1-4, intacto; si WebGL no inicia o
-// falla en runtime, GlView reporta el error y App vuelve al 2D.
+// Renderer WebGL (Fase 5): vista inclinada con three.js, de un
+// aeropuerto (IAD o DCA) o de la escena Regional completa (Fase 11).
+// La vista cenital y el modo TV siguen en el motor canvas 2D de las
+// Fases 1-4, intacto; si WebGL no inicia o falla en runtime, GlView
+// reporta el error y App vuelve al 2D.
+//
+// La escena se compone de PLACAS (gl/plates.ts): una por aeropuerto,
+// todas en el marco comun que entrega el bridge (en Regional, la placa
+// de DCA ya viene trasladada a ~36,0 km al este y ~11,3 km al sur de
+// IAD). Cada placa tiene su textura de suelo, sus tiles, sus edificios,
+// sus luces y sus jet bridges; los aviones, la camara y los topes de
+// calidad son de la escena entera. Con una sola placa el comportamiento
+// es exactamente el de las Fases 5-10.
 //
 // Composicion de la escena:
 //  - SUELO: el render 2D de la capa de suelo (drawGroundLayer) como
-//    textura de alta resolucion sobre un plano (ver groundTexture.ts).
+//    textura de alta resolucion sobre un plano por placa (ver
+//    groundTexture.ts).
 //  - EDIFICIOS: prismas extruidos reales desde la geometria OSM y las
-//    alturas de la Fase 4, fusionados en un solo mesh; el test de
+//    alturas de la Fase 4, fusionados en un solo mesh por placa; el test de
 //    profundidad da oclusion REAL (los aviones pasan detras de las
 //    terminales sin orden de pintor).
 //  - AVIONES: modelos procedurales por tipo (aircraftModel.ts) con
@@ -41,12 +51,22 @@ import {
   type OrbitState,
 } from "./cameraOrbit";
 import { prefixForCallsign, resolveLivery } from "../liveries";
-import { groundExtent, texturePlan, type GroundExtent } from "./groundTexture";
+import {
+  baseTextureMaxPx,
+  groundExtent,
+  texturePlan,
+  type GroundExtent,
+} from "./groundTexture";
+import {
+  FLAT_BUILDING_HEIGHT_M,
+  buildingsMode,
+} from "./plates";
 import {
   TILE_BLEED_M,
   TILE_SIZE_M,
   TILE_Y_OFFSET_M,
   TileLru,
+  allocateTiles,
   expandRect,
   nextTilesActive,
   parseTileKey,
@@ -54,7 +74,6 @@ import {
   tileRangeForRect,
   tileRect,
   tileUvTransform,
-  visibleTileKeys,
   type TileRange,
 } from "./groundTiles";
 import { geometryKey, modelParams, type ModelParams } from "./modelParams";
@@ -102,6 +121,19 @@ export interface GlAircraftState {
   speedKt: number | null;
 }
 
+// Una placa de la escena tal como la entrega App: un aeropuerto con
+// TODAS sus coordenadas ya en el marco comun de la escena (en la vista
+// simple el offset es [0,0] y las coordenadas son las locales de
+// siempre; en Regional, DCA viene trasladado). El renderer no conoce
+// offsets: compone placas.
+export interface GlPlateData {
+  icao: string;
+  features: GeoFeature[];
+  buildings: PrecompBuilding[];
+  lights: AirfieldLight[];
+  stands: StandInfo[];
+}
+
 // Puente de datos con App.tsx: el renderer no conoce React ni el estado
 // interno; pide snapshots por frame y escribe las anclas en pantalla de
 // los aviones (para el hit-testing y la regla de la coleccion).
@@ -109,14 +141,16 @@ export interface GlBridge {
   anchors: Map<string, [number, number]>;
   getView(): ViewState;
   getNight(): boolean;
-  getAirportIcao(): string | null;
-  getFeatures(): GeoFeature[];
-  getBuildings(): PrecompBuilding[];
-  getLights(): AirfieldLight[];
-  getStands(): StandInfo[];
+  // Fase 11: la escena como lista de placas (1 en vista simple, 2 en
+  // Regional). Los stands se refrescan con cada poll en vivo sin que
+  // cambie la firma de la escena (ver rebuildIfNeeded).
+  getPlates(): GlPlateData[];
   getSelectedHex(): string | null;
   getAircraft(): GlAircraftState[];
-  renderGroundCanvas(night: boolean, extent: GroundExtent): HTMLCanvasElement | null;
+  // maxPx (Fase 11): tope del lado largo de ESTA textura; en Regional
+  // el renderer pide 2048 por placa para no duplicar memoria de GPU.
+  // Sin el parametro manda el tope de calidad, como siempre.
+  renderGroundCanvas(night: boolean, extent: GroundExtent, maxPx?: number): HTMLCanvasElement | null;
   // Fase 8.2: render de UNA region arbitraria del suelo a la resolucion
   // pedida (para los tiles de alta resolucion). Mismo dibujo que la
   // textura base, recortado al rectangulo. null si no se pudo renderizar.
@@ -179,6 +213,40 @@ interface BridgeNode {
   anchorPt: Pt;
 }
 
+// Estado three.js de UNA placa (Fase 11): su suelo con su resolucion
+// base y su rango de tiles (la histeresis de tiles es por placa, contra
+// SU base), sus edificios, sus luces y sus jet bridges. Los vehiculos
+// de la placa (lounges solo en IAD, camionetas en todas) viven aca
+// tambien; el ServiceLayer es de la escena (tope compartido).
+interface PlateState {
+  icao: string;
+  data: GlPlateData;
+  groundMesh: THREE.Mesh | null;
+  basePpm: number;
+  tileRange: TileRange | null;
+  tilesActive: boolean;
+  buildingsMesh: THREE.Mesh | null;
+  lightsPoints: THREE.Points | null;
+  flasherPoints: THREE.Points | null;
+  flasherData: { seq: number; total: number }[];
+  papiMesh: THREE.Mesh | null;
+  bridgeDefs: { key: string; standPt: Pt; anchorPt: Pt }[];
+  bridges: Map<string, BridgeNode>;
+  loungeFleet: LoungeFleet | null;
+  loungeLayer: LoungeLayer | null;
+  vansLayer: VansLayer | null;
+}
+
+// Puntos de stands para derivar docks y rutas de servicio: los del vivo
+// si ya llegaron; si no, las posiciones de estacionamiento de la
+// geometria (mismo dato, sin ocupacion) alcanzan.
+function plateStandPts(data: GlPlateData): { x: number; y: number }[] {
+  if (data.stands.length) return data.stands;
+  return data.features
+    .filter((f) => f.kind === "parking_position" && f.path.length)
+    .map((f) => ({ x: f.path[0][0], y: f.path[0][1] }));
+}
+
 function angleDeltaDeg(a: number, b: number): number {
   let d = (b - a) % 360;
   if (d > 180) d -= 360;
@@ -206,11 +274,18 @@ export class GlRenderer {
 
   private hemi: THREE.HemisphereLight;
   private sun: THREE.DirectionalLight;
-  private groundMesh: THREE.Mesh | null = null;
+  // Fase 11: las placas de la escena (una por aeropuerto). El suelo,
+  // los edificios, las luces y los puentes de cada una viven en su
+  // PlateState; lo de la escena entera (aviones, camara, tiles como
+  // presupuesto compartido) queda en esta clase.
+  private plates: PlateState[] = [];
   // Fase 8.2: tiles de suelo de alta resolucion (ver groundTiles.ts).
-  // El grupo cuelga de la escena sobre el plano base; cada tile es un
+  // El grupo cuelga de la escena sobre los planos base; cada tile es un
   // plano con su propia textura, generado perezosamente (maximo 1 por
   // frame) y residente segun la LRU con el tope del escalon de calidad.
+  // Fase 11: la grilla es la del marco comun (las claves son de mundo,
+  // disjuntas entre placas) y el tope/LRU son COMPARTIDOS por la
+  // escena: el reparto entre placas lo hace allocateTiles.
   private tileGroup = new THREE.Group();
   private tileMeshes = new Map<
     string,
@@ -219,27 +294,14 @@ export class GlRenderer {
   private tileLru = new TileLru();
   private tileQueue: string[] = [];
   private tileFailed = new Set<string>();
-  private tilesActive = false;
   private tileError = false;
-  private basePpm = 0;
-  private tileGridRange: TileRange | null = null;
   private tileGeo: THREE.PlaneGeometry | null = null;
   private underMesh: THREE.Mesh;
-  private buildingsMesh: THREE.Mesh | null = null;
   private roofMat = new THREE.MeshStandardMaterial({ color: "#f0ead9", roughness: 0.95 });
   private wallMat = new THREE.MeshStandardMaterial({ color: "#b3aa97", roughness: 0.95 });
   private speckleTex: THREE.Texture | null = null;
-  private lightsPoints: THREE.Points | null = null;
-  // Fase 10: destelladores ALS secuenciados (puntos con color animado
-  // por frame) y cajas PAPI (geometria fusionada con colores por
-  // unidad), separados de los puntos estaticos.
-  private flasherPoints: THREE.Points | null = null;
-  private flasherData: { seq: number; total: number }[] = [];
-  private papiMesh: THREE.Mesh | null = null;
   private ring: THREE.Mesh;
   private aircraft = new Map<string, AircraftNode>();
-  private bridges = new Map<string, BridgeNode>();
-  private bridgeDefs: { key: string; standPt: Pt; anchorPt: Pt }[] = [];
   private sceneSig = "";
   private night = false;
   private disposables: { dispose(): void }[] = [];
@@ -263,11 +325,14 @@ export class GlRenderer {
   // Fase 8.3: vehiculos de superficie (lounges de IAD, sets de
   // servicio, camionetas). Capa defensiva: si algo falla se apaga
   // (vehiclesError) y el render de aviones sigue como si no existiera.
-  private loungeFleet: LoungeFleet | null = null;
-  private loungeLayer: LoungeLayer | null = null;
-  private vehicleIcao: string | null | undefined = undefined;
+  // Fase 11: lounges y camionetas viven por placa; el ServiceLayer es
+  // unico para la escena (su tope se reparte entre las dos placas por
+  // cercania al centro de la vista, como ya hacia entre stands).
+  // vehicleSceneKey identifica el conjunto de placas ("KIAD",
+  // "KIAD+KDCA"...): la capa se reinicia solo cuando cambia la escena,
+  // no con la paleta dia/noche.
+  private vehicleSceneKey: string | undefined = undefined;
   private serviceLayer: ServiceLayer | null = null;
-  private vansLayer: VansLayer | null = null;
   private vehiclesError = false;
   // Fase 9: orbita saneada vigente para el frame (se lee del bridge en
   // cada frame; ver readOrbit). Arranca en default.
@@ -411,8 +476,7 @@ export class GlRenderer {
       this.envTex = null;
       this.scene.environment = null;
     }
-    for (const b of this.bridges.values()) this.scene.remove(b.group);
-    this.bridges.clear();
+    this.disposePlates(true);
     this.clearVehicles();
     this.clearTiles();
     if (this.tileGeo) {
@@ -515,62 +579,170 @@ export class GlRenderer {
     }
   }
 
-  // ---------- escena por aeropuerto ----------
+  // ---------- escena por placas (Fase 11) ----------
 
   private rebuildIfNeeded(): void {
-    const icao = this.bridge.getAirportIcao();
-    const features = this.bridge.getFeatures();
+    const data = this.bridge.getPlates();
     const night = this.bridge.getNight();
-    const lights = this.bridge.getLights();
     const texMax = this.bridge.getQuality().groundTextureMaxPx;
-    const sig = [icao ?? "", features.length, night, lights.length, texMax].join("|");
+    // Los datos de cada placa se refrescan SIEMPRE (los stands llegan
+    // con el poll en vivo y los puentes/vehiculos los leen por frame);
+    // la firma de abajo decide solo el rearmado de meshes.
+    for (const ps of this.plates) {
+      const d = data.find((p) => p.icao === ps.icao);
+      if (d) ps.data = d;
+    }
+    const sig = [
+      data.map((p) => `${p.icao}:${p.features.length}:${p.lights.length}`).join("/"),
+      night, texMax,
+    ].join("|");
     if (sig === this.sceneSig) return;
     this.sceneSig = sig;
     this.night = night;
     // Fase 10: ventanillas encendidas de los modelos FULL al caer la
     // noche (intensidad del emisivo en los materiales de banda).
     setNightWindows(night);
-    // Fase 8.3: la capa de vehiculos es por aeropuerto (los lounges
-    // son solo de IAD): se descarta solo cuando cambia el aeropuerto,
-    // no con la paleta dia/noche (eso resetearia los tiempos de
-    // estacionado y el ciclo de los lounges dos veces al dia).
-    if (icao !== this.vehicleIcao) {
-      this.vehicleIcao = icao;
-      this.clearVehicles();
+    // Fase 8.3/11: la capa de vehiculos se reinicia solo cuando cambia
+    // el conjunto de placas (la escena), no con la paleta dia/noche
+    // (eso resetearia los tiempos de estacionado y el ciclo de los
+    // lounges dos veces al dia). Sin cambio de escena, los vehiculos
+    // de cada placa se TRASPASAN al PlateState nuevo.
+    const sceneKey = data.map((p) => p.icao).join("+");
+    const sceneChanged = sceneKey !== this.vehicleSceneKey;
+    if (sceneChanged) {
+      this.vehicleSceneKey = sceneKey;
+      try { this.serviceLayer?.dispose(); } catch { /* defensivo */ }
+      this.serviceLayer = null;
     }
-    // Fase 8.2: cualquier cambio de escena (aeropuerto, paleta, tope de
+    const carry = new Map<string, Pick<PlateState, "loungeFleet" | "loungeLayer" | "vansLayer">>();
+    if (!sceneChanged) {
+      for (const p of this.plates) {
+        carry.set(p.icao, {
+          loungeFleet: p.loungeFleet,
+          loungeLayer: p.loungeLayer,
+          vansLayer: p.vansLayer,
+        });
+      }
+    }
+    // Fase 8.2: cualquier cambio de escena (placas, paleta, tope de
     // textura) invalida TODOS los tiles: se descartan y se regeneran
-    // perezosamente con la paleta y la base nuevas.
+    // perezosamente con la paleta y las bases nuevas.
     this.clearTiles();
     this.tileError = false;
-    this.buildGround(features, night);
-    this.buildBuildings(night);
-    this.buildLights(lights);
-    this.buildBridgeDefs(features);
+    this.disposePlates(sceneChanged);
+    // Edificios: modo por escena segun el combinado (ver plates.ts).
+    const flat =
+      buildingsMode(data.reduce((n, p) => n + p.buildings.length, 0)) === "flat";
+    this.plates = data.map((d) => {
+      const plate = this.buildPlate(d, night, texMax, data.length, flat);
+      const c = carry.get(d.icao);
+      if (c) {
+        plate.loungeFleet = c.loungeFleet;
+        plate.loungeLayer = c.loungeLayer;
+        plate.vansLayer = c.vansLayer;
+      }
+      return plate;
+    });
     this.applyPalette(night);
   }
 
-  private buildGround(features: GeoFeature[], night: boolean): void {
-    if (this.groundMesh) {
-      this.scene.remove(this.groundMesh);
-      this.groundMesh.geometry.dispose();
-      (this.groundMesh.material as THREE.MeshStandardMaterial).map?.dispose();
-      (this.groundMesh.material as THREE.Material).dispose();
-      this.groundMesh = null;
+  private buildPlate(
+    data: GlPlateData,
+    night: boolean,
+    texMax: number,
+    plateCount: number,
+    flat: boolean
+  ): PlateState {
+    const plate: PlateState = {
+      icao: data.icao,
+      data,
+      groundMesh: null,
+      basePpm: 0,
+      tileRange: null,
+      tilesActive: false,
+      buildingsMesh: null,
+      lightsPoints: null,
+      flasherPoints: null,
+      flasherData: [],
+      papiMesh: null,
+      bridgeDefs: [],
+      bridges: new Map(),
+      loungeFleet: null,
+      loungeLayer: null,
+      vansLayer: null,
+    };
+    this.buildGround(plate, night, texMax, plateCount);
+    this.buildBuildings(plate, flat);
+    this.buildLights(plate);
+    this.buildBridgeDefs(plate);
+    return plate;
+  }
+
+  private disposePlate(plate: PlateState, withVehicles: boolean): void {
+    if (plate.groundMesh) {
+      this.scene.remove(plate.groundMesh);
+      plate.groundMesh.geometry.dispose();
+      (plate.groundMesh.material as THREE.MeshStandardMaterial).map?.dispose();
+      (plate.groundMesh.material as THREE.Material).dispose();
+      plate.groundMesh = null;
     }
-    const extent = groundExtent(features);
-    this.basePpm = 0;
-    this.tileGridRange = null;
+    if (plate.buildingsMesh) {
+      this.scene.remove(plate.buildingsMesh);
+      plate.buildingsMesh.geometry.dispose();
+      plate.buildingsMesh = null;
+    }
+    if (plate.lightsPoints) {
+      this.scene.remove(plate.lightsPoints);
+      plate.lightsPoints.geometry.dispose();
+      (plate.lightsPoints.material as THREE.Material).dispose();
+      plate.lightsPoints = null;
+    }
+    if (plate.flasherPoints) {
+      this.scene.remove(plate.flasherPoints);
+      plate.flasherPoints.geometry.dispose();
+      (plate.flasherPoints.material as THREE.Material).dispose();
+      plate.flasherPoints = null;
+      plate.flasherData = [];
+    }
+    if (plate.papiMesh) {
+      this.scene.remove(plate.papiMesh);
+      plate.papiMesh.geometry.dispose();
+      (plate.papiMesh.material as THREE.Material).dispose();
+      plate.papiMesh = null;
+    }
+    for (const b of plate.bridges.values()) this.scene.remove(b.group);
+    plate.bridges.clear();
+    plate.bridgeDefs = [];
+    if (withVehicles) this.clearPlateVehicles(plate);
+  }
+
+  private disposePlates(withVehicles: boolean): void {
+    for (const p of this.plates) this.disposePlate(p, withVehicles);
+    this.plates = [];
+  }
+
+  private buildGround(
+    plate: PlateState,
+    night: boolean,
+    texMax: number,
+    plateCount: number
+  ): void {
+    const extent = groundExtent(plate.data.features);
     if (!extent) return;
-    const plan = texturePlan(extent, this.bridge.getQuality().groundTextureMaxPx);
-    const canvas = this.bridge.renderGroundCanvas(night, extent);
+    // Fase 11: con mas de una placa, cada base se capa a 2048 px (ver
+    // baseTextureMaxPx): dos texturas de 4096 residentes en la Pi
+    // serian memoria de GPU sin beneficio visible en la vista amplia.
+    const maxPx = baseTextureMaxPx(texMax, plateCount);
+    const plan = texturePlan(extent, maxPx);
+    const canvas = this.bridge.renderGroundCanvas(night, extent, maxPx);
     if (!canvas) return;
     // Fase 8.2: la resolucion de esta base manda la histeresis de los
-    // tiles, y su extension acota la grilla (fuera no se generan tiles:
-    // serian pasto puro sin informacion). Se publica solo si la base
-    // existe: sin plano base no hay tiles flotando sobre el pasto.
-    this.basePpm = plan.ppm;
-    this.tileGridRange = tileRangeForRect(extent);
+    // tiles DE ESTA PLACA, y su extension acota su grilla (fuera no se
+    // generan tiles: serian pasto puro sin informacion). Se publica
+    // solo si la base existe: sin plano base no hay tiles flotando
+    // sobre el pasto.
+    plate.basePpm = plan.ppm;
+    plate.tileRange = tileRangeForRect(extent);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
@@ -581,11 +753,12 @@ export class GlRenderer {
     // El plano three (X este, Z sur) con la textura del render 2D: el
     // canvas 2D tiene el norte arriba; tras rotar -90 en X, el borde
     // superior de la textura (v=1) queda hacia -Z (norte). Centro en el
-    // centro de la extension, con Z = -centroY.
+    // centro de la extension, con Z = -centroY. En Regional la
+    // extension ya viene en el marco comun: la placa cae en su sitio.
     mesh.position.set(plan.centerX, 0, -plan.centerY);
     mesh.receiveShadow = true;
     this.scene.add(mesh);
-    this.groundMesh = mesh;
+    plate.groundMesh = mesh;
   }
 
   // ---------- tiles de suelo de alta resolucion (Fase 8.2) ----------
@@ -600,7 +773,7 @@ export class GlRenderer {
     this.tileLru.clear();
     this.tileQueue = [];
     this.tileFailed.clear();
-    this.tilesActive = false;
+    for (const p of this.plates) p.tilesActive = false;
     this.tileGroup.visible = false;
   }
 
@@ -670,18 +843,26 @@ export class GlRenderer {
   // repartirlo en frames evita tirones al hacer zoom). Debajo siempre
   // queda la textura base, asi que un tile que todavia no llego no se
   // nota como hueco, solo como zona menos nitida por unos frames.
+  // Fase 11: la histeresis es POR PLACA (cada base tiene su resolucion:
+  // en Regional la de IAD es mas gruesa que la de DCA y pide tiles
+  // antes), pero el tope de residencia y la LRU son de la ESCENA: el
+  // reparto entre placas lo hace allocateTiles por distancia al centro
+  // de la huella (la placa cercana se sirve primero).
   private updateTiles(view: ViewState, footprint: GroundExtent): void {
     if (this.tileError) return;
     try {
       const cap = this.bridge.getQuality().groundTileCap;
-      if (cap <= 0 || !(this.basePpm > 0) || !this.tileGridRange) {
-        this.tilesActive = false;
-        this.tileGroup.visible = false;
-        this.tileQueue = [];
-        return;
+      for (const p of this.plates) {
+        p.tilesActive =
+          cap > 0 && p.basePpm > 0 && p.tileRange !== null
+            ? nextTilesActive(p.tilesActive, view.scale, p.basePpm)
+            : false;
       }
-      this.tilesActive = nextTilesActive(this.tilesActive, view.scale, this.basePpm);
-      if (!this.tilesActive) {
+      const ranges: TileRange[] = [];
+      for (const p of this.plates) {
+        if (p.tilesActive && p.tileRange) ranges.push(p.tileRange);
+      }
+      if (!ranges.length) {
         this.tileGroup.visible = false;
         this.tileQueue = [];
         return;
@@ -694,16 +875,7 @@ export class GlRenderer {
       // envolvente del rombo es conservadora (puede pedir un anillo de
       // tiles de mas, nunca de menos) y en default coincide con la
       // huella de siempre.
-      const grid = this.tileGridRange;
-      const needed = visibleTileKeys(footprint).filter((k) => {
-        const p = parseTileKey(k);
-        return (
-          p !== null &&
-          p.i >= grid.i0 && p.i <= grid.i1 &&
-          p.j >= grid.j0 && p.j <= grid.j1
-        );
-      });
-      const target = needed.slice(0, cap);
+      const target = allocateTiles(footprint, ranges, cap);
       const targetSet = new Set(target);
       this.tileGroup.visible = this.tileMeshes.size > 0 || target.length > 0;
       for (const key of target) {
@@ -737,13 +909,8 @@ export class GlRenderer {
     }
   }
 
-  private buildBuildings(night: boolean): void {
-    if (this.buildingsMesh) {
-      this.scene.remove(this.buildingsMesh);
-      this.buildingsMesh.geometry.dispose();
-      this.buildingsMesh = null;
-    }
-    const buildings = this.bridge.getBuildings();
+  private buildBuildings(plate: PlateState, flat: boolean): void {
+    const buildings = plate.data.buildings;
     if (!buildings.length) return;
     const geos: THREE.BufferGeometry[] = [];
     for (const b of buildings) {
@@ -755,7 +922,10 @@ export class GlRenderer {
         });
         shape.closePath();
         const geo = new THREE.ExtrudeGeometry(shape, {
-          depth: Math.max(2.5, b.heightM),
+          // Fase 11: en modo plano (fallback por conteo combinado, ver
+          // plates.ts) la extrusion es una huella chata: conserva la
+          // planta y la oclusion contra el suelo, sin paredes reales.
+          depth: flat ? FLAT_BUILDING_HEIGHT_M : Math.max(2.5, b.heightM),
           bevelEnabled: false,
         });
         geo.rotateX(-Math.PI / 2); // huella a XZ (Z = -Y local), altura a +Y
@@ -769,11 +939,10 @@ export class GlRenderer {
     for (const g of geos) g.dispose();
     if (!merged) return;
     const mesh = new THREE.Mesh(merged, [this.roofMat, this.wallMat]);
-    mesh.castShadow = true;
+    mesh.castShadow = !flat;
     mesh.receiveShadow = true;
     this.scene.add(mesh);
-    this.buildingsMesh = mesh;
-    void night;
+    plate.buildingsMesh = mesh;
   }
 
   // Luces del aerodromo (Fase 10): la lista sale de airfieldLights.ts
@@ -783,26 +952,8 @@ export class GlRenderer {
   // las cajas PAPI fusionadas. Todo cuelga sobre los tiles de suelo
   // (puntos 3D en el mundo, no pintados en la textura), visible solo
   // de noche.
-  private buildLights(lights: AirfieldLight[]): void {
-    if (this.lightsPoints) {
-      this.scene.remove(this.lightsPoints);
-      this.lightsPoints.geometry.dispose();
-      (this.lightsPoints.material as THREE.Material).dispose();
-      this.lightsPoints = null;
-    }
-    if (this.flasherPoints) {
-      this.scene.remove(this.flasherPoints);
-      this.flasherPoints.geometry.dispose();
-      (this.flasherPoints.material as THREE.Material).dispose();
-      this.flasherPoints = null;
-      this.flasherData = [];
-    }
-    if (this.papiMesh) {
-      this.scene.remove(this.papiMesh);
-      this.papiMesh.geometry.dispose();
-      (this.papiMesh.material as THREE.Material).dispose();
-      this.papiMesh = null;
-    }
+  private buildLights(plate: PlateState): void {
+    const lights = plate.data.lights;
     if (!lights.length) return;
     const statics = lights.filter((l) => l.kind !== "flasher" && l.kind !== "papi");
     const flashers = lights.filter((l) => l.kind === "flasher");
@@ -833,10 +984,10 @@ export class GlRenderer {
       this.scene.add(points);
       return points;
     };
-    if (statics.length) this.lightsPoints = makePoints(statics, 6, 1.4);
+    if (statics.length) plate.lightsPoints = makePoints(statics, 6, 1.4);
     if (flashers.length) {
-      this.flasherPoints = makePoints(flashers, 8, 2.1);
-      this.flasherData = flashers.map((f) => ({ seq: f.seq ?? 0, total: f.seqTotal ?? 1 }));
+      plate.flasherPoints = makePoints(flashers, 8, 2.1);
+      plate.flasherData = flashers.map((f) => ({ seq: f.seq ?? 0, total: f.seqTotal ?? 1 }));
     }
     if (papis.length) {
       const boxes: THREE.BufferGeometry[] = [];
@@ -863,7 +1014,7 @@ export class GlRenderer {
         );
         mesh.visible = this.night;
         this.scene.add(mesh);
-        this.papiMesh = mesh;
+        plate.papiMesh = mesh;
       }
     }
   }
@@ -873,15 +1024,20 @@ export class GlRenderer {
   // Sin animacion (escalon Baja, que apaga `strobes`) quedan fijos a
   // intensidad media. Costo: un float por destellador y frame.
   private updateFlashers(tSec: number): void {
-    if (!this.flasherPoints || !this.night) return;
-    const attr = this.flasherPoints.geometry.getAttribute("color") as THREE.BufferAttribute;
+    if (!this.night) return;
     const animate = this.bridge.getQuality().strobes;
-    for (let i = 0; i < this.flasherData.length; i++) {
-      const d = this.flasherData[i];
-      const v = animate ? 0.05 + 0.95 * rabbitIntensity(d.seq, d.total, tSec) : 0.8;
-      attr.setXYZ(i, v, v, v);
+    // Fase 11: cada placa tiene sus destelladores (el rabbit corre en
+    // los dos aeropuertos a la vez, con la misma fase de tiempo).
+    for (const plate of this.plates) {
+      if (!plate.flasherPoints) continue;
+      const attr = plate.flasherPoints.geometry.getAttribute("color") as THREE.BufferAttribute;
+      for (let i = 0; i < plate.flasherData.length; i++) {
+        const d = plate.flasherData[i];
+        const v = animate ? 0.05 + 0.95 * rabbitIntensity(d.seq, d.total, tSec) : 0.8;
+        attr.setXYZ(i, v, v, v);
+      }
+      attr.needsUpdate = true;
     }
-    attr.needsUpdate = true;
   }
 
   private applyPalette(night: boolean): void {
@@ -901,9 +1057,11 @@ export class GlRenderer {
     this.hemi.color.set(night ? "#8fa8cc" : "#cfe5ff");
     this.sun.intensity = night ? 0.25 : 2.4;
     this.sun.color.set(night ? "#a8c0e8" : "#fff2dd");
-    if (this.lightsPoints) this.lightsPoints.visible = night;
-    if (this.flasherPoints) this.flasherPoints.visible = night;
-    if (this.papiMesh) this.papiMesh.visible = night;
+    for (const p of this.plates) {
+      if (p.lightsPoints) p.lightsPoints.visible = night;
+      if (p.flasherPoints) p.flasherPoints.visible = night;
+      if (p.papiMesh) p.papiMesh.visible = night;
+    }
   }
 
   // Textura de ventanitas encendidas para las paredes de noche: canvas
@@ -937,23 +1095,21 @@ export class GlRenderer {
 
   // ---------- jet bridges ----------
 
-  private buildBridgeDefs(features: GeoFeature[]): void {
-    this.bridgeDefs = [];
-    for (const b of this.bridges.values()) this.scene.remove(b.group);
-    this.bridges.clear();
+  private buildBridgeDefs(plate: PlateState): void {
+    plate.bridgeDefs = [];
     const polygons: Pt[][] = [];
-    for (const f of features) {
+    for (const f of plate.data.features) {
       if ((f.kind === "building" || f.kind === "terminal" || f.kind === "hangar") && f.polygon && f.path.length >= 3) {
         polygons.push(f.path);
       }
     }
     if (!polygons.length) return;
-    for (const stand of this.bridge.getStands()) {
+    for (const stand of plate.data.stands) {
       if (!stand.ref) continue;
       const anchor = standBridgeAnchor([stand.x, stand.y], polygons);
       if (!anchor) continue;
       const key = `${stand.ref}|${Math.round(stand.x)}|${Math.round(stand.y)}`;
-      this.bridgeDefs.push({ key, standPt: [stand.x, stand.y], anchorPt: anchor });
+      plate.bridgeDefs.push({ key, standPt: [stand.x, stand.y], anchorPt: anchor });
     }
   }
 
@@ -1008,25 +1164,38 @@ export class GlRenderer {
   private updateBridges(
     dt: number,
     nowMs: number,
-    stands: StandInfo[],
     byHex: Map<string, GlAircraftState>
   ): void {
-    if (!this.bridgeDefs.length) {
+    // Fase 11: los puentes son por placa (cada una con sus stands y
+    // sus edificios en el marco comun); la logica por puente no cambia.
+    for (const plate of this.plates) {
+      this.updatePlateBridges(plate, dt, nowMs, byHex);
+    }
+  }
+
+  private updatePlateBridges(
+    plate: PlateState,
+    dt: number,
+    nowMs: number,
+    byHex: Map<string, GlAircraftState>
+  ): void {
+    const stands = plate.data.stands;
+    if (!plate.bridgeDefs.length) {
       // Los stands llegan con el primer poll en vivo: reintentar la
       // definicion cuando ya hay stands con ref.
-      if (stands.some((s) => s.ref)) this.buildBridgeDefs(this.bridge.getFeatures());
-      if (!this.bridgeDefs.length) return;
+      if (stands.some((s) => s.ref)) this.buildBridgeDefs(plate);
+      if (!plate.bridgeDefs.length) return;
     }
     const standByKey = new Map<string, StandInfo>();
     for (const s of stands) {
       if (!s.ref) continue;
       standByKey.set(`${s.ref}|${Math.round(s.x)}|${Math.round(s.y)}`, s);
     }
-    for (const def of this.bridgeDefs) {
-      let node = this.bridges.get(def.key);
+    for (const def of plate.bridgeDefs) {
+      let node = plate.bridges.get(def.key);
       if (!node) {
         node = this.makeBridgeNode(def);
-        this.bridges.set(def.key, node);
+        plate.bridges.set(def.key, node);
       }
       const stand = standByKey.get(def.key);
       const ac = stand?.hex ? byHex.get(stand.hex) : undefined;
@@ -1069,23 +1238,36 @@ export class GlRenderer {
 
   // ---------- vehiculos de superficie (Fase 8.3) ----------
 
-  private clearVehicles(): void {
+  private clearPlateVehicles(plate: PlateState): void {
     try {
-      this.loungeLayer?.dispose();
-      this.serviceLayer?.dispose();
-      this.vansLayer?.dispose();
+      plate.loungeLayer?.dispose();
+      plate.vansLayer?.dispose();
     } catch {
       // liberacion defensiva: nunca tumba el dispose general
     }
-    this.loungeLayer = null;
-    this.loungeFleet = null;
-    this.serviceLayer = null;
-    this.vansLayer = null;
+    plate.loungeLayer = null;
+    plate.loungeFleet = null;
+    plate.vansLayer = null;
   }
 
-  // Lounges (solo IAD), sets de servicio y camionetas. Todo envuelto:
-  // un fallo en esta capa la apaga (vehiclesError) y el resto de la
-  // escena sigue; nunca pantalla en blanco por un vehiculo.
+  private clearVehicles(): void {
+    for (const p of this.plates) this.clearPlateVehicles(p);
+    try {
+      this.serviceLayer?.dispose();
+    } catch {
+      // liberacion defensiva: nunca tumba el dispose general
+    }
+    this.serviceLayer = null;
+  }
+
+  // Lounges (solo la placa IAD), sets de servicio y camionetas. Todo
+  // envuelto: un fallo en esta capa la apaga (vehiclesError) y el resto
+  // de la escena sigue; nunca pantalla en blanco por un vehiculo.
+  // Fase 11: lounges y camionetas corren por placa (cada aeropuerto con
+  // sus rutas); los sets de servicio comparten UNA capa y UN tope para
+  // toda la escena, repartido por cercania al centro de la vista entre
+  // los stands de las dos placas (la seleccion pura ya ordenaba por
+  // distancia: ahora los candidatos son de ambos aeropuertos).
   private updateVehicles(
     dt: number,
     nowMs: number,
@@ -1094,32 +1276,28 @@ export class GlRenderer {
   ): void {
     if (this.vehiclesError) return;
     try {
-      const icao = this.bridge.getAirportIcao();
       const quality = this.bridge.getQuality();
-      const features = this.bridge.getFeatures();
-      const stands = this.bridge.getStands();
-      // Stands para docks/rutas: los del vivo si ya llegaron; si no,
-      // las posiciones de estacionamiento de la geometria (mismo dato,
-      // sin ocupacion) alcanzan para derivar docks y bbox.
-      const standPts = stands.length
-        ? stands
-        : features
-            .filter((f) => f.kind === "parking_position" && f.path.length)
-            .map((f) => ({ x: f.path[0][0], y: f.path[0][1] }));
-
-      if (icao === "KIAD") {
-        if (!this.loungeFleet) {
-          this.loungeFleet = createLoungeFleet(features, standPts);
-          this.loungeLayer = new LoungeLayer(this.scene, this.loungeFleet);
+      for (const plate of this.plates) {
+        const standPts = plateStandPts(plate.data);
+        if (plate.icao === "KIAD") {
+          if (!plate.loungeFleet) {
+            plate.loungeFleet = createLoungeFleet(plate.data.features, standPts);
+            plate.loungeLayer = new LoungeLayer(this.scene, plate.loungeFleet);
+          }
+          plate.loungeLayer?.update(dt, this.night, quality.loungeRaise);
         }
-        this.loungeLayer?.update(dt, this.night, quality.loungeRaise);
+        if (quality.serviceCap > 0) {
+          if (!plate.vansLayer) plate.vansLayer = new VansLayer(this.scene);
+          plate.vansLayer.ensure(plate.data.features, standPts);
+          plate.vansLayer.update(dt, this.night);
+        } else {
+          plate.vansLayer?.clear();
+        }
       }
-
       if (quality.serviceCap > 0) {
-        if (!this.vansLayer) this.vansLayer = new VansLayer(this.scene);
-        this.vansLayer.ensure(features, standPts);
-        this.vansLayer.update(dt, this.night);
         if (!this.serviceLayer) this.serviceLayer = new ServiceLayer(this.scene);
+        const stands: StandInfo[] = [];
+        for (const p of this.plates) stands.push(...p.data.stands);
         this.serviceLayer.update({
           stands,
           byHex,
@@ -1131,7 +1309,6 @@ export class GlRenderer {
       } else {
         // Baja: sin sets ni camionetas (los lounges siguen, sin subir).
         this.serviceLayer?.clear();
-        this.vansLayer?.clear();
       }
     } catch (err) {
       console.warn("[Aeropuertitos] Capa de vehiculos desactivada por error:", err);
@@ -1174,7 +1351,7 @@ export class GlRenderer {
     for (const a of snapshot) byHex.set(a.hex, a);
     this.updateAircraft(snapshot, dt, nowMs);
     this.updateFlashers(nowMs / 1000);
-    this.updateBridges(dt, nowMs, this.bridge.getStands(), byHex);
+    this.updateBridges(dt, nowMs, byHex);
     this.updateVehicles(dt, nowMs, byHex, view);
     this.updateRing(byHex);
     this.updateAnchors(W, H);
@@ -1188,9 +1365,11 @@ export class GlRenderer {
       let posSum = 0;
       for (const a of snapshot) posSum += Math.round(a.x) * 3 + Math.round(a.y) * 7;
       let bridgeAnim = "";
-      for (const b of this.bridges.values()) {
-        const e = b.fsm.extension;
-        if (e > 0.02 && e < 0.98) bridgeAnim += Math.round(e * 20);
+      for (const p of this.plates) {
+        for (const b of p.bridges.values()) {
+          const e = b.fsm.extension;
+          if (e > 0.02 && e < 0.98) bridgeAnim += Math.round(e * 20);
+        }
       }
       const key = [
         Math.round(view.cx), Math.round(view.cy), Math.round(view.scale * 1000),
@@ -1230,6 +1409,15 @@ export class GlRenderer {
     cam.bottom = -halfH;
     const tx = view.cx;
     const tz = -view.cy;
+    // Fase 11: el plano lejano se extiende con el alcance de la huella
+    // visible: en la Regional la escena mide ~40 km y el far fijo de
+    // las fases anteriores (26000) recortaria las esquinas al encuadrar
+    // los dos aeropuertos. El near queda en 100 como siempre: a la
+    // distancia de camara de 9 km la precision de profundidad es de
+    // ~5 cm, suficiente para los tiles a +15 cm con polygonOffset.
+    const reach = Math.hypot(halfW, halfH / Math.max(0.3, orbit.tiltFactor));
+    cam.near = 100;
+    cam.far = Math.max(26000, CAM_DIST + reach + 2500);
     // Posicion sobre la esfera alrededor del centro: el factor es el
     // seno de la elevacion y el acimut rota el desplazamiento horizontal
     // (en default: camara al sur y arriba, mirando al norte, como

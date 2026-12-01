@@ -73,6 +73,65 @@ export function airportOffset(
   return projectLatLon(to.lat, to.lon, from.lat, from.lon);
 }
 
+// Encuadre inicial de una escena (Fase 11: extraido de App.tsx como
+// funciones puras testeables; la usa el efecto de encuadre al cambiar
+// de escena, para un aeropuerto o para la Regional). Solo cuentan las
+// features del campo de vuelo y su contexto inmediato; el rectangulo
+// resultante se agranda un 10% (con piso de 500 m por lado) y la
+// escala se capa a [0,012; 2,5] px/m, contando la compresion vertical
+// de la vista inclinada.
+export const FIT_VIEW_KINDS = new Set([
+  "runway",
+  "taxiway",
+  "apron",
+  "terminal",
+  "building",
+  "parking_position",
+  "hangar",
+]);
+
+export interface FitRect {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+export function fitRectForFeatures(
+  features: readonly { kind: string; path: [number, number][] }[]
+): FitRect | null {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const f of features) {
+    if (!FIT_VIEW_KINDS.has(f.kind)) continue;
+    for (const [x, y] of f.path) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { minX, maxX, minY, maxY };
+}
+
+export function fitViewForRect(
+  rect: FitRect,
+  W: number,
+  H: number,
+  tilt: boolean
+): ViewState {
+  const bw = Math.max(500, (rect.maxX - rect.minX) * 1.1);
+  const bh = Math.max(500, (rect.maxY - rect.minY) * 1.1);
+  const tf = tilt ? TILT_FACTOR : 1;
+  const scale = Math.min(2.5, Math.max(0.012, Math.min(W / bw, H / (bh * tf))));
+  return {
+    cx: (rect.minX + rect.maxX) / 2,
+    cy: (rect.minY + rect.maxY) / 2,
+    scale,
+    tilt,
+  };
+}
+
 // Fusion de listas de aviones de varios aeropuertos (vista regional): los
 // circulos ADS-B de 25 NM se solapan mucho, asi que se deduplica por hex
 // conservando la posicion mas fresca (menor seenSec; null vale infinito).

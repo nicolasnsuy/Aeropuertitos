@@ -118,6 +118,38 @@ export function visibleTileKeys(
   return out.map((o) => o.key);
 }
 
+// Reparto de tiles entre placas con UN tope compartido (Fase 11,
+// Regional en WebGL): la escena regional tiene dos grillas (una por
+// aeropuerto, cada una con su rango en el marco comun) pero el tope de
+// residencia del escalon de calidad es de la ESCENA, no por placa.
+// visibleTileKeys ya ordena por distancia al centro de la huella, asi
+// que filtrar ese orden por la union de rangos y cortar en el tope
+// asigna el presupuesto a los tiles mas cercanos al centro de la
+// vista: la placa mas cercana se sirve primero y la lejana recibe lo
+// que queda. `ranges` trae solo las placas ACTIVAS (histeresis por
+// placa en el renderer): una placa inactiva no consume presupuesto.
+export function allocateTiles(
+  footprint: GroundExtent,
+  ranges: TileRange[],
+  cap: number,
+  size: number = TILE_SIZE_M,
+  margin: number = TILE_MARGIN
+): string[] {
+  if (cap <= 0 || !ranges.length) return [];
+  const out: string[] = [];
+  for (const key of visibleTileKeys(footprint, size, margin)) {
+    const p = parseTileKey(key);
+    if (!p) continue;
+    const inside = ranges.some(
+      (r) => p.i >= r.i0 && p.i <= r.i1 && p.j >= r.j0 && p.j <= r.j1
+    );
+    if (!inside) continue;
+    out.push(key);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
 // Decision de activacion con histeresis: `scale` es la escala de
 // pantalla (px por metro en X, la del estado de vista compartido) y
 // `basePpm` la resolucion de la textura base (px por metro). Sin base
