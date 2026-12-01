@@ -1,0 +1,197 @@
+// Selectores de rendimiento (Fase 6): Calidad y Motor.
+//
+// El usuario reporto en la Pi: "uso bajo pero la interfaz es lenta". El
+// diagnostico en codigo (ver README, Fase 6) apunto al loop de render sin
+// tope de FPS, al shadow map WebGL re-renderizandose cada frame y a
+// asignaciones por frame, no a la CPU del server. Estos selectores dan el
+// control: Calidad ajusta pixelRatio, sombras, tope de FPS y resolucion de
+// la textura de suelo; Motor elige el renderer (Automatico / 3D WebGL /
+// Clasico 2D). Todo este modulo es logica pura y testeable; la aplicacion
+// concreta vive en App.tsx (2D) y en gl/renderer.ts (WebGL).
+//
+// Persistencia: localStorage, claves aeropuertitos-calidad y
+// aeropuertitos-motor. Cualquier fallo de storage cae al default sin
+// romper (mismo patron defensivo que collection.ts).
+
+export type QualityTier = "alta" | "media" | "baja";
+export type QualitySetting = QualityTier | "auto";
+export type MotorSetting = "auto" | "gl" | "2d";
+export type EngineChoice = "gl" | "2d";
+
+export const QUALITY_KEY = "aeropuertitos-calidad";
+export const MOTOR_KEY = "aeropuertitos-motor";
+
+export interface TierParams {
+  // Tope de pixelRatio (devicePixelRatio efectivo del canvas).
+  pixelRatioCap: number;
+  // Tamanio del shadow map WebGL en px; 0 = sombras apagadas.
+  shadowMapSize: number;
+  // Tope de frames por segundo de los loops de render.
+  fpsCap: number;
+  // Lado largo maximo de la textura de suelo WebGL (px).
+  groundTextureMaxPx: number;
+  // Sombras proyectadas por los aviones (WebGL). En Baja van apagadas
+  // junto con el shadow map.
+  aircraftShadows: boolean;
+  // Animacion de autos en el motor 2D.
+  cars: boolean;
+  // Vineta de nubes en el motor 2D.
+  vignette: boolean;
+}
+
+export const TIER_PARAMS: Record<QualityTier, TierParams> = {
+  alta: {
+    pixelRatioCap: 2,
+    shadowMapSize: 2048,
+    fpsCap: 60,
+    groundTextureMaxPx: 4096,
+    aircraftShadows: true,
+    cars: true,
+    vignette: true,
+  },
+  media: {
+    pixelRatioCap: 1.5,
+    shadowMapSize: 1024,
+    fpsCap: 30,
+    groundTextureMaxPx: 3072,
+    aircraftShadows: true,
+    cars: true,
+    vignette: true,
+  },
+  baja: {
+    pixelRatioCap: 1,
+    shadowMapSize: 0,
+    fpsCap: 30,
+    groundTextureMaxPx: 2048,
+    aircraftShadows: false,
+    cars: false,
+    vignette: false,
+  },
+};
+
+export const TIER_ORDER: QualityTier[] = ["baja", "media", "alta"];
+export const TIER_LABEL: Record<QualityTier, string> = {
+  alta: "Alta",
+  media: "Media",
+  baja: "Baja",
+};
+
+export function stepDownTier(t: QualityTier): QualityTier {
+  const i = TIER_ORDER.indexOf(t);
+  return TIER_ORDER[Math.max(0, i - 1)];
+}
+
+export function stepUpTier(t: QualityTier): QualityTier {
+  const i = TIER_ORDER.indexOf(t);
+  return TIER_ORDER[Math.min(TIER_ORDER.length - 1, i + 1)];
+}
+
+// Calidad efectiva: el ajuste elegido, o el escalon que mantiene el modo
+// automatico.
+export function resolveTier(setting: QualitySetting, autoTier: QualityTier): QualityTier {
+  return setting === "auto" ? autoTier : setting;
+}
+
+// Paso del modo automatico, evaluado sobre ventanas de 4 s de FPS medido:
+//  - promedio < 25 fps: baja un escalon de inmediato y reinicia el
+//    contador de ventanas buenas;
+//  - promedio > 55 fps: suma una ventana buena; recien con DOS ventanas
+//    buenas seguidas sube un escalon (histéresis anti-oscilacion);
+//  - entre 25 y 55: se queda y reinicia el contador de buenas.
+// Nunca sube de Alta ni baja de Baja.
+export const AUTO_STEP_DOWN_FPS = 25;
+export const AUTO_STEP_UP_FPS = 55;
+export const AUTO_GOOD_WINDOWS_TO_STEP_UP = 2;
+
+export interface AutoStep {
+  tier: QualityTier;
+  goodWindows: number;
+}
+
+export function nextAutoTier(
+  current: QualityTier,
+  avgFps: number,
+  goodWindows: number
+): AutoStep {
+  if (!Number.isFinite(avgFps)) return { tier: current, goodWindows: 0 };
+  if (avgFps < AUTO_STEP_DOWN_FPS) {
+    return { tier: stepDownTier(current), goodWindows: 0 };
+  }
+  if (avgFps > AUTO_STEP_UP_FPS) {
+    const g = goodWindows + 1;
+    if (g >= AUTO_GOOD_WINDOWS_TO_STEP_UP) {
+      return { tier: stepUpTier(current), goodWindows: 0 };
+    }
+    return { tier: current, goodWindows: g };
+  }
+  return { tier: current, goodWindows: 0 };
+}
+
+// Motor efectivo segun el selector y la disponibilidad real de WebGL:
+//  - "2d": siempre el clasico, WebGL ni se inicializa;
+//  - "gl": WebGL si esta disponible; si no, clasico (App muestra el aviso);
+//  - "auto": igual que "gl" hoy (WebGL cuando se puede).
+export function resolveEngine(motor: MotorSetting, webglAvailable: boolean): EngineChoice {
+  if (motor === "2d") return "2d";
+  return webglAvailable ? "gl" : "2d";
+}
+
+// ---------- persistencia ----------
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+function defaultStorage(): StorageLike | null {
+  try {
+    return (globalThis as { localStorage?: StorageLike }).localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadQualitySetting(
+  storage: StorageLike | null = defaultStorage()
+): QualitySetting {
+  try {
+    const raw = storage?.getItem(QUALITY_KEY);
+    if (raw === "alta" || raw === "media" || raw === "baja" || raw === "auto") return raw;
+  } catch {
+    // storage bloqueado: default
+  }
+  return "auto";
+}
+
+export function saveQualitySetting(
+  v: QualitySetting,
+  storage: StorageLike | null = defaultStorage()
+): void {
+  try {
+    storage?.setItem(QUALITY_KEY, v);
+  } catch {
+    // sin persistencia no pasa nada
+  }
+}
+
+export function loadMotor(storage: StorageLike | null = defaultStorage()): MotorSetting {
+  try {
+    const raw = storage?.getItem(MOTOR_KEY);
+    if (raw === "auto" || raw === "gl" || raw === "2d") return raw;
+  } catch {
+    // default
+  }
+  return "auto";
+}
+
+export function saveMotor(
+  v: MotorSetting,
+  storage: StorageLike | null = defaultStorage()
+): void {
+  try {
+    storage?.setItem(MOTOR_KEY, v);
+  } catch {
+    // idem
+  }
+}

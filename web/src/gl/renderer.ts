@@ -29,6 +29,7 @@ import { TILT_FACTOR, type ViewState } from "../view";
 import { prefixForCallsign, resolveLivery } from "../liveries";
 import { groundExtent, texturePlan, type GroundExtent } from "./groundTexture";
 import { geometryKey, modelParams, type ModelParams } from "./modelParams";
+import { TIER_PARAMS, type TierParams } from "../quality";
 import { buildAircraft, disposeAircraftCaches, liveryMaterials } from "./aircraftModel";
 import {
   JetBridgeFSM,
@@ -67,6 +68,17 @@ export interface GlBridge {
   getSelectedHex(): string | null;
   getAircraft(): GlAircraftState[];
   renderGroundCanvas(night: boolean, extent: GroundExtent): HTMLCanvasElement | null;
+  // Fase 6: parametros del escalon de calidad vigente (pixelRatio,
+  // sombras, tope de FPS, resolucion de textura). El renderer los lee por
+  // frame y aplica solo cuando cambian.
+  getQuality(): TierParams;
+  // Fase 6: aviso por frame efectivamente renderizado (medidor de FPS de
+  // App). Opcional.
+  onFrame?: () => void;
+  // Fase 6: picking por raycast. GlView escribe aca la funcion del
+  // renderer vivo; App la usa en el click antes que el fallback por
+  // anclas. null mientras no hay renderer.
+  pick: ((clientX: number, clientY: number) => string | null) | null;
 }
 
 const SIN_ELEV = TILT_FACTOR; // sin(elevacion) = 0,55 -> compresion vertical
@@ -138,6 +150,18 @@ export class GlRenderer {
   private sceneSig = "";
   private night = false;
   private disposables: { dispose(): void }[] = [];
+  // Fase 6 (rendimiento): objetos reutilizados por frame (antes se
+  // asignaban un Vector2, un Map y arrays nuevos en cada frame) y estado
+  // de calidad/sombras.
+  private scratchSize = new THREE.Vector2();
+  private scratchV = new THREE.Vector3();
+  private byHex = new Map<string, GlAircraftState>();
+  private raycaster = new THREE.Raycaster();
+  private pickNdc = new THREE.Vector2();
+  private qualitySig = "";
+  private fpsCap = TIER_PARAMS.media.fpsCap;
+  private lastFrameAt = 0;
+  private shadowKey = "";
 
   constructor(canvas: HTMLCanvasElement, bridge: GlBridge) {
     this.bridge = bridge;
@@ -147,6 +171,12 @@ export class GlRenderer {
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Fase 6: el shadow map NO se re-renderiza solo cada frame (ese era
+    // uno de los costos grandes en la Pi: escena completa a 2048 px por
+    // frame aunque nada se moviera). Se marca needsUpdate solo cuando la
+    // vista, la luz o las posiciones cambiaron (ver frame()).
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
 
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 100, 26000);
     this.hemi = new THREE.HemisphereLight("#cfe5ff", "#5a6a4a", 1.1);
@@ -188,8 +218,15 @@ export class GlRenderer {
     const loop = () => {
       if (!this.running) return;
       this.raf = requestAnimationFrame(loop);
+      // Fase 6: tope de FPS del escalon de calidad (30 en Media/Baja).
+      // Los datos de aviacion no necesitan 60 fps y en la Pi cada frame
+      // WebGL a pantalla completa es fill-rate puro.
+      const nowMs = performance.now();
+      if (this.fpsCap > 0 && nowMs - this.lastFrameAt < 1000 / this.fpsCap - 1) return;
+      this.lastFrameAt = nowMs;
       try {
         this.frame();
+        this.bridge.onFrame?.();
       } catch (err) {
         this.fail(err);
       }
@@ -226,6 +263,81 @@ export class GlRenderer {
     this.renderer.dispose();
   }
 
+  // ---------- calidad (Fase 6) ----------
+
+  // Aplica los parametros del escalon vigente solo cuando cambian:
+  // pixelRatio, tamanio/existencia del shadow map y tope de FPS. Al
+  // cambiar la resolucion de textura se invalida la escena para que el
+  // suelo se regenere con el nuevo tope.
+  private applyQuality(): void {
+    const q = this.bridge.getQuality();
+    const sig = [q.pixelRatioCap, q.shadowMapSize, q.fpsCap, q.groundTextureMaxPx].join("|");
+    if (sig === this.qualitySig) return;
+    this.qualitySig = sig;
+    this.fpsCap = q.fpsCap;
+    const pr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap);
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    if (q.shadowMapSize <= 0) {
+      if (this.renderer.shadowMap.enabled) {
+        this.renderer.shadowMap.enabled = false;
+        this.sun.castShadow = false;
+        this.scene.traverse((o) => {
+          const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+          if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true));
+          else if (m) m.needsUpdate = true;
+        });
+      }
+    } else {
+      if (!this.renderer.shadowMap.enabled) {
+        this.renderer.shadowMap.enabled = true;
+        this.sun.castShadow = true;
+        this.scene.traverse((o) => {
+          const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+          if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true));
+          else if (m) m.needsUpdate = true;
+        });
+      }
+      if (this.sun.shadow.mapSize.x !== q.shadowMapSize) {
+        if (this.sun.shadow.map) {
+          this.sun.shadow.map.dispose();
+          this.sun.shadow.map = null;
+        }
+        this.sun.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
+      }
+      this.renderer.shadowMap.needsUpdate = true;
+      this.shadowKey = "";
+    }
+    this.sceneSig = "";
+  }
+
+  // Picking por raycast (Fase 6): el click se resuelve contra los modelos
+  // 3D reales, no contra anclas proyectadas. Los clicks son raros, asi que
+  // el costo del raycast es irrelevante. Devuelve el hex o null.
+  pick(clientX: number, clientY: number): string | null {
+    try {
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+      this.pickNdc.set((clientX / W) * 2 - 1, -(clientY / H) * 2 + 1);
+      this.raycaster.setFromCamera(this.pickNdc, this.camera);
+      const groups: THREE.Object3D[] = [];
+      for (const node of this.aircraft.values()) groups.push(node.outer);
+      if (!groups.length) return null;
+      const hits = this.raycaster.intersectObjects(groups, true);
+      for (const hit of hits) {
+        let o: THREE.Object3D | null = hit.object;
+        while (o) {
+          const hex = (o.userData as { hex?: string }).hex;
+          if (hex) return hex;
+          o = o.parent;
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   // ---------- escena por aeropuerto ----------
 
   private rebuildIfNeeded(): void {
@@ -233,7 +345,8 @@ export class GlRenderer {
     const features = this.bridge.getFeatures();
     const night = this.bridge.getNight();
     const lights = this.bridge.getLights();
-    const sig = [icao ?? "", features.length, night, lights.length].join("|");
+    const texMax = this.bridge.getQuality().groundTextureMaxPx;
+    const sig = [icao ?? "", features.length, night, lights.length, texMax].join("|");
     if (sig === this.sceneSig) return;
     this.sceneSig = sig;
     this.night = night;
@@ -254,7 +367,7 @@ export class GlRenderer {
     }
     const extent = groundExtent(features);
     if (!extent) return;
-    const plan = texturePlan(extent);
+    const plan = texturePlan(extent, this.bridge.getQuality().groundTextureMaxPx);
     const canvas = this.bridge.renderGroundCanvas(night, extent);
     if (!canvas) return;
     const tex = new THREE.CanvasTexture(canvas);
@@ -531,23 +644,48 @@ export class GlRenderer {
 
     const W = window.innerWidth;
     const H = window.innerHeight;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    if (this.renderer.getSize(new THREE.Vector2()).x !== W || this.renderer.getSize(new THREE.Vector2()).y !== H) {
+    const size = this.renderer.getSize(this.scratchSize);
+    if (size.x !== W || size.y !== H) {
       this.renderer.setSize(W, H, false);
     }
-    void dpr;
 
+    this.applyQuality();
     this.rebuildIfNeeded();
     const view = this.bridge.getView();
     this.updateCamera(view, W, H);
     this.updateSun(view);
 
     const snapshot = this.bridge.getAircraft();
-    const byHex = new Map(snapshot.map((a) => [a.hex, a]));
+    const byHex = this.byHex;
+    byHex.clear();
+    for (const a of snapshot) byHex.set(a.hex, a);
     this.updateAircraft(snapshot, dt, nowMs);
     this.updateBridges(dt, nowMs, this.bridge.getStands(), byHex);
     this.updateRing(byHex);
     this.updateAnchors(W, H);
+
+    // Sombras bajo demanda (Fase 6): con autoUpdate en false, el shadow
+    // map solo se re-renderiza si cambio algo que lo afecta: la vista
+    // (la luz sigue al centro), el modo noche, el conjunto de aviones o
+    // sus posiciones cuantizadas a metros, o un puente a mitad de
+    // animacion. Escena quieta = cero costo de sombras.
+    if (this.renderer.shadowMap.enabled) {
+      let posSum = 0;
+      for (const a of snapshot) posSum += Math.round(a.x) * 3 + Math.round(a.y) * 7;
+      let bridgeAnim = "";
+      for (const b of this.bridges.values()) {
+        const e = b.fsm.extension;
+        if (e > 0.02 && e < 0.98) bridgeAnim += Math.round(e * 20);
+      }
+      const key = [
+        Math.round(view.cx), Math.round(view.cy), Math.round(view.scale * 1000),
+        this.night, snapshot.length, posSum, bridgeAnim,
+      ].join("|");
+      if (key !== this.shadowKey) {
+        this.shadowKey = key;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
 
     this.renderer.render(this.scene, this.camera);
   }
@@ -591,7 +729,9 @@ export class GlRenderer {
 
   private updateAircraft(snapshot: GlAircraftState[], dt: number, nowMs: number): void {
     const seen = new Set<string>();
-    const castShadows = snapshot.length <= SHADOW_OFF_AIRCRAFT_OVER;
+    const castShadows =
+      this.bridge.getQuality().aircraftShadows &&
+      snapshot.length <= SHADOW_OFF_AIRCRAFT_OVER;
     if (castShadows !== this.lastCastShadows) {
       this.lastCastShadows = castShadows;
       for (const node of this.aircraft.values()) {
@@ -614,6 +754,7 @@ export class GlRenderer {
           if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = castShadows;
         });
         const outer = new THREE.Group();
+        outer.userData.hex = ac.hex; // para el picking por raycast (Fase 6)
         const inner = new THREE.Group();
         inner.add(built.group);
         outer.add(inner);
@@ -672,7 +813,7 @@ export class GlRenderer {
   private updateAnchors(W: number, H: number): void {
     const anchors = this.bridge.anchors;
     anchors.clear();
-    const v = new THREE.Vector3();
+    const v = this.scratchV;
     for (const [hex, node] of this.aircraft) {
       v.copy(node.outer.position);
       v.y += 4;

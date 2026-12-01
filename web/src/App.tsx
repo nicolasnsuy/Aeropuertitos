@@ -38,6 +38,26 @@ import { drawAircraftModel, paintLiveryPreview } from "./drawAircraft";
 import GlView from "./gl/GlView";
 import type { GlAircraftState, GlBridge } from "./gl/renderer";
 import { texturePlan, type GroundExtent } from "./gl/groundTexture";
+import {
+  TIER_LABEL,
+  TIER_PARAMS,
+  loadMotor,
+  loadQualitySetting,
+  nextAutoTier,
+  resolveTier,
+  saveMotor,
+  saveQualitySetting,
+  type MotorSetting,
+  type QualitySetting,
+  type QualityTier,
+  type TierParams,
+} from "./quality";
+import { loadMenuHidden, saveMenuHidden, toggleMenuHidden } from "./prefs";
+import {
+  buildSelectedInfo,
+  sameSelectedInfo,
+  type SelectedInfo,
+} from "./selectedInfo";
 
 // Umbrales de zoom para detalle y etiquetas: la vista amplia queda limpia
 // y el detalle aparece al acercar. Fases 3-4: TODOS los umbrales se
@@ -336,8 +356,20 @@ function drawRunwayDetail(
 // Fondo completo del frame: textura de pasto. Se usa dentro de la capa de
 // suelo y tambien como relleno fresco ANTES de pegar el cache en el loop:
 // ningun pixel de un frame anterior sobrevive (fix de smearing, Fase 4).
+// Fase 6: el CanvasPattern se cachea por modo (antes se creaba uno nuevo
+// en cada frame del camino de pegado).
+const bgPatterns: Partial<Record<"day" | "night", CanvasPattern | null>> = {};
 function fillBackground(ctx: CanvasRenderingContext2D, W: number, H: number, night: boolean) {
-  const pattern = ctx.createPattern(grassPatternCanvas(night), "repeat");
+  const key = night ? "night" : "day";
+  let pattern = bgPatterns[key];
+  if (pattern === undefined) {
+    try {
+      pattern = ctx.createPattern(grassPatternCanvas(night), "repeat");
+    } catch {
+      pattern = null;
+    }
+    bgPatterns[key] = pattern;
+  }
   ctx.fillStyle = pattern ?? (night ? "#243528" : "#b7c9a8");
   ctx.fillRect(0, 0, W, H);
 }
@@ -574,8 +606,10 @@ interface Car {
   light: boolean;
 }
 
-function carPosition(car: Car): { x: number; y: number; ang: number } {
-  const d = Math.min(car.len - 0.01, Math.max(0, car.dist));
+function carPosition(car: Car, distOverride?: number): { x: number; y: number; ang: number } {
+  // Fase 6: distOverride evita el spread {...car} por auto en cada frame
+  // que hacia el loop de dibujo para mirar unos metros mas adelante.
+  const d = Math.min(car.len - 0.01, Math.max(0, distOverride ?? car.dist));
   let i = 0;
   while (i < car.cum.length - 1 && car.cum[i + 1] < d) i++;
   const segLen = Math.max(0.001, car.cum[i + 1] - car.cum[i]);
@@ -608,6 +642,15 @@ export default function App() {
   // Fase 5 (WebGL): estado del renderer 3D de la vista inclinada.
   const [glStatus, setGlStatus] = useState<"unknown" | "ready" | "failed">("unknown");
   const [glNoteDismissed, setGlNoteDismissed] = useState(false);
+  // Fase 6: selectores de rendimiento y menu plegable, persistidos.
+  const [qualitySetting, setQualitySetting] = useState<QualitySetting>(() => loadQualitySetting());
+  const [autoTier, setAutoTier] = useState<QualityTier>("media");
+  const [motor, setMotor] = useState<MotorSetting>(() => loadMotor());
+  const [menuHidden, setMenuHidden] = useState<boolean>(() => loadMenuHidden());
+  const [fps, setFps] = useState(0);
+  // Fase 6: snapshot de la ficha del avion seleccionado (refresco 2 Hz).
+  const [selInfo, setSelInfo] = useState<SelectedInfo | null>(null);
+  const [routeOn, setRouteOn] = useState(true);
 
   const viewRef = useRef<ViewState>({ cx: 0, cy: 0, scale: 0.09, tilt: true });
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -636,6 +679,24 @@ export default function App() {
   // Anclas en pantalla de los aviones tal como se dibujaron (con realce):
   // el hit-testing usa esto, no la posicion de suelo.
   const anchorsRef = useRef<Map<string, [number, number]>>(new Map());
+  // Fase 6: calidad efectiva (escalon resuelto) leida por los loops sin
+  // pasar por React; medidor de FPS y ventana del modo automatico.
+  const resolvedTier: QualityTier = resolveTier(qualitySetting, autoTier);
+  const qualityRef = useRef<TierParams>(TIER_PARAMS.media);
+  qualityRef.current = TIER_PARAMS[resolvedTier];
+  const autoTierRef = useRef<QualityTier>(autoTier);
+  autoTierRef.current = autoTier;
+  const qualitySettingRef = useRef<QualitySetting>(qualitySetting);
+  qualitySettingRef.current = qualitySetting;
+  const goodWindowsRef = useRef(0);
+  const fpsCountRef = useRef(0);
+  const fpsWindowRef = useRef<number[]>([]);
+  const routeOnRef = useRef(true);
+  routeOnRef.current = routeOn;
+  const frameTickRef = useRef<() => void>(() => {});
+  frameTickRef.current = () => {
+    fpsCountRef.current++;
+  };
   const collectionRef = useRef<CollectionState>(collection);
   // Ultima vez que cada livery sumo un avistamiento (para no inflar el
   // contador con un avion parado en puerta: maximo 1 cada 10 min por livery).
@@ -652,34 +713,62 @@ export default function App() {
   liveMapRef.current = liveMap;
   viewRef.current.tilt = tilt;
 
+  // Persistencia de los selectores y del menu (Fase 6).
+  useEffect(() => { saveQualitySetting(qualitySetting); }, [qualitySetting]);
+  useEffect(() => { saveMotor(motor); }, [motor]);
+  useEffect(() => { saveMenuHidden(menuHidden); }, [menuHidden]);
+
   // Fase 5 (WebGL): la vista inclinada de un solo aeropuerto la dibuja el
   // renderer 3D (GlView) cuando esta disponible; cenital, Regional y TV
   // siguen en el motor 2D. glActiveRef decide por frame quien dibuja y
   // que anclas se usan para picking y coleccion.
-  const glEnabled = tilt && scene !== REGIONAL && !tvMode;
+  // Fase 6: el selector Motor manda: "2d" ni monta GlView; "auto"/"gl"
+  // montan y si WebGL falla se cae al 2D con el aviso de siempre.
+  const glEnabled = motor !== "2d" && tilt && scene !== REGIONAL && !tvMode;
   const glActiveRef = useRef(false);
   glActiveRef.current = glEnabled && glStatus === "ready";
+  // Fase 6: el snapshot para el renderer GL reutiliza el array y los
+  // objetos por hex (pool). Antes se creaban un array y un objeto nuevos
+  // por avion en CADA frame: basura constante para el GC de la Pi.
+  const glPoolRef = useRef<{ arr: GlAircraftState[]; byHex: Map<string, GlAircraftState> }>({
+    arr: [],
+    byHex: new Map(),
+  });
   const glSnapshotRef = useRef<() => GlAircraftState[]>(() => []);
   glSnapshotRef.current = () => {
     const now = performance.now();
-    const out: GlAircraftState[] = [];
+    const pool = glPoolRef.current;
+    const out = pool.arr;
+    out.length = 0;
+    const seenHex = new Set<string>();
     for (const t of tracksRef.current.values()) {
       const a = t.data;
       const k = Math.min(1, Math.max(0, (now - t.prevAt) / Math.max(1, t.currAt - t.prevAt)));
-      out.push({
-        hex: a.hex,
-        callsign: a.callsign,
-        reg: a.reg,
-        type: a.type,
-        category: a.category,
-        x: t.prev[0] + (t.curr[0] - t.prev[0]) * k,
-        y: t.prev[1] + (t.curr[1] - t.prev[1]) * k,
-        headingDeg: a.track,
-        altFt: a.altFt,
-        ground: a.ground,
-        vertRate: a.vertRate,
-        speedKt: a.speedKt,
-      });
+      let s = pool.byHex.get(a.hex);
+      if (!s) {
+        s = {
+          hex: a.hex, callsign: null, reg: null, type: null, category: null,
+          x: 0, y: 0, headingDeg: null, altFt: null, ground: true,
+          vertRate: null, speedKt: null,
+        };
+        pool.byHex.set(a.hex, s);
+      }
+      s.callsign = a.callsign;
+      s.reg = a.reg;
+      s.type = a.type;
+      s.category = a.category;
+      s.x = t.prev[0] + (t.curr[0] - t.prev[0]) * k;
+      s.y = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
+      s.headingDeg = a.track;
+      s.altFt = a.altFt;
+      s.ground = a.ground;
+      s.vertRate = a.vertRate;
+      s.speedKt = a.speedKt;
+      out.push(s);
+      seenHex.add(a.hex);
+    }
+    for (const hex of [...pool.byHex.keys()]) {
+      if (!seenHex.has(hex)) pool.byHex.delete(hex);
     }
     return out;
   };
@@ -699,13 +788,17 @@ export default function App() {
       getStands: () => liveMapRef.current[sceneRef.current]?.stands?.list ?? [],
       getSelectedHex: () => selectedRef.current,
       getAircraft: () => glSnapshotRef.current(),
+      // Fase 6: calidad vigente y medidor de FPS para el renderer GL.
+      getQuality: () => qualityRef.current,
+      onFrame: () => frameTickRef.current(),
+      pick: null,
       // La textura de suelo GL es ESTE mismo render 2D de la capa de
       // suelo, dibujado sobre la extension del campo de vuelo a la
       // resolucion del plan de textura (lado largo <= 4096 px).
       renderGroundCanvas: (night: boolean, extent: GroundExtent) => {
         const airportsNow = sceneAirportsRef.current;
         if (!airportsNow.length) return null;
-        const plan = texturePlan(extent);
+        const plan = texturePlan(extent, qualityRef.current.groundTextureMaxPx);
         const c = document.createElement("canvas");
         c.width = plan.widthPx;
         c.height = plan.heightPx;
@@ -737,6 +830,72 @@ export default function App() {
     const id = setInterval(() => setTick((t) => t + 1), 20000);
     return () => clearInterval(id);
   }, []);
+
+  // Medidor de FPS (Fase 6): los loops de render cuentan frames en
+  // fpsCountRef (el 2D en su loop; el GL via bridge.onFrame). Cada 1 s se
+  // publica el valor (para el readout del panel) y se alimenta la ventana
+  // de 4 s del modo automatico de calidad. Todo defensivo: si algo falla,
+  // el render no se entera. Con la pestana oculta los rAF se pausan y el
+  // conteo seria 0: se ignora la muestra para no bajar la calidad al
+  // volver.
+  useEffect(() => {
+    const id = setInterval(() => {
+      try {
+        if (document.hidden) {
+          fpsCountRef.current = 0;
+          fpsWindowRef.current = [];
+          return;
+        }
+        const frames = fpsCountRef.current;
+        fpsCountRef.current = 0;
+        setFps((prev) => (prev === frames ? prev : frames));
+        if (qualitySettingRef.current !== "auto") {
+          fpsWindowRef.current = [];
+          goodWindowsRef.current = 0;
+          return;
+        }
+        const win = fpsWindowRef.current;
+        win.push(frames);
+        if (win.length < 4) return;
+        const avg = win.reduce((a, b) => a + b, 0) / win.length;
+        fpsWindowRef.current = [];
+        const step = nextAutoTier(autoTierRef.current, avg, goodWindowsRef.current);
+        goodWindowsRef.current = step.goodWindows;
+        if (step.tier !== autoTierRef.current) setAutoTier(step.tier);
+      } catch {
+        // el medidor nunca puede romper la app
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Ficha del avion seleccionado (Fase 6): snapshot refrescado a 2 Hz
+  // desde los datos del track (que se actualizan con el poll de 5 s),
+  // nunca por frame. Al cambiar la seleccion, la ruta vuelve a mostrarse.
+  useEffect(() => {
+    setRouteOn(true);
+    if (!selectedHex) {
+      setSelInfo(null);
+      return;
+    }
+    const update = () => {
+      const t = tracksRef.current.get(selectedHex);
+      if (!t) {
+        setSelInfo((prev) => (prev ? null : prev));
+        return;
+      }
+      const a = t.data;
+      const next = buildSelectedInfo(
+        a,
+        airlineForCallsign(a.callsign)?.name ?? null,
+        resolveLivery(a.callsign, a.reg)
+      );
+      setSelInfo((prev) => (sameSelectedInfo(prev, next) ? prev : next));
+    };
+    update();
+    const id = setInterval(update, 500);
+    return () => clearInterval(id);
+  }, [selectedHex]);
 
   useEffect(() => {
     fetch("/api/airports").then((r) => r.json()).then(setAirports).catch(() => {});
@@ -1106,6 +1265,7 @@ export default function App() {
     const ctx = canvas.getContext("2d")!;
     let raf = 0;
     let lastFrame = performance.now();
+    let lastDraw = 0;
 
     const renderGround = (view: ViewState, W: number, H: number, dpr: number, key: string, flatBuildings: boolean) => {
       const off = document.createElement("canvas");
@@ -1123,10 +1283,18 @@ export default function App() {
       const nowMs = performance.now();
       const dt = Math.min(0.1, (nowMs - lastFrame) / 1000);
       lastFrame = nowMs;
-      const dpr = window.devicePixelRatio || 1;
+      // Fase 6: el pixelRatio del canvas 2D tambien respeta el tope del
+      // escalon de calidad.
+      const qual = qualityRef.current;
+      const dpr = Math.min(window.devicePixelRatio || 1, qual.pixelRatioCap);
       const W = window.innerWidth, H = window.innerHeight;
-      if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
-        canvas.width = W * dpr; canvas.height = H * dpr;
+      // Fase 6 (fix): la comparacion va redondeada. Sin redondear, con un
+      // devicePixelRatio fraccionario (1.25/1.5) W*dpr nunca igualaba al
+      // entero truncado de canvas.width y la cache estatica y la vineta
+      // se invalidaban EN CADA FRAME: la capa de suelo se re-renderizaba
+      // completa a 60 fps.
+      if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+        canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
         staticRef.current = null;
         vignetteRef.current = null;
       }
@@ -1162,6 +1330,14 @@ export default function App() {
       // centrado de seguir/TV sobre viewRef (estado compartido con GL) y
       // no dibuja el canvas 2D, que queda tapado por el canvas GL.
       if (glActiveRef.current) return;
+
+      // Fase 6: tope de FPS del escalon de calidad para el dibujo 2D (el
+      // centrado de arriba corre siempre; lo caro, que es dibujar, se
+      // saltea los frames sobrantes). El frame dibujado cuenta para el
+      // medidor de FPS.
+      if (nowMs - lastDraw < 1000 / qual.fpsCap - 1) return;
+      lastDraw = nowMs;
+      frameTickRef.current();
 
       const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
       const effS = effScaleOf(view);
@@ -1232,8 +1408,9 @@ export default function App() {
         ctx.restore();
       }
 
-      // Vineta de nubes suave en los bordes (tenue de noche)
-      {
+      // Vineta de nubes suave en los bordes (tenue de noche). En calidad
+      // Baja se omite: es un drawImage a pantalla completa por frame.
+      if (qual.vignette) {
         const vkey = [W, H, isNight].join("|");
         if (!vignetteRef.current || vignetteRef.current.key !== vkey) {
           const vc = document.createElement("canvas");
@@ -1281,8 +1458,9 @@ export default function App() {
         }
       }
 
-      // Ruta de rodaje predicha del avion seleccionado (punteada)
-      const route = routeRef.current;
+      // Ruta de rodaje predicha del avion seleccionado (punteada).
+      // Fase 6: el boton "Ruta" de la tarjeta flotante la muestra/oculta.
+      const route = routeOnRef.current ? routeRef.current : null;
       if (route && selectedRef.current) {
         ctx.save();
         ctx.strokeStyle = "#ffd54a";
@@ -1297,8 +1475,9 @@ export default function App() {
         ctx.restore();
       }
 
-      // Autos animados sobre las rutas (sutiles, no en modo TV)
-      if (!tvMode && effS >= ZOOM.CARS_MIN) {
+      // Autos animados sobre las rutas (sutiles, no en modo TV; en
+      // calidad Baja la animacion se apaga, Fase 6)
+      if (!tvMode && qual.cars && effS >= ZOOM.CARS_MIN) {
         for (const car of carsRef.current) {
           car.dist += car.speed * car.dir * dt;
           if (car.dist > car.len) car.dist = 0;
@@ -1306,7 +1485,7 @@ export default function App() {
           const pos = carPosition(car);
           const [sx, sy] = toScreen(pos.x, pos.y);
           if (sx < -6 || sy < -6 || sx > W + 6 || sy > H + 6) continue;
-          const p2 = carPosition({ ...car, dist: Math.min(car.len - 0.01, Math.max(0, car.dist + car.dir * 4)) });
+          const p2 = carPosition(car, car.dist + car.dir * 4);
           const [tx2, ty2] = toScreen(p2.x, p2.y);
           const ang = Math.atan2(ty2 - sy, tx2 - sx);
           const carLen = Math.max(2.6, 4.6 * view.scale);
@@ -1333,7 +1512,10 @@ export default function App() {
         | { kind: "building"; key: number; b: PrecompBuilding }
         | { kind: "aircraft"; key: number; t: Track; x: number; y: number };
       const items: DrawItem[] = [];
-      const anchors = new Map<string, [number, number]>();
+      // Fase 6: el mapa de anclas se reutiliza entre frames (clear en
+      // vez de asignar uno nuevo por frame).
+      const anchors = anchorsRef.current;
+      anchors.clear();
       for (const t of tracksRef.current.values()) {
         const a = t.data;
         if (q && !(a.callsign || "").toUpperCase().includes(q) && !(a.reg || "").toUpperCase().includes(q) && !(a.type || "").toUpperCase().includes(q)) continue;
@@ -1448,19 +1630,32 @@ export default function App() {
       if (!d || d.moved) return;
       const v = viewRef.current;
       const W = window.innerWidth, H = window.innerHeight;
-      // Hit test: avion mas cercano a 26 px de su ANCLA DIBUJADA (el
-      // modelo con realce por altitud, que es lo que el usuario ve y
-      // clickea); si todavia no hay anclas (primer frame), cae a la
-      // posicion de suelo.
+      // Hit test (Fase 6): en modo WebGL manda el RAYCAST contra los
+      // modelos 3D (renderer.pick, registrado por GlView en el bridge):
+      // es la posicion real del modelo, con su realce por altitud. Si el
+      // raycast no acierta ningun modelo, se cae al clasico por anclas:
+      // avion mas cercano a 26 px de su ANCLA DIBUJADA (el modelo con
+      // realce, que es lo que el usuario ve y clickea); si todavia no
+      // hay anclas (primer frame), cae a la posicion de suelo.
       let best: string | null = null;
       let bestDist = 26;
+      if (glActiveRef.current && glBridgeRef.current?.pick) {
+        try {
+          best = glBridgeRef.current.pick(e.clientX, e.clientY);
+        } catch {
+          best = null;
+        }
+      }
       // En modo WebGL las anclas las escribe el renderer 3D (posicion
       // proyectada del modelo); en 2D, el pase ordenado de la Fase 4.
-      const anchorMap =
-        glActiveRef.current && glBridgeRef.current ? glBridgeRef.current.anchors : anchorsRef.current;
-      for (const [hex, [sx, sy]] of anchorMap) {
-        const dist = Math.hypot(sx - e.clientX, sy - e.clientY);
-        if (dist < bestDist) { bestDist = dist; best = hex; }
+      // Solo se usa si el raycast no acerto ningun modelo.
+      if (!best) {
+        const anchorMap =
+          glActiveRef.current && glBridgeRef.current ? glBridgeRef.current.anchors : anchorsRef.current;
+        for (const [hex, [sx, sy]] of anchorMap) {
+          const dist = Math.hypot(sx - e.clientX, sy - e.clientY);
+          if (dist < bestDist) { bestDist = dist; best = hex; }
+        }
       }
       if (!best) {
         for (const t of tracksRef.current.values()) {
@@ -1520,6 +1715,28 @@ export default function App() {
     };
   }, []);
 
+  // Teclado (Fase 6): Esc cierra la tarjeta del avion (o la coleccion si
+  // esta abierta); M muestra/oculta el menu lateral. Se ignora mientras
+  // se escribe en un input/select/textarea.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? "";
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.key === "Escape") {
+        if (showCollection) setShowCollection(false);
+        else {
+          setSelectedHex(null);
+          setFollow(false);
+        }
+      } else if (e.key === "m" || e.key === "M") {
+        setMenuHidden((h) => toggleMenuHidden(h));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showCollection]);
+
   const ALL_LIVERIES = useMemo(() => allLiveries(), []);
   const seenCount = ALL_LIVERIES.filter((l) => collection[l.id]).length;
   const selectedLivery = selected ? resolveLivery(selected.callsign, selected.reg) : null;
@@ -1546,9 +1763,29 @@ export default function App() {
           <button onClick={() => setGlNoteDismissed(true)} aria-label="Cerrar aviso">×</button>
         </div>
       )}
-      {!tvMode && (
+      {!tvMode && menuHidden && (
+        <div className="map-tools">
+          <button className="tool-btn" onClick={() => setMenuHidden(false)} title="Mostrar menú (M)" aria-label="Mostrar menú">☰</button>
+          <select value={scene} onChange={(e) => onSceneChange(e.target.value)} aria-label="Escena">
+            {airports.map((a) => (
+              <option key={a.icao} value={a.icao}>
+                {a.iata} · {a.name}
+              </option>
+            ))}
+            <option value={REGIONAL}>Regional · IAD + DCA</option>
+          </select>
+          <div className="seg">
+            <button className={tilt ? "on" : ""} onClick={() => setTilt(true)}>Inclinada</button>
+            <button className={!tilt ? "on" : ""} onClick={() => setTilt(false)}>Cenital</button>
+          </div>
+        </div>
+      )}
+      {!tvMode && !menuHidden && (
         <div className="panel">
-          <h1>Aeropuertitos</h1>
+          <div className="panel-head">
+            <h1>Aeropuertitos</h1>
+            <button className="tool-btn" onClick={() => setMenuHidden(true)} title="Ocultar menú (M)" aria-label="Ocultar menú">«</button>
+          </div>
           {focusCfg && <p className="sub" style={{ margin: "0 0 6px" }}>Hora local en {focusCfg.iata}: <b>{localTime(focusCfg)}</b></p>}
           <select value={scene} onChange={(e) => onSceneChange(e.target.value)} aria-label="Escena">
             {airports.map((a) => (
@@ -1581,6 +1818,7 @@ export default function App() {
           <div className="row"><span>En el aire</span><b>{focusAirborne}</b></div>
           <div className="row"><span>En tierra</span><b>{focusGround}</b></div>
           <div className="row"><span>Puertas ocupadas</span><b>{focusLive?.stands ? `${focusLive.stands.occupied} de ${focusLive.stands.total}` : "sin datos"}</b></div>
+          <div className="row"><span>Rendimiento</span><b>{fps} fps · {TIER_LABEL[resolvedTier]}{qualitySetting === "auto" ? " (auto)" : ""}</b></div>
 
           <h2>Modo visual</h2>
           <div className="seg" style={{ marginBottom: 6 }}>
@@ -1599,6 +1837,26 @@ export default function App() {
             <option value="noche">Noche</option>
           </select>
           {night && focusNasr && <p className="sub">Luces de pista según FAA NASR: borde {focusNasr.runways[0]?.edgeLights ?? ""} y centerline donde la pista lo tiene.</p>}
+
+          <h2>Rendimiento</h2>
+          <div className="row"><span>Calidad</span></div>
+          <select value={qualitySetting} onChange={(e) => setQualitySetting(e.target.value as QualitySetting)} aria-label="Calidad">
+            <option value="auto">Automática (ahora: {TIER_LABEL[resolvedTier]})</option>
+            <option value="alta">Alta</option>
+            <option value="media">Media</option>
+            <option value="baja">Baja</option>
+          </select>
+          <div className="row" style={{ marginTop: 6 }}><span>Motor</span></div>
+          <select value={motor} onChange={(e) => setMotor(e.target.value as MotorSetting)} aria-label="Motor de render">
+            <option value="auto">Automático</option>
+            <option value="gl">3D WebGL</option>
+            <option value="2d">Clásico 2D</option>
+          </select>
+          <p className="sub" style={{ margin: "6px 0 0" }}>
+            {motor === "2d"
+              ? "Motor clásico 2D forzado: WebGL no se usa."
+              : "La calidad ajusta FPS, sombras y resolución; en Automática sube y baja sola según los fps medidos."}
+          </p>
 
           <h2>Buscar</h2>
           <input type="text" placeholder="Callsign, matrícula o tipo..." value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -1697,6 +1955,50 @@ export default function App() {
               <p>Proyecto interno de fan, sin afiliación con IAD, DCA, MWAA, adsb.fi, atis.info ni ninguna de las fuentes. Sin login, para uso en la red local.</p>
             </div>
           )}
+        </div>
+      )}
+      {!tvMode && selInfo && (
+        <div className="acard" role="dialog" aria-label={`Ficha de ${selInfo.title}`}>
+          <div className="acard-head">
+            <span className="acard-title">{selInfo.title}</span>
+            <button
+              className="tool-btn"
+              onClick={() => { setSelectedHex(null); setFollow(false); }}
+              aria-label="Cerrar ficha"
+            >×</button>
+          </div>
+          {(selInfo.airlineName || selInfo.liveryName) && (
+            <div className="acard-sub">
+              {selInfo.airlineName ?? selInfo.liveryAirline ?? ""}
+              {selInfo.liveryName
+                ? ` · ${selInfo.liverySpecial ? "★ " : ""}${selInfo.liveryName}`
+                : ""}
+            </div>
+          )}
+          <div className="row"><span>Tipo</span><b>{selInfo.type ?? "?"}{selInfo.typeDesc ? ` · ${selInfo.typeDesc}` : ""}</b></div>
+          <div className="row"><span>Matrícula</span><b>{selInfo.reg ?? "?"}</b></div>
+          <div className="row"><span>Altitud</span><b>{selInfo.ground ? "En tierra" : selInfo.altFt != null ? `${selInfo.altFt} ft` : "?"}</b></div>
+          <div className="row"><span>Velocidad</span><b>{selInfo.speedKt != null ? `${selInfo.speedKt} kt` : "?"}</b></div>
+          <div className="row"><span>Rumbo</span><b>{selInfo.headingDeg != null ? `${selInfo.headingDeg}°` : "?"}</b></div>
+          {selInfo.vertRateFpm != null && (
+            <div className="row"><span>Vertical</span><b>{selInfo.vertRateFpm} ft/min</b></div>
+          )}
+          {selInfo.squawk && (
+            <div className="row"><span>Squawk</span><b>{selInfo.squawk}</b></div>
+          )}
+          {selInfo.ground && (
+            <div className="row"><span>Stand/Puerta</span><b>{selInfo.stand ?? "fuera de stand"}</b></div>
+          )}
+          <div className="acard-actions">
+            <button className={follow ? "on" : ""} onClick={() => setFollow(!follow)}>
+              {follow ? "Siguiendo" : "Seguir"}
+            </button>
+            {selInfo.ground && (
+              <button className={routeOn ? "on" : ""} onClick={() => setRouteOn(!routeOn)}>
+                Ruta
+              </button>
+            )}
+          </div>
         </div>
       )}
       {showCollection && !tvMode && (

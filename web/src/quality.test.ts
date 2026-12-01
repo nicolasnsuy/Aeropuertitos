@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import {
+  TIER_PARAMS,
+  loadMotor,
+  loadQualitySetting,
+  nextAutoTier,
+  resolveEngine,
+  resolveTier,
+  saveMotor,
+  saveQualitySetting,
+  stepDownTier,
+  stepUpTier,
+  type StorageLike,
+} from "./quality";
+
+function fakeStorage(): StorageLike & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => void map.set(k, v),
+    removeItem: (k) => void map.delete(k),
+  };
+}
+
+describe("TIER_PARAMS (mapeo de escalones)", () => {
+  it("alta: pixelRatio 2, sombras 2048, 60 fps, textura 4096", () => {
+    const p = TIER_PARAMS.alta;
+    expect(p.pixelRatioCap).toBe(2);
+    expect(p.shadowMapSize).toBe(2048);
+    expect(p.fpsCap).toBe(60);
+    expect(p.groundTextureMaxPx).toBe(4096);
+    expect(p.aircraftShadows).toBe(true);
+  });
+  it("media: pixelRatio 1.5, sombras 1024, 30 fps, textura 3072", () => {
+    const p = TIER_PARAMS.media;
+    expect(p.pixelRatioCap).toBe(1.5);
+    expect(p.shadowMapSize).toBe(1024);
+    expect(p.fpsCap).toBe(30);
+    expect(p.groundTextureMaxPx).toBe(3072);
+  });
+  it("baja: pixelRatio 1, sombras APAGADAS, 30 fps, textura 2048, sin autos ni vineta", () => {
+    const p = TIER_PARAMS.baja;
+    expect(p.pixelRatioCap).toBe(1);
+    expect(p.shadowMapSize).toBe(0);
+    expect(p.fpsCap).toBe(30);
+    expect(p.groundTextureMaxPx).toBe(2048);
+    expect(p.aircraftShadows).toBe(false);
+    expect(p.cars).toBe(false);
+    expect(p.vignette).toBe(false);
+  });
+});
+
+describe("resolveTier", () => {
+  it("un escalon fijo manda sobre el automatico", () => {
+    expect(resolveTier("alta", "baja")).toBe("alta");
+    expect(resolveTier("baja", "alta")).toBe("baja");
+  });
+  it("auto usa el escalon del modo automatico", () => {
+    expect(resolveTier("auto", "media")).toBe("media");
+  });
+});
+
+describe("stepUpTier / stepDownTier", () => {
+  it("recorre baja <-> media <-> alta y se capa en los extremos", () => {
+    expect(stepUpTier("baja")).toBe("media");
+    expect(stepUpTier("media")).toBe("alta");
+    expect(stepUpTier("alta")).toBe("alta");
+    expect(stepDownTier("alta")).toBe("media");
+    expect(stepDownTier("media")).toBe("baja");
+    expect(stepDownTier("baja")).toBe("baja");
+  });
+});
+
+describe("nextAutoTier (histéresis del modo automatico)", () => {
+  it("con menos de 25 fps baja un escalon de inmediato", () => {
+    expect(nextAutoTier("alta", 20, 0)).toEqual({ tier: "media", goodWindows: 0 });
+    expect(nextAutoTier("media", 10, 1)).toEqual({ tier: "baja", goodWindows: 0 });
+  });
+  it("en baja no baja mas aunque los fps sean malos", () => {
+    expect(nextAutoTier("baja", 5, 0).tier).toBe("baja");
+  });
+  it("una sola ventana buena (>55) NO sube: hacen falta dos seguidas", () => {
+    const first = nextAutoTier("media", 58, 0);
+    expect(first).toEqual({ tier: "media", goodWindows: 1 });
+    const second = nextAutoTier(first.tier, 59, first.goodWindows);
+    expect(second).toEqual({ tier: "alta", goodWindows: 0 });
+  });
+  it("una ventana intermedia reinicia el contador de buenas (sin oscilacion)", () => {
+    const good = nextAutoTier("media", 58, 0);
+    expect(good.goodWindows).toBe(1);
+    const mid = nextAutoTier(good.tier, 40, good.goodWindows);
+    expect(mid).toEqual({ tier: "media", goodWindows: 0 });
+    // tras el reinicio, otra ventana buena sola tampoco alcanza
+    const good2 = nextAutoTier(mid.tier, 58, mid.goodWindows);
+    expect(good2.tier).toBe("media");
+  });
+  it("tras bajar por fps malos, una ventana buena no lo devuelve arriba (sin rebote)", () => {
+    const down = nextAutoTier("media", 15, 0);
+    expect(down.tier).toBe("baja");
+    const good = nextAutoTier(down.tier, 58, down.goodWindows);
+    expect(good.tier).toBe("baja");
+    expect(good.goodWindows).toBe(1);
+  });
+  it("en alta con fps buenos se queda en alta", () => {
+    const s = nextAutoTier("alta", 60, 1);
+    expect(s.tier).toBe("alta");
+    expect(s.goodWindows).toBe(0);
+  });
+  it("fps no finitos no cambian nada", () => {
+    expect(nextAutoTier("media", Number.NaN, 1)).toEqual({ tier: "media", goodWindows: 0 });
+  });
+});
+
+describe("resolveEngine (selector de motor)", () => {
+  it("auto: WebGL si esta disponible, clasico si no", () => {
+    expect(resolveEngine("auto", true)).toBe("gl");
+    expect(resolveEngine("auto", false)).toBe("2d");
+  });
+  it("gl forzado: WebGL si se puede; si no, cae al clasico", () => {
+    expect(resolveEngine("gl", true)).toBe("gl");
+    expect(resolveEngine("gl", false)).toBe("2d");
+  });
+  it("2d forzado: siempre clasico, WebGL ni se intenta", () => {
+    expect(resolveEngine("2d", true)).toBe("2d");
+    expect(resolveEngine("2d", false)).toBe("2d");
+  });
+});
+
+describe("persistencia de selectores", () => {
+  it("calidad: default auto, roundtrip de cada valor, basura cae a auto", () => {
+    const s = fakeStorage();
+    expect(loadQualitySetting(s)).toBe("auto");
+    saveQualitySetting("baja", s);
+    expect(loadQualitySetting(s)).toBe("baja");
+    s.map.set("aeropuertitos-calidad", "ultra");
+    expect(loadQualitySetting(s)).toBe("auto");
+  });
+  it("motor: default auto, roundtrip, basura cae a auto", () => {
+    const s = fakeStorage();
+    expect(loadMotor(s)).toBe("auto");
+    saveMotor("2d", s);
+    expect(loadMotor(s)).toBe("2d");
+    s.map.set("aeropuertitos-motor", "webgpu");
+    expect(loadMotor(s)).toBe("auto");
+  });
+  it("sin storage no rompe", () => {
+    expect(loadQualitySetting(null)).toBe("auto");
+    expect(loadMotor(null)).toBe("auto");
+    expect(() => saveQualitySetting("alta", null)).not.toThrow();
+    expect(() => saveMotor("gl", null)).not.toThrow();
+  });
+});

@@ -31,6 +31,9 @@ export default function GlView({
     try {
       renderer = new GlRenderer(canvas, bridge);
       renderer.onError = () => statusRef.current("failed");
+      // Fase 6: picking por raycast contra los modelos 3D (App lo usa en
+      // el click antes que el fallback por anclas proyectadas).
+      bridge.pick = (x, y) => renderer?.pick(x, y) ?? null;
       renderer.start();
       statusRef.current("ready");
     } catch (err) {
@@ -38,6 +41,7 @@ export default function GlView({
       statusRef.current("failed");
     }
     return () => {
+      bridge.pick = null;
       try {
         renderer?.dispose();
       } catch {

@@ -13,6 +13,7 @@ Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado e
 - **Fase 3**: vista inclinada (pseudo 3D) o cenital, edificios extruidos con alturas OSM, marcas de pista completas (umbrales, centerline, designadores rotados), siluetas de avión a escala real por tipo, entorno con rutas, agua, bosque y autos animados, viñeta de nubes, y vista **Regional IAD + DCA** en una sola escena.
 - **Fase 4**: liveries pintadas por aerolínea y especiales por matrícula, modelos pseudo 3D por tipo con deriva vertical pintada, **colección de liveries vistas**, y edificios **oclusores** (los aviones pasan detrás de las terminales). Incluye además el fix del smearing del cache estático y de los umbrales de zoom en vista inclinada (ver la sección Fase 4).
 - **Fase 5**: vista inclinada en **3D real con WebGL** (three.js) para un aeropuerto por vez: modelos procedurales por tipo con texturas de livery generadas, edificios como prismas con oclusión real por profundidad, sombras, luces NASR de noche y **jet bridges por puerta** que se acoplan al avión parado. La cenital, la vista Regional y el modo TV siguen en el motor 2D; si WebGL no está disponible, la inclinada cae al 2D clásico con un aviso (ver la sección Fase 5).
+- **Fase 6**: rendimiento y UI: selectores de **Calidad** (Alta/Media/Baja/Automática) y de **Motor** (Automático/3D WebGL/Clásico 2D) persistidos, tope de FPS y sombras WebGL bajo demanda, **tarjeta flotante** con la ficha del avión al hacer click (picking por raycast en 3D), **menú lateral plegable** (botón « o tecla M) con barra flotante, y readout de fps en vivo (ver la sección Fase 6).
 
 ## Arquitectura
 
@@ -134,7 +135,34 @@ Solo en WebGL (`web/src/gl/jetBridge.ts`, matemática pura con tests). Para cada
 - **Tipo nuevo**: agregar la fila en `web/src/aircraftTypes.ts` (largo, envergadura, altura de cola) y, si el radio de fuselaje difiere del default de su familia, en `RADIUS_BY_TYPE` de `web/src/gl/modelParams.ts`. Motores traseros, turbohélice o morro en punta se declaran en los sets del mismo archivo.
 - **Livery nueva**: agregar o corregir el spec en `web/src/liveries.ts` (o una especial en `SPECIAL_LIVERIES` con su matrícula). El 2D y las texturas 3D salen del mismo spec.
 
-## Ideas para la Fase 6
+## Fase 6 (hecha): rendimiento, selectores, tarjeta del avión y menú plegable
+
+Motivada por el uso real en la Raspberry Pi: "funciona, pero la interfaz es lenta aunque el uso de CPU es bajo". Diagnóstico hecho sobre el código (no sobre suposiciones) y arreglo de cada causa encontrada:
+
+### Diagnóstico de rendimiento (causas raíz encontradas en el código)
+
+1. **Ningún loop tenía tope de FPS.** El loop 2D de `App.tsx` y el loop WebGL de `gl/renderer.ts` corrían a pleno `requestAnimationFrame`, y en modo WebGL corrían los dos a la vez. *Arreglo:* tope por escalón de calidad (60 en Alta, 30 en Media/Baja) en ambos loops.
+2. **El shadow map WebGL se re-renderizaba en cada frame.** `renderer.shadowMap.autoUpdate` quedaba en su default `true` y `updateSun` mutaba la cámara de sombras por frame: escena completa a 2048 px PCF-soft por frame aunque nada se moviera. Es costo de GPU (fill-rate), no de CPU: consistente con "uso bajo pero lento". *Arreglo:* `autoUpdate = false` y `needsUpdate` solo cuando cambian la vista, la luz, las posiciones de los aviones (cuantizadas) o un puente en animación; escena quieta = cero costo de sombras.
+3. **Asignaciones por frame.** El snapshot para el renderer GL creaba un array y un objeto nuevos por avión en cada frame; el renderer asignaba un `Vector2` y un `Map` por frame; el loop 2D asignaba el `Map` de anclas, un `CanvasPattern` y un spread `{...car}` por auto en cada frame. *Arreglo:* pool de objetos por hex para el snapshot, objetos scratch reutilizados en el renderer, mapa de anclas con `clear()`, patrón cacheado y `carPosition` con parámetro de distancia.
+4. **Bug latente de resize con DPR fraccionario.** El chequeo `canvas.width !== W * dpr` sin redondear nunca coincide cuando `devicePixelRatio` es fraccionario (1.25/1.5, típico con escalado de escritorio): la caché estática y la viñeta se invalidaban **en cada frame** y la capa de suelo se re-renderizaba completa a 60 fps. *Arreglo:* comparación y asignación redondeadas.
+5. **Verificado que NO era causa:** no hay `setState` dentro de los loops de dibujo; React solo se actualiza al ritmo del poll (5 s), del reloj (20 s) y de la colección (1,5 s). Las posiciones interpoladas siempre vivieron en refs. La textura de suelo WebGL y la capa estática 2D ya solo se regeneraban al cambiar de aeropuerto o de paleta.
+
+### Selectores (sección Rendimiento del panel, persistidos)
+
+- **Calidad** (`localStorage` `aeropuertitos-calidad`): **Alta** (pixelRatio ≤ 2, sombras 2048, 60 fps, textura de suelo 4096), **Media** (≤ 1,5, sombras 1024, 30 fps, textura 3072), **Baja** (pixelRatio 1, sombras apagadas, 30 fps, textura 2048, sin animación de autos ni viñeta) y **Automática** (default): arranca en Media, evalúa los fps medidos en ventanas de 4 s; con promedio < 25 baja un escalón, y solo sube tras **dos** ventanas seguidas > 55 (histéresis anti-oscilación). La lógica pura vive en `web/src/quality.ts`, con tests. El panel muestra los fps en vivo (fila "Rendimiento": `N fps · escalón`), actualizado a 1 Hz.
+- **Motor** (`localStorage` `aeropuertitos-motor`): **Automático** (WebGL si está disponible), **3D WebGL** (fuerza GL en la inclinada de un aeropuerto; si no hay WebGL, aviso y 2D) y **Clásico 2D** (WebGL ni se inicializa). Cambiar de motor no pierde encuadre ni selección: el estado de vista es compartido.
+
+### Tarjeta flotante del avión
+
+Click en un avión (en 2D o en WebGL) abre una **tarjeta flotante** abajo a la izquierda del mapa, además de la ficha del panel: callsign grande, aerolínea y livery (con ★ si es especial), tipo y matrícula, altitud (o "En tierra"), velocidad, rumbo, velocidad vertical si está en el aire, squawk si la fuente lo trae y stand/puerta si está parado. Botones **Seguir** y **Ruta** (solo en tierra; muestra/oculta la ruta de rodaje) y cierre con × o con **Esc**. Los valores se refrescan como máximo 2 veces por segundo desde un snapshot (`web/src/selectedInfo.ts`), nunca por frame. Origen/destino no se muestran: la fuente ADS-B no los provee y no se inventan.
+
+**Picking:** en WebGL el click se resuelve por **raycast contra los modelos 3D** (posición real del modelo con su realce por altitud); si el raycast no acierta, cae al método por anclas proyectadas de la Fase 5 y, en 2D, al de la Fase 4. Click en el mapa vacío cierra la tarjeta y limpia la selección, como antes.
+
+### Menú plegable
+
+El botón **«** del encabezado del panel (o la tecla **M**) oculta el menú lateral por completo y el mapa queda a pantalla completa (el canvas ya era a ventana completa: el encuadre no se toca). Con el menú oculto queda una **barra flotante** arriba a la izquierda con ☰ para volver, el selector de escena (IAD/DCA/Regional) y el toggle Inclinada/Cenital, así la app se sigue usando entera. El estado persiste (`localStorage` `aeropuertitos-menu`). El modo TV no cambia.
+
+## Ideas para la Fase 7
 
 - Transcripciones ATC (LiveATC) por avión, como hace Tiny SFO, y rutas de rodaje desde las clearances reales (línea continua) en vez de predichas. (Sigue postergado a pedido.)
 - SFO completo: board de flysfo.com, BART y Caltrain como en el original.
