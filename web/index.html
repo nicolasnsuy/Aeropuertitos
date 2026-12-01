@@ -2,7 +2,22 @@
 <html lang="es">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Fase 7: viewport-fit=cover para dibujar bajo el notch del
+         iPhone usando los safe-area insets del CSS. A proposito NO se
+         pone user-scalable=no ni maximum-scale: la accesibilidad del
+         navegador queda intacta y los gestos del mapa se manejan con
+         touch-action: none + las guardas de gestos de App.tsx. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1d2733" />
+    <!-- Instalable en iOS Safari (Compartir -> Agregar a pantalla de
+         inicio) y en Android Chrome, via manifest.webmanifest. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Aeropuertitos" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
     <title>Aeropuertitos</title>
   </head>
   <body>

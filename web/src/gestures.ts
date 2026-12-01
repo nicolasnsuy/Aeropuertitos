@@ -1,0 +1,197 @@
+// Gestos tactiles del mapa (Fase 7). Hasta la Fase 6 la interaccion era
+// solo de mouse: un unico puntero en un ref, zoom con rueda, y ningun
+// gesto de pinza. En el celular eso se traducia en "no puedo hacer zoom
+// ni moverme": sin pinza no hay zoom, y el panel fijo se comia la
+// pantalla. Este modulo concentra la matematica y la maquina de estados
+// de gestos en funciones puras testeables; App.tsx solo aplica los
+// resultados sobre viewRef con la misma aritmetica que ya usaban el pan
+// y el zoom con rueda (ancla fija bajo el cursor/dedo).
+//
+// Convenciones:
+//  - un puntero = pan (delta de pantalla desde la ultima posicion);
+//  - dos punteros = pinza: la escala cambia por el cociente de
+//    distancias y el punto de mundo que estaba bajo el punto medio
+//    anterior queda bajo el punto medio nuevo (zoom + pan a la vez);
+//  - tap = soltar con menos de TAP_MAX_MOVE_PX de recorrido y menos de
+//    TAP_MAX_MS: equivale al click (seleccionar / limpiar seleccion);
+//  - doble tap = dos taps seguidos cerca: zoom de un paso anclado en el
+//    punto del tap (y NO selecciona).
+import { screenToWorld, tiltFactor, type ViewState } from "./view";
+
+export const TAP_MAX_MOVE_PX = 6;
+export const TAP_MAX_MS = 300;
+export const DOUBLE_TAP_MAX_MS = 350;
+export const DOUBLE_TAP_MAX_DIST_PX = 48;
+export const DOUBLE_TAP_ZOOM_FACTOR = 1.4;
+// Mismos limites que el zoom con rueda de App.tsx.
+export const ZOOM_MIN_SCALE = 0.012;
+export const ZOOM_MAX_SCALE = 2.5;
+
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+export function clampScale(s: number): number {
+  return Math.min(ZOOM_MAX_SCALE, Math.max(ZOOM_MIN_SCALE, s));
+}
+
+export function isTap(movementPx: number, durationMs: number): boolean {
+  return movementPx < TAP_MAX_MOVE_PX && durationMs < TAP_MAX_MS;
+}
+
+export function midpoint(a: Pt, b: Pt): Pt {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+export function distance(a: Pt, b: Pt): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+// Zoom anclado en un punto de pantalla: el punto de mundo bajo (sx, sy)
+// queda exactamente en (sx, sy) tras el cambio de escala. Es la misma
+// cuenta que hacia el handler de rueda, extraida para reusarla en la
+// pinza, el doble tap y los botones + / -.
+export function zoomAtPoint(
+  view: ViewState,
+  sx: number,
+  sy: number,
+  factor: number,
+  W: number,
+  H: number
+): ViewState {
+  const [wx, wy] = screenToWorld(sx, sy, view, W, H);
+  const scale = clampScale(view.scale * factor);
+  const t = tiltFactor(view.tilt);
+  return {
+    ...view,
+    scale,
+    cx: wx - (sx - W / 2) / scale,
+    cy: wy + (sy - H / 2) / (scale * t),
+  };
+}
+
+// Vista tras una pinza: primero zoom anclado en el punto medio anterior
+// con el cociente de distancias, despues pan para que ese mismo punto de
+// mundo acompanie al punto medio nuevo. Invariante testeada:
+// worldToScreen(screenToWorld(prevMid, view), result) == nextMid.
+export function pinchView(
+  view: ViewState,
+  prevMid: Pt,
+  prevDist: number,
+  nextMid: Pt,
+  nextDist: number,
+  W: number,
+  H: number
+): ViewState {
+  const factor = prevDist > 0 ? nextDist / prevDist : 1;
+  const zoomed = zoomAtPoint(view, prevMid.x, prevMid.y, factor, W, H);
+  const t = tiltFactor(view.tilt);
+  return {
+    ...zoomed,
+    cx: zoomed.cx - (nextMid.x - prevMid.x) / zoomed.scale,
+    cy: zoomed.cy + (nextMid.y - prevMid.y) / (zoomed.scale * t),
+  };
+}
+
+export type GestureMove =
+  | { type: "pan"; dx: number; dy: number }
+  | {
+      type: "pinch";
+      prevMid: Pt;
+      nextMid: Pt;
+      prevDist: number;
+      nextDist: number;
+    };
+
+export interface TapResult {
+  x: number;
+  y: number;
+  doubleTap: boolean;
+}
+
+interface TrackedPointer {
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  startT: number;
+  maxMove: number;
+}
+
+// Maquina de estados de punteros activos (por pointerId). No conoce el
+// DOM: App.tsx le pasa los eventos pointer ya normalizados y aplica lo
+// que devuelve. Maneja pointercancel como una baja sin tap.
+export class GestureTracker {
+  private pointers = new Map<number, TrackedPointer>();
+  private lastTap: { x: number; y: number; t: number } | null = null;
+
+  get activeCount(): number {
+    return this.pointers.size;
+  }
+
+  down(id: number, x: number, y: number, now: number): void {
+    this.pointers.set(id, { x, y, startX: x, startY: y, startT: now, maxMove: 0 });
+  }
+
+  move(id: number, x: number, y: number): GestureMove | null {
+    const p = this.pointers.get(id);
+    if (!p) return null;
+    const prev: Pt = { x: p.x, y: p.y };
+    p.x = x;
+    p.y = y;
+    p.maxMove = Math.max(p.maxMove, Math.hypot(x - p.startX, y - p.startY));
+    if (this.pointers.size === 1) {
+      return { type: "pan", dx: x - prev.x, dy: y - prev.y };
+    }
+    if (this.pointers.size === 2) {
+      let other: TrackedPointer | null = null;
+      for (const [oid, op] of this.pointers) {
+        if (oid !== id) other = op;
+      }
+      if (!other) return null;
+      const o: Pt = { x: other.x, y: other.y };
+      const next: Pt = { x, y };
+      return {
+        type: "pinch",
+        prevMid: midpoint(prev, o),
+        nextMid: midpoint(next, o),
+        prevDist: distance(prev, o),
+        nextDist: distance(next, o),
+      };
+    }
+    return null;
+  }
+
+  // Al soltar: si era el ultimo puntero y el gesto califica como tap,
+  // devuelve el tap (con deteccion de doble tap); en cualquier otro caso
+  // devuelve null. Un puntero que se levanta quedando otro activo nunca
+  // es tap: era parte de una pinza.
+  up(id: number, now: number): TapResult | null {
+    const p = this.pointers.get(id);
+    if (!p) return null;
+    this.pointers.delete(id);
+    if (this.pointers.size > 0) return null;
+    if (!isTap(p.maxMove, now - p.startT)) {
+      this.lastTap = null;
+      return null;
+    }
+    const tap: Pt = { x: p.x, y: p.y };
+    const doubleTap =
+      this.lastTap !== null &&
+      now - this.lastTap.t <= DOUBLE_TAP_MAX_MS &&
+      distance(tap, this.lastTap) <= DOUBLE_TAP_MAX_DIST_PX;
+    this.lastTap = doubleTap ? null : { ...tap, t: now };
+    return { ...tap, doubleTap };
+  }
+
+  cancel(id: number): void {
+    this.pointers.delete(id);
+    if (this.pointers.size === 0) this.lastTap = null;
+  }
+
+  reset(): void {
+    this.pointers.clear();
+    this.lastTap = null;
+  }
+}

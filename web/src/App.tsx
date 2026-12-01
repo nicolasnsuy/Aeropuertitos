@@ -54,7 +54,18 @@ import {
   type QualityTier,
   type TierParams,
 } from "./quality";
-import { loadMenuHidden, saveMenuHidden, toggleMenuHidden } from "./prefs";
+import {
+  loadMenuHiddenSaved,
+  resolveInitialMenuHidden,
+  saveMenuHidden,
+  toggleMenuHidden,
+} from "./prefs";
+import {
+  DOUBLE_TAP_ZOOM_FACTOR,
+  GestureTracker,
+  pinchView,
+  zoomAtPoint,
+} from "./gestures";
 import {
   buildSelectedInfo,
   sameSelectedInfo,
@@ -648,14 +659,37 @@ export default function App() {
   const [qualitySetting, setQualitySetting] = useState<QualitySetting>(() => loadQualitySetting());
   const [autoTier, setAutoTier] = useState<QualityTier>("media");
   const [motor, setMotor] = useState<MotorSetting>(() => loadMotor());
-  const [menuHidden, setMenuHidden] = useState<boolean>(() => loadMenuHidden());
+  // Fase 7: en movil sin preferencia guardada el menu arranca oculto
+  // (el panel fijo se comia la pantalla del celular). La preferencia
+  // guardada manda siempre; el default movil no se persiste hasta que
+  // el usuario toca el toggle (ver el efecto de guardado).
+  const [menuHidden, setMenuHidden] = useState<boolean>(() => {
+    let w = 0;
+    let coarse = false;
+    try {
+      w = window.innerWidth;
+      coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+    } catch {
+      // sin ventana (tests): default de escritorio
+    }
+    return resolveInitialMenuHidden(loadMenuHiddenSaved(), w, coarse);
+  });
   const [fps, setFps] = useState(0);
   // Fase 6: snapshot de la ficha del avion seleccionado (refresco 2 Hz).
   const [selInfo, setSelInfo] = useState<SelectedInfo | null>(null);
   const [routeOn, setRouteOn] = useState(true);
 
   const viewRef = useRef<ViewState>({ cx: 0, cy: 0, scale: 0.09, tilt: true });
-  const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  // Fase 7: gestos tactiles (pan de un dedo, pinza de dos, tap y doble
+  // tap) con la maquina de estados pura de gestures.ts. Reemplaza al
+  // viejo dragRef de un solo puntero, que en el celular dejaba el mapa
+  // sin zoom y a merced de los gestos del navegador.
+  const gestureRef = useRef<GestureTracker | null>(null);
+  if (!gestureRef.current) gestureRef.current = new GestureTracker();
+  // Pan: los deltas chicos se acumulan hasta superar el umbral (como
+  // hacia el viejo moved) para que un tap con micro-jitter no mueva el
+  // mapa ni cancele el seguimiento.
+  const panPendingRef = useRef({ dx: 0, dy: 0, moved: false });
   const tracksRef = useRef<Map<string, Track>>(new Map());
   const selectedRef = useRef<string | null>(null);
   const followRef = useRef(false);
@@ -718,7 +752,18 @@ export default function App() {
   // Persistencia de los selectores y del menu (Fase 6).
   useEffect(() => { saveQualitySetting(qualitySetting); }, [qualitySetting]);
   useEffect(() => { saveMotor(motor); }, [motor]);
-  useEffect(() => { saveMenuHidden(menuHidden); }, [menuHidden]);
+  // Fase 7: la primera pasada no guarda: persistir el default movil
+  // (menu oculto) convertiria un default en "preferencia elegida" y se
+  // heredaria en el escritorio. Solo se guarda cuando el usuario toca
+  // el toggle (el estado cambia despues del montaje).
+  const menuSaveArmedRef = useRef(false);
+  useEffect(() => {
+    if (!menuSaveArmedRef.current) {
+      menuSaveArmedRef.current = true;
+      return;
+    }
+    saveMenuHidden(menuHidden);
+  }, [menuHidden]);
 
   // Fase 5 (WebGL): la vista inclinada de un solo aeropuerto la dibuja el
   // renderer 3D (GlView) cuando esta disponible; cenital, Regional y TV
@@ -1668,35 +1713,89 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tvMode]);
 
-  // Interaccion: pan, zoom hacia el cursor, click para seleccionar
+  // Interaccion: gestos (Fase 7). Una sola capa de eventos Pointer
+  // sirve para el canvas 2D y para el WebGL (el canvas GL es
+  // pointer-events: none, los eventos llegan siempre aca):
+  //  - un puntero: pan, con la misma aritmetica de siempre;
+  //  - dos punteros: pinza (zoom anclado en el punto medio + pan del
+  //    punto medio), matematica pura de gestures.ts;
+  //  - tap: seleccionar / limpiar, igual que el click de antes;
+  //  - doble tap: zoom de un paso anclado en el tap, sin seleccionar.
+  // iOS Safari es objetivo de primera clase: Pointer Events existe
+  // desde iOS 13, pero Safari ademas tiene sus gestos propios de pagina
+  // (pinza para zoom de pagina y doble tap para zoom). Se neutralizan
+  // por tres vias redundantes: touch-action: none en el canvas (CSS),
+  // preventDefault en gesturestart/gesturechange (eventos propios de
+  // Safari) y preventDefault en touchmove a nivel documento cuando el
+  // toque cae sobre el mapa (passive: false, porque Safari ignora el
+  // preventDefault en listeners pasivos).
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const onDown = (e: PointerEvent) => {
-      dragRef.current = { x: e.clientX, y: e.clientY, moved: false };
-      canvas.classList.add("dragging");
-      canvas.setPointerCapture(e.pointerId);
+    const tracker = gestureRef.current!;
+    const markInteracted = () => {
+      lastInteractRef.current = performance.now();
+      if (followRef.current) setFollow(false);
     };
-    const onMove = (e: PointerEvent) => {
-      const d = dragRef.current;
-      if (!d) return;
-      const dx = e.clientX - d.x, dy = e.clientY - d.y;
-      if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
-      if (d.moved) {
-        const v = viewRef.current;
-        const tiltF = v.tilt ? TILT_FACTOR : 1;
-        v.cx -= dx / v.scale;
-        v.cy += dy / (v.scale * tiltF);
-        d.x = e.clientX; d.y = e.clientY;
-        lastInteractRef.current = performance.now();
-        if (followRef.current) setFollow(false);
+    const applyView = (nv: ViewState) => {
+      const v = viewRef.current;
+      v.cx = nv.cx;
+      v.cy = nv.cy;
+      v.scale = nv.scale;
+    };
+    const onDown = (e: PointerEvent) => {
+      tracker.down(e.pointerId, e.clientX, e.clientY, performance.now());
+      if (tracker.activeCount === 1) {
+        panPendingRef.current = { dx: 0, dy: 0, moved: false };
+      }
+      canvas.classList.add("dragging");
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Safari puede lanzar si el puntero ya no esta activo: el gesto
+        // sigue funcionando sin captura.
       }
     };
+    const onMove = (e: PointerEvent) => {
+      const g = tracker.move(e.pointerId, e.clientX, e.clientY);
+      if (!g) return;
+      const v = viewRef.current;
+      if (g.type === "pan") {
+        const p = panPendingRef.current;
+        p.dx += g.dx;
+        p.dy += g.dy;
+        if (!p.moved && Math.abs(p.dx) + Math.abs(p.dy) > 3) p.moved = true;
+        if (p.moved) {
+          const tiltF = v.tilt ? TILT_FACTOR : 1;
+          v.cx -= p.dx / v.scale;
+          v.cy += p.dy / (v.scale * tiltF);
+          p.dx = 0;
+          p.dy = 0;
+          markInteracted();
+        }
+      } else {
+        panPendingRef.current.moved = true;
+        applyView(
+          pinchView(v, g.prevMid, g.prevDist, g.nextMid, g.nextDist, window.innerWidth, window.innerHeight)
+        );
+        markInteracted();
+      }
+    };
+    const onCancel = (e: PointerEvent) => {
+      tracker.cancel(e.pointerId);
+      if (tracker.activeCount === 0) canvas.classList.remove("dragging");
+    };
     const onUp = (e: PointerEvent) => {
-      canvas.classList.remove("dragging");
-      const d = dragRef.current;
-      dragRef.current = null;
-      if (!d || d.moved) return;
+      const tap = tracker.up(e.pointerId, performance.now());
+      if (tracker.activeCount === 0) canvas.classList.remove("dragging");
+      if (!tap) return;
+      if (tap.doubleTap) {
+        applyView(
+          zoomAtPoint(viewRef.current, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
+        );
+        lastInteractRef.current = performance.now();
+        return;
+      }
       const v = viewRef.current;
       const W = window.innerWidth, H = window.innerHeight;
       // Hit test (Fase 6): en modo WebGL manda el RAYCAST contra los
@@ -1710,7 +1809,7 @@ export default function App() {
       let bestDist = 26;
       if (glActiveRef.current && glBridgeRef.current?.pick) {
         try {
-          best = glBridgeRef.current.pick(e.clientX, e.clientY);
+          best = glBridgeRef.current.pick(tap.x, tap.y);
         } catch {
           best = null;
         }
@@ -1722,14 +1821,14 @@ export default function App() {
         const anchorMap =
           glActiveRef.current && glBridgeRef.current ? glBridgeRef.current.anchors : anchorsRef.current;
         for (const [hex, [sx, sy]] of anchorMap) {
-          const dist = Math.hypot(sx - e.clientX, sy - e.clientY);
+          const dist = Math.hypot(sx - tap.x, sy - tap.y);
           if (dist < bestDist) { bestDist = dist; best = hex; }
         }
       }
       if (!best) {
         for (const t of tracksRef.current.values()) {
           const [sx, sy] = worldToScreen(t.curr[0], t.curr[1], v, W, H);
-          const dist = Math.hypot(sx - e.clientX, sy - e.clientY);
+          const dist = Math.hypot(sx - tap.x, sy - tap.y);
           if (dist < bestDist) { bestDist = dist; best = t.data.hex; }
         }
       }
@@ -1738,7 +1837,7 @@ export default function App() {
       // En regional, el click tambien define el aeropuerto de enfoque:
       // el del avion elegido o el mas cercano al punto clickeado.
       if (sceneRef.current === REGIONAL) {
-        const [wx, wy] = screenToWorld(e.clientX, e.clientY, v, W, H);
+        const [wx, wy] = screenToWorld(tap.x, tap.y, v, W, H);
         let bestAp: string | null = null;
         let bestApD = Infinity;
         for (const ap of sceneAirportsRef.current) {
@@ -1775,12 +1874,31 @@ export default function App() {
     canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("pointermove", onMove);
     canvas.addEventListener("pointerup", onUp);
+    canvas.addEventListener("pointercancel", onCancel);
     canvas.addEventListener("wheel", onWheel, { passive: false });
+    // Guardas especificas de Safari iOS (Fase 7): gesturestart y
+    // gesturechange son los eventos propietarios con los que Safari
+    // hace zoom de pagina ante una pinza; cancelarlos sobre el mapa
+    // deja la pinza entera para el mapa. Y el touchmove a nivel
+    // documento con passive: false frena el scroll/zoom de pagina
+    // cuando el toque empezo sobre el canvas (el panel y sus listas
+    // siguen scrolleando normal: el target no es el canvas).
+    const stopGesture = (e: Event) => e.preventDefault();
+    const onDocTouchMove = (e: TouchEvent) => {
+      if (e.target === canvas) e.preventDefault();
+    };
+    canvas.addEventListener("gesturestart", stopGesture, { passive: false });
+    canvas.addEventListener("gesturechange", stopGesture, { passive: false });
+    document.addEventListener("touchmove", onDocTouchMove, { passive: false });
     return () => {
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("pointerup", onUp);
+      canvas.removeEventListener("pointercancel", onCancel);
       canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("gesturestart", stopGesture);
+      canvas.removeEventListener("gesturechange", stopGesture);
+      document.removeEventListener("touchmove", onDocTouchMove);
     };
   }, []);
 
@@ -1820,6 +1938,25 @@ export default function App() {
     if (v !== REGIONAL) setFocus(v);
   };
 
+  // Fase 7: botones flotantes + / - (visibles en pantallas tactiles,
+  // ver CSS): zoom de un paso anclado en el centro de la pantalla, la
+  // misma cuenta que el doble tap pero sin depender del gesto.
+  const zoomStep = (factor: number) => {
+    const nv = zoomAtPoint(
+      viewRef.current,
+      window.innerWidth / 2,
+      window.innerHeight / 2,
+      factor,
+      window.innerWidth,
+      window.innerHeight
+    );
+    const v = viewRef.current;
+    v.cx = nv.cx;
+    v.cy = nv.cy;
+    v.scale = nv.scale;
+    lastInteractRef.current = performance.now();
+  };
+
   return (
     <>
       <canvas ref={canvasRef} className="map" />
@@ -1849,8 +1986,15 @@ export default function App() {
           </div>
         </div>
       )}
+      {!tvMode && (
+        <div className="zoom-btns" role="group" aria-label="Zoom del mapa">
+          <button onClick={() => zoomStep(1.35)} aria-label="Acercar">+</button>
+          <button onClick={() => zoomStep(1 / 1.35)} aria-label="Alejar">−</button>
+        </div>
+      )}
       {!tvMode && !menuHidden && (
         <div className="panel">
+          <div className="sheet-handle" aria-hidden="true" />
           <div className="panel-head">
             <h1>Aeropuertitos</h1>
             <button className="tool-btn" onClick={() => setMenuHidden(true)} title="Ocultar menú (M)" aria-label="Ocultar menú">«</button>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Icono original de Aeropuertitos: avion visto desde arriba sobre
+       el fondo oscuro de la marca, con una franja de pista abajo. -->
+  <rect width="512" height="512" rx="96" fill="#1d2733"/>
+  <path fill="#ffd54a" d="M256 62c17 0 28 32 30 84l2 66 104 62v34l-102-40 2 66c1 15 7 31 20 44v22l-56-13-56 13v-22c13-13 19-29 20-44l2-66-102 40v-34l104-62 2-66c2-52 13-84 30-84z"/>
+  <rect y="428" width="512" height="84" fill="#2b3947"/>
+  <g fill="#ffd54a">
+    <rect x="36" y="462" width="52" height="10" rx="5"/>
+    <rect x="128" y="462" width="52" height="10" rx="5"/>
+    <rect x="220" y="462" width="52" height="10" rx="5"/>
+    <rect x="312" y="462" width="52" height="10" rx="5"/>
+    <rect x="404" y="462" width="52" height="10" rx="5"/>
+  </g>
+</svg>

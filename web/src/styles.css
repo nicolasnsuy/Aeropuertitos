@@ -1,12 +1,16 @@
-html, body, #root { margin: 0; height: 100%; overflow: hidden; }
+/* Fase 7: la app ocupa exactamente el viewport visible (100dvh, clave
+   en iPhone Safari donde 100vh incluye el area bajo la barra de URL) y
+   la pagina nunca scrollea ni rebota: todo el scroll vive dentro del
+   panel. overscroll-behavior corta el pull-to-refresh sobre el mapa. */
+html, body, #root { margin: 0; height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
 body { font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d2733; background: #b7c9a8; }
-canvas.map { position: fixed; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+canvas.map { position: fixed; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
 canvas.map.dragging { cursor: grabbing; }
 /* Fase 5: el canvas WebGL va sobre el 2D, sin eventos (la interaccion
    sigue en el canvas 2D de abajo) y bajo el panel. */
 canvas.glmap { z-index: 1; pointer-events: none; }
 .gl-note {
-  position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 3;
+  position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 3;
   background: rgb(29 39 51 / 0.92); color: #fff; padding: 8px 12px; border-radius: 8px;
   display: flex; gap: 10px; align-items: center; font-size: 12.5px;
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.3);
@@ -104,3 +108,68 @@ a { color: #1565c0; }
 .livery-meta { color: #5a6a76; font-size: 11.5px; margin-top: 4px; }
 .livery-card.seen .livery-meta { color: #2e7d32; }
 .collection-note { color: #5a6a76; font-size: 12px; margin-top: 12px; }
+
+/* Fase 7: asa de la hoja inferior (solo visible en movil) */
+.sheet-handle { display: none; }
+
+/* Fase 7: botones flotantes de zoom. En escritorio quedan ocultos (el
+   zoom es con rueda); en pantallas tactiles (pointer: coarse) o
+   angostas aparecen al costado derecho, centrados en vertical para no
+   pelear ni con la barra superior ni con las hojas inferiores, con
+   objetivos tactiles de 48 px y respeto del safe-area derecho. */
+.zoom-btns { display: none; }
+@media (pointer: coarse), (max-width: 760px) {
+  .zoom-btns {
+    display: flex; flex-direction: column; gap: 8px;
+    position: fixed; z-index: 3; right: calc(10px + env(safe-area-inset-right, 0px));
+    top: 50%; transform: translateY(-50%);
+  }
+  .zoom-btns button {
+    width: 48px; height: 48px; border-radius: 50%; border: 1px solid #c8d0d6;
+    background: rgb(255 255 255 / 0.94); box-shadow: 0 2px 10px rgb(0 0 0 / 0.25);
+    font: 24px/1 system-ui, sans-serif; color: #1d2733; cursor: pointer; padding: 0;
+  }
+  .zoom-btns button:active { background: #1d2733; color: #fff; }
+}
+
+/* Fase 7: layout movil (<= 760 px). El panel deja de ser una tarjeta
+   flotante que se come la pantalla y pasa a ser una hoja inferior
+   (bottom sheet) que se abre sobre el mapa; la barra flotante se
+   vuelve barra superior compacta; la ficha del avion es otra hoja
+   inferior de ancho completo. Todo con safe-area insets (notch y
+   home indicator del iPhone) y objetivos tactiles de 44 px. */
+@media (max-width: 760px) {
+  .panel {
+    top: auto; bottom: 0; left: 0; right: 0; width: auto;
+    max-height: 70dvh; border-radius: 16px 16px 0 0;
+    padding: 6px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+    overscroll-behavior: contain;
+  }
+  .sheet-handle {
+    display: block; width: 44px; height: 5px; border-radius: 3px;
+    background: #c8d0d6; margin: 2px auto 8px;
+  }
+  .map-tools {
+    top: 0; left: 0; right: 0; max-width: none; border-radius: 0 0 12px 12px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 8px 8px;
+    flex-wrap: wrap;
+  }
+  .map-tools select { flex: 1; min-width: 0; }
+  .acard {
+    left: 0; right: 0; bottom: 0; width: auto; max-width: none;
+    border-radius: 16px 16px 0 0;
+    padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .acard-actions button { flex: 1; }
+  .collection-overlay {
+    top: 0; right: 0; bottom: 0; left: 0; width: auto; border-radius: 0;
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 16px calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+  /* Objetivos tactiles y anti-zoom de iOS al enfocar inputs (< 16 px
+     dispara el zoom automatico de Safari al tocar un campo). */
+  .panel button, .panel select, .map-tools button, .map-tools select,
+  .acard button, .tool-btn, .collection-head button { min-height: 44px; }
+  .panel input[type="text"] { font-size: 16px; min-height: 44px; }
+  .panel select, .map-tools select { font-size: 16px; }
+  .gl-note { width: calc(100% - 24px); box-sizing: border-box; justify-content: center; }
+}

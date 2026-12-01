@@ -15,6 +15,7 @@ Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado e
 - **Fase 5**: vista inclinada en **3D real con WebGL** (three.js) para un aeropuerto por vez: modelos procedurales por tipo con texturas de livery generadas, edificios como prismas con oclusión real por profundidad, sombras, luces NASR de noche y **jet bridges por puerta** que se acoplan al avión parado. La cenital, la vista Regional y el modo TV siguen en el motor 2D; si WebGL no está disponible, la inclinada cae al 2D clásico con un aviso (ver la sección Fase 5).
 - **Fase 6**: rendimiento y UI: selectores de **Calidad** (Alta/Media/Baja/Automática) y de **Motor** (Automático/3D WebGL/Clásico 2D) persistidos, tope de FPS y sombras WebGL bajo demanda, **tarjeta flotante** con la ficha del avión al hacer click (picking por raycast en 3D), **menú lateral plegable** (botón « o tecla M) con barra flotante, y readout de fps en vivo (ver la sección Fase 6).
 - **Fase 6.1 (fix)**: la vista cenital quedaba en blanco al salir de la inclinada WebGL; la selección de renderer ahora es una función pura testeada sobre toda la matriz de modos y el flag de "GL activo" ya no se escribe durante el render (ver la sección Fase 6.1).
+- **Fase 7**: usable en el celular (probado por el usuario en **Safari de iPhone**, donde no se podía ni mover ni hacer zoom): gestos táctiles completos (pan, pinza, tap, doble tap, botones + / −), layout responsive tipo app con hoja inferior, e instalable en la pantalla de inicio (PWA sin service worker) (ver la sección Fase 7).
 
 ## Arquitectura
 
@@ -176,7 +177,40 @@ Bug reportado tras desplegar la Fase 6 en la Raspberry Pi: la vista inclinada co
 - La compuerta de FPS es la función pura `fpsGateAllows` (`web/src/quality.ts`): el primer frame siempre dibuja y un tope inválido nunca cierra la compuerta para siempre. Tras cualquier cambio de vista, escena o motor, el primer frame 2D se fuerza y se invalidan las cachés de capa estática y viñeta.
 - El cuerpo de dibujo 2D quedó envuelto en try/catch con registro (el loop ya agendaba el próximo rAF al entrar, así que sobrevive) y hay un **watchdog**: si ningún frame 2D se completa en 2 s, se resetean la capa estática y la viñeta y se fuerza un re-render completo. El canvas 2D no puede quedar en blanco de forma permanente.
 
-## Ideas para la Fase 7
+## Fase 7 (hecha): móvil, gestos táctiles y PWA instalable
+
+Reporte del usuario tras probar en su **iPhone con Safari**: "no puedo ni hacer zoom ni moverme. En la pantalla no puedo hacer absolutamente nada". Diagnóstico verificado en el código: la interacción era solo de mouse (un único puntero en un ref, zoom únicamente con rueda, sin gesto de pinza, sin manejar `pointercancel`), Safari además se quedaba con los gestos de página (su pinza y su doble tap hacen zoom de página), y el panel fijo de 288 px ocupaba casi toda la pantalla del teléfono.
+
+### Gestos (una sola capa para 2D y WebGL)
+
+Los eventos viven en el canvas 2D y el canvas GL es `pointer-events: none`, así que una única capa de gestos sirve para los dos motores. La máquina de estados y la matemática son puras y están testeadas en `web/src/gestures.ts` (`GestureTracker`, `pinchView`, `zoomAtPoint`):
+
+- **Un dedo**: pan, con la misma aritmética de siempre y umbral anti-jitter para que un tap no mueva el mapa ni cancele el seguimiento.
+- **Dos dedos (pinza)**: zoom por cociente de distancias anclado en el punto medio (el punto de mundo bajo el punto medio no se mueve, invariante testeada) más pan siguiendo al punto medio.
+- **Tap** (menos de 6 px y de 300 ms): selecciona un avión o limpia la selección, igual que el click.
+- **Doble tap**: zoom de un paso (×1,4) anclado en el tap, sin seleccionar.
+- **Botones flotantes + / −** de 48 px al costado derecho, visibles en pantallas táctiles (`pointer: coarse`) o angostas.
+- El mouse y la rueda quedan exactamente como estaban, y valen los invariantes de la Fase 6.1 (el primer frame tras un cambio se dibuja siempre).
+
+**Blindaje específico para Safari iOS** (su navegador es el objetivo principal): Pointer Events está soportado desde iOS 13, pero Safari tiene gestos propios de página que compiten con el mapa. Se neutralizan por tres vías redundantes: `touch-action: none` en el canvas (CSS), `preventDefault` en `gesturestart`/`gesturechange` (los eventos propietarios de zoom de página de Safari) sobre el canvas, y `preventDefault` en `touchmove` a nivel documento con `passive: false` cuando el toque cae sobre el mapa (el panel y sus listas siguen scrolleando normal). El doble tap de Safari queda anulado por el `touch-action: none` más el viewport con `viewport-fit=cover` (sin `user-scalable=no`, que no hace falta y perjudica la accesibilidad).
+
+### Layout tipo app (breakpoint 760 px)
+
+- El panel pasa a ser una **hoja inferior** (bottom sheet) de hasta 70 dvh con asa visual y botón de cierre, con su propio scroll contenido. En el celular **arranca oculto** si nunca se guardó preferencia (la preferencia guardada manda siempre, en cualquier dispositivo; el default móvil no se persiste hasta que el usuario toca el toggle, así el escritorio no hereda defaults del teléfono).
+- La barra flotante (☰, selector de escena, Inclinada/Cenital) se vuelve **barra superior compacta** a todo ancho.
+- La ficha del avión es una **hoja inferior de ancho completo** con botones grandes.
+- La colección pasa a pantalla completa en el celular.
+- Pulido global: layout en `100dvh` (en iPhone Safari `100vh` incluye el área bajo la barra de URL y descuadra todo), `env(safe-area-inset-*)` en panel, barra, ficha, aviso WebGL y botones de zoom (notch y home indicator), objetivos táctiles de 44 px mínimo, inputs a 16 px para que Safari no haga zoom automático al enfocarlos, y la página nunca scrollea ni rebota (`overscroll-behavior: none`).
+- El escritorio queda como estaba: todo lo nuevo vive detrás del breakpoint o es aditivo. La Calidad automática ya arrancaba en el escalón Media, así que el celular hereda ese default sin cambios.
+
+### Instalable (PWA sin service worker)
+
+- `index.html`: viewport con `viewport-fit=cover`, `theme-color`, metas `apple-mobile-web-app-*` (capable, status bar, título) y `mobile-web-app-capable`.
+- `web/public/manifest.webmanifest`: nombre, `display: standalone`, colores de la marca, `start_url: /` y un único icono SVG original (`web/public/icon.svg`, avión sobre el fondo oscuro con franja de pista), referenciado como `any maskable` y también como `apple-touch-icon` (iOS acepta SVG como touch icon solo parcialmente; es la opción posible sin binarios en el repo).
+- **Instalar en iPhone (Safari)**: abrir la app, tocar **Compartir** y después **"Agregar a pantalla de inicio"**. Queda con su icono y se abre a pantalla completa, sin barras de Safari. En Android (Chrome): menú ⋮ → **"Instalar app"** o "Agregar a pantalla de inicio".
+- **Sin service worker, a propósito**: es una app de datos en vivo en una red local; un service worker corre el riesgo de servir builds viejos después de cada redeploy en Coolify y dejar el mapa "funcionando" con código de ayer. La instalabilidad no lo necesita (lo dan el manifest y las metas de Apple).
+
+## Ideas para la Fase 8
 
 - Transcripciones ATC (LiveATC) por avión, como hace Tiny SFO, y rutas de rodaje desde las clearances reales (línea continua) en vez de predichas. (Sigue postergado a pedido.)
 - SFO completo: board de flysfo.com, BART y Caltrain como en el original.
