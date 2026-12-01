@@ -1,5 +1,7 @@
 // Aerolineas por prefijo ICAO del callsign, con su color de marca principal.
-// Es identificacion por color plano, NO liveries pintadas (eso queda Fase 3).
+// Las liveries pintadas completas (fuselaje, cola, patrones y especiales por
+// matricula) viven en liveries.ts desde la Fase 4; esta tabla sigue siendo
+// la fuente de nombres y del color simple para la ficha.
 export interface Airline {
   name: string;
   color: string;

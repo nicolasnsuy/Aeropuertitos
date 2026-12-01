@@ -7,14 +7,44 @@ import {
   mergeAircraft,
   projectLatLon,
   screenToWorld,
+  tiltFactor,
   worldToScreen,
   type SourcedAircraft,
   type ViewState,
 } from "./view";
-import { FOUR_ENGINE, aircraftSize } from "./aircraftTypes";
+import { aircraftSize } from "./aircraftTypes";
+import { resolveLivery, allLiveries, type Livery } from "./liveries";
+import {
+  isSeenCandidate,
+  loadCollection,
+  markSeen,
+  resetCollection,
+  saveCollection,
+  type CollectionState,
+  type SeenEntry,
+} from "./collection";
+import {
+  OCCLUSION_MAX_SORTED_BUILDINGS,
+  OCCLUSION_MIN_EFF_SCALE,
+  aircraftSortKey,
+  altitudeRaisePx,
+  buildingSortKey,
+  compareSortKeys,
+  precomputeBuildings,
+  type PrecompBuilding,
+} from "./buildings";
+import { planStatic } from "./staticCache";
+import { drawAircraftModel, paintLiveryPreview } from "./drawAircraft";
 
-// Umbrales de zoom (px por metro) para detalle y etiquetas: la vista amplia
-// queda limpia y el detalle aparece al acercar. Fase 3.
+// Umbrales de zoom para detalle y etiquetas: la vista amplia queda limpia
+// y el detalle aparece al acercar. Fases 3-4: TODOS los umbrales se
+// comparan contra la escala EFECTIVA (effScale = scale * factor de
+// inclinacion), no contra la escala cruda. Con la vista inclinada la
+// escala cruda de encuadre vale ~1,8x mas para el mismo tamanio aparente
+// (el eje Y se comprime 0,55), y comparar contra la cruda hacia que las
+// etiquetas de stands y las letras de taxiway se prendieran ya en la
+// vista inicial ajustada (bug de la Fase 3 corregido en la Fase 4).
+// Los anchos de linea en metros si usan la escala cruda (son geometria).
 const ZOOM = {
   RUNWAY_MARKINGS: 0.1, // barras de umbral y centerline de pista
   RUNWAY_EDGE_LINES: 0.06,
@@ -31,6 +61,11 @@ const ZOOM = {
 
 const REGIONAL = "REGIONAL";
 const REGIONAL_ICAOS = ["KIAD", "KDCA"];
+
+// Escala efectiva en pantalla: lo que realmente mide un metro en el eje Y.
+function effScaleOf(view: ViewState): number {
+  return view.scale * tiltFactor(view.tilt);
+}
 
 interface Track {
   prev: [number, number];
@@ -225,8 +260,9 @@ function drawRunwayDetail(
   const nx = -uy, ny = ux;
   const w = f.width && f.width > 0 ? f.width : 45;
   const s = view.scale;
+  const zs = effScaleOf(view); // umbrales contra escala efectiva (Fase 4)
 
-  if (s >= ZOOM.RUNWAY_EDGE_LINES) {
+  if (zs >= ZOOM.RUNWAY_EDGE_LINES) {
     ctx.strokeStyle = pal.runwayMark;
     ctx.lineWidth = Math.max(0.8, 0.9 * s);
     for (const side of [-1, 1]) {
@@ -239,7 +275,7 @@ function drawRunwayDetail(
     }
   }
 
-  if (s >= ZOOM.RUNWAY_MARKINGS) {
+  if (zs >= ZOOM.RUNWAY_MARKINGS) {
     // Centerline punteada
     ctx.strokeStyle = pal.runwayMark;
     ctx.lineWidth = Math.max(1, 1.6 * s);
@@ -267,9 +303,9 @@ function drawRunwayDetail(
     }
   }
 
-  if (s >= ZOOM.RUNWAY_LABELS && f.ref) {
+  if (zs >= ZOOM.RUNWAY_LABELS && f.ref) {
     const parts = f.ref.split("/");
-    const fontPx = Math.min(34, Math.max(10, 30 * s));
+    const fontPx = Math.min(34, Math.max(10, 30 * zs));
     ctx.font = `700 ${fontPx}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -294,29 +330,38 @@ function drawRunwayDetail(
   }
 }
 
-const BUILDING_KINDS = new Set(["building", "terminal", "hangar"]);
-const BUILDING_FALLBACK_H: Record<string, number> = { terminal: 16, hangar: 11, building: 8 };
+// Fondo completo del frame: textura de pasto. Se usa dentro de la capa de
+// suelo y tambien como relleno fresco ANTES de pegar el cache en el loop:
+// ningun pixel de un frame anterior sobrevive (fix de smearing, Fase 4).
+function fillBackground(ctx: CanvasRenderingContext2D, W: number, H: number, night: boolean) {
+  const pattern = ctx.createPattern(grassPatternCanvas(night), "repeat");
+  ctx.fillStyle = pattern ?? (night ? "#243528" : "#b7c9a8");
+  ctx.fillRect(0, 0, W, H);
+}
 
-// Capa estatica completa: fondo, landuse, agua, rutas, campo de vuelo,
-// edificios (extruidos en vista inclinada) y arboles. Se renderiza a un
-// canvas offscreen y se reutiliza entre frames (ver loop de dibujo).
-function drawStaticLayer(
+// Capa de SUELO (Fase 4): todo lo plano: fondo, landuse, agua, rutas, campo
+// de vuelo y arboles. Los edificios elevados NO viven mas aca en vista
+// inclinada: se dibujan por frame en el pase ordenado con los aviones para
+// que los aviones pasen DETRAS de las terminales (oclusores). Solo en
+// cenital, o en inclinada a zoom muy amplio (fallback), los edificios
+// entran como techos planos (flatBuildings), igual que en la Fase 3.
+// Se renderiza a un canvas offscreen y se cachea (ver loop de dibujo).
+function drawGroundLayer(
   ctx: CanvasRenderingContext2D,
   airports: SceneAirport[],
   trees: { x: number; y: number; r: number; forest: boolean }[],
   view: ViewState,
   W: number,
   H: number,
-  night: boolean
+  night: boolean,
+  flatBuildings: boolean
 ) {
   const pal = night ? PALETTES.night : PALETTES.day;
   const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
   const s = view.scale;
+  const zs = effScaleOf(view);
 
-  // Fondo: textura de pasto
-  const pattern = ctx.createPattern(grassPatternCanvas(night), "repeat");
-  ctx.fillStyle = pattern ?? (night ? "#243528" : "#b7c9a8");
-  ctx.fillRect(0, 0, W, H);
+  fillBackground(ctx, W, H, night);
 
   const byKind = (kinds: string[]) => {
     const out: GeoFeature[] = [];
@@ -339,8 +384,10 @@ function drawStaticLayer(
   fillPolys(byKind(["water"]), pal.water);
   fillPolys(byKind(["parking"]), pal.parking);
 
-  // Arboles procedurales sobre bosque y pasto
-  if (s >= 0.02) {
+  // Arboles procedurales sobre bosque y pasto (solo en esta capa cacheada,
+  // nunca en el pase por frame: con el cache roto de la Fase 3 eran parte
+  // de las estelas punteadas al mover el mapa)
+  if (zs >= 0.02) {
     for (const t of trees) {
       const [sx, sy] = toScreen(t.x, t.y);
       if (sx < -8 || sy < -8 || sx > W + 8 || sy > H + 8) continue;
@@ -362,7 +409,7 @@ function drawStaticLayer(
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.stroke();
-    if (s >= 0.05) {
+    if (zs >= 0.05) {
       tracePath(ctx, f.path, toScreen);
       ctx.strokeStyle = pal.roadDash;
       ctx.lineWidth = 1;
@@ -399,7 +446,7 @@ function drawStaticLayer(
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.stroke();
-    if (s >= ZOOM.TAXI_CENTERLINE) {
+    if (zs >= ZOOM.TAXI_CENTERLINE) {
       tracePath(ctx, f.path, toScreen);
       ctx.strokeStyle = pal.taxiCenter;
       ctx.lineWidth = Math.max(0.8, 1.1 * s);
@@ -425,8 +472,8 @@ function drawStaticLayer(
     drawRunwayDetail(ctx, f, toScreen, view, pal, W, H);
   }
 
-  // Letras de taxiway con zoom alto
-  if (s >= ZOOM.TAXI_LABELS) {
+  // Letras de taxiway solo con zoom cercano (escala efectiva)
+  if (zs >= ZOOM.TAXI_LABELS) {
     ctx.font = "600 9px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -443,59 +490,27 @@ function drawStaticLayer(
     }
   }
 
-  // Edificios: extruidos en inclinada (orden pintor por Y), techos en cenital
-  const buildings: { f: GeoFeature; cy: number }[] = [];
-  for (const ap of airports) {
-    for (const f of ap.features) {
-      if (!BUILDING_KINDS.has(f.kind) || !f.polygon || f.path.length < 3) continue;
-      buildings.push({ f, cy: polyCentroid(f.path)[1] });
+  // Edificios como techos planos: solo cuando flatBuildings (cenital o
+  // fallback de zoom amplio). En inclinada normal NO se dibujan aca: van
+  // extruidos en el pase ordenado por frame (oclusores, Fase 4).
+  if (flatBuildings) {
+    for (const ap of airports) {
+      for (const f of ap.features) {
+        if (f.kind !== "building" && f.kind !== "terminal" && f.kind !== "hangar") continue;
+        if (!f.polygon || f.path.length < 3) continue;
+        tracePath(ctx, f.path, toScreen);
+        ctx.closePath();
+        ctx.fillStyle = pal.roof;
+        ctx.fill();
+        ctx.strokeStyle = night ? "rgba(0,0,0,0.4)" : "rgba(61,71,83,0.35)";
+        ctx.lineWidth = 0.7;
+        ctx.stroke();
+      }
     }
-  }
-  buildings.sort((a, b) => b.cy - a.cy); // lejos (norte) primero
-  const extrude = view.tilt && s >= ZOOM.BUILDING_EXTRUDE;
-  for (const { f } of buildings) {
-    const h = f.height && f.height > 0 ? f.height : BUILDING_FALLBACK_H[f.kind] ?? 8;
-    const ground = f.path.map(([x, y]) => toScreen(x, y));
-    if (!extrude) {
-      ctx.beginPath();
-      ground.forEach(([sx, sy], i) => (i === 0 ? ctx.moveTo(sx, sy) : ctx.lineTo(sx, sy)));
-      ctx.closePath();
-      ctx.fillStyle = pal.roof;
-      ctx.fill();
-      ctx.strokeStyle = night ? "rgba(0,0,0,0.4)" : "rgba(61,71,83,0.35)";
-      ctx.lineWidth = 0.7;
-      ctx.stroke();
-      continue;
-    }
-    const lift = h * s * 0.9;
-    const roof = ground.map(([sx, sy]) => [sx, sy - lift] as [number, number]);
-    const [ccx, ccy] = polyCentroid(f.path);
-    const [, centSy] = toScreen(ccx, ccy);
-    // Paredes
-    for (let i = 0; i + 1 < ground.length; i++) {
-      const midSy = (ground[i][1] + ground[i + 1][1]) / 2;
-      ctx.beginPath();
-      ctx.moveTo(ground[i][0], ground[i][1]);
-      ctx.lineTo(ground[i + 1][0], ground[i + 1][1]);
-      ctx.lineTo(roof[i + 1][0], roof[i + 1][1]);
-      ctx.lineTo(roof[i][0], roof[i][1]);
-      ctx.closePath();
-      ctx.fillStyle = midSy >= centSy - lift / 2 ? pal.wall : pal.wallDark;
-      ctx.fill();
-    }
-    // Techo
-    ctx.beginPath();
-    roof.forEach(([sx, sy], i) => (i === 0 ? ctx.moveTo(sx, sy) : ctx.lineTo(sx, sy)));
-    ctx.closePath();
-    ctx.fillStyle = pal.roof;
-    ctx.fill();
-    ctx.strokeStyle = night ? "rgba(0,0,0,0.45)" : "rgba(61,71,83,0.4)";
-    ctx.lineWidth = 0.7;
-    ctx.stroke();
   }
 
   // Rotulos de aeropuerto en vista amplia (regional)
-  if (s < ZOOM.AIRPORT_NAME_LABELS) {
+  if (zs < ZOOM.AIRPORT_NAME_LABELS) {
     ctx.font = "700 30px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -508,99 +523,42 @@ function drawStaticLayer(
   }
 }
 
-// Silueta de avion vista desde arriba, en fracciones [largo, envergadura]:
-// la nariz es +0.5 de largo y las puntas de ala +-0.5 de envergadura.
-const SILHOUETTE: [number, number][] = [
-  [0.5, 0.0], [0.45, 0.03], [0.34, 0.05], [0.14, 0.058],
-  [0.08, 0.5], [-0.04, 0.5], [-0.08, 0.062],
-  [-0.32, 0.052], [-0.38, 0.2], [-0.485, 0.2], [-0.5, 0.1], [-0.5, 0.0],
-  [-0.5, -0.1], [-0.485, -0.2], [-0.38, -0.2],
-  [-0.32, -0.052], [-0.08, -0.062], [-0.04, -0.5], [0.08, -0.5],
-  [0.14, -0.058], [0.34, -0.05], [0.45, -0.03],
-];
-// Estabilizador horizontal + deriva, en el color de la aerolinea.
-const TAIL_SHAPE: [number, number][] = [
-  [-0.37, 0.19], [-0.49, 0.19], [-0.5, 0.03], [-0.5, -0.03], [-0.49, -0.19], [-0.37, -0.19], [-0.43, 0.0],
-];
-
-// Dibuja un avion a escala real (largo/envergadura de aircraftTypes) en el
-// plano del suelo, con sombra desplazada (mas lejos y suave si esta en el
-// aire), fuselaje claro y cola/motores en el color de la aerolinea.
-function drawAircraft(
+// Edificio extruido para el pase ordenado (oclusores, Fase 4): paredes
+// sombreadas y techo claro, misma paleta que la Fase 3 (de noche, la paleta
+// nocturna). La geometria viene precalculada (buildings.ts); aca solo se
+// transforma el poligono y se levantan las paredes.
+function drawBuildingExtruded(
   ctx: CanvasRenderingContext2D,
+  b: PrecompBuilding,
   toScreen: ToScreen,
-  x: number,
-  y: number,
-  a: SourcedAircraft,
   view: ViewState,
-  opts: { selected: boolean; night: boolean }
+  pal: Palette,
+  night: boolean
 ) {
-  const size = aircraftSize(a.type, a.category);
-  const L = size.length;
-  const S = size.span;
-  // Tamano minimo en pantalla para que se distinga a zoom amplio.
-  const boost = Math.max(1, 11 / Math.max(1, L * view.scale));
-  const Ld = L * boost;
-  const Sd = S * boost;
-  const th = ((a.track ?? 0) * Math.PI) / 180;
-  const fx = Math.sin(th), fy = Math.cos(th); // adelante (x este, y norte)
-  const rx = Math.cos(th), ry = -Math.sin(th); // derecha (estribor)
-  const pt = (along: number, across: number): [number, number] =>
-    toScreen(x + fx * along + rx * across, y + fy * along + ry * across);
-  const trace = (shape: [number, number][], offX = 0, offY = 0) => {
+  const f = b.feature;
+  const ground = f.path.map(([x, y]) => toScreen(x, y));
+  const lift = b.heightM * view.scale * 0.9;
+  const roof = ground.map(([sx, sy]) => [sx, sy - lift] as [number, number]);
+  const [, centSy] = toScreen(b.cx, b.cy);
+  for (let i = 0; i + 1 < ground.length; i++) {
+    const midSy = (ground[i][1] + ground[i + 1][1]) / 2;
     ctx.beginPath();
-    shape.forEach(([al, ac], i) => {
-      const [sx, sy] = pt(al * Ld, ac * Sd);
-      if (i === 0) ctx.moveTo(sx + offX, sy + offY); else ctx.lineTo(sx + offX, sy + offY);
-    });
+    ctx.moveTo(ground[i][0], ground[i][1]);
+    ctx.lineTo(ground[i + 1][0], ground[i + 1][1]);
+    ctx.lineTo(roof[i + 1][0], roof[i + 1][1]);
+    ctx.lineTo(roof[i][0], roof[i][1]);
     ctx.closePath();
-  };
-
-  const airline = airlineForCallsign(a.callsign);
-  const accent = opts.selected ? "#ffd54a" : airline?.color ?? "#8a94a0";
-  const altFt = a.ground ? 0 : a.altFt ?? 0;
-  const shX = a.ground ? 4 : 9 + Math.min(26, altFt / 350);
-  const shY = a.ground ? 3 : 7 + Math.min(18, altFt / 500);
-
-  // Sombra
-  trace(SILHOUETTE, shX, shY);
-  ctx.fillStyle = opts.night ? "rgba(0,0,0,0.35)" : "rgba(25,35,25,0.25)";
-  ctx.fill();
-
-  // Cola en color de aerolinea (debajo del fuselaje blanco se ve el borde)
-  trace(TAIL_SHAPE);
-  ctx.fillStyle = accent;
-  ctx.fill();
-
-  // Fuselaje y alas
-  trace(SILHOUETTE);
-  ctx.globalAlpha = a.ground ? 0.8 : 1;
-  ctx.fillStyle = opts.night ? "#d8d8d2" : "#f7f7f3";
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.lineWidth = opts.selected ? 2 : 1.1;
-  ctx.strokeStyle = opts.selected ? "#b8860b" : "#1d2733";
-  ctx.stroke();
-
-  // Motores en color de aerolinea (2 o 4 segun el tipo)
-  const engines = a.type && FOUR_ENGINE.has(a.type.toUpperCase()) ? [-0.36, -0.19, 0.19, 0.36] : [-0.21, 0.21];
-  ctx.fillStyle = accent;
-  for (const ac of engines) {
-    const [sx, sy] = pt(0.0 * Ld, ac * Sd);
-    ctx.beginPath();
-    ctx.arc(sx, sy, Math.max(1.1, Sd * view.scale * 0.022 * boost), 0, Math.PI * 2);
+    ctx.fillStyle = midSy >= centSy - lift / 2 ? pal.wall : pal.wallDark;
     ctx.fill();
   }
-
-  // Anillo de seleccion sobre el plano del suelo
-  if (opts.selected) {
-    const [sx, sy] = toScreen(x, y);
-    ctx.beginPath();
-    ctx.ellipse(sx, sy, Math.max(Ld, Sd) * view.scale * 0.62, Math.max(Ld, Sd) * view.scale * 0.62 * (view.tilt ? TILT_FACTOR : 1), 0, 0, Math.PI * 2);
-    ctx.strokeStyle = "#ffd54a";
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-  }
+  ctx.beginPath();
+  roof.forEach(([sx, sy], i) => (i === 0 ? ctx.moveTo(sx, sy) : ctx.lineTo(sx, sy)));
+  ctx.closePath();
+  ctx.fillStyle = pal.roof;
+  ctx.fill();
+  ctx.strokeStyle = night ? "rgba(0,0,0,0.45)" : "rgba(61,71,83,0.4)";
+  ctx.lineWidth = 0.7;
+  ctx.stroke();
 }
 
 interface Car {
@@ -641,6 +599,9 @@ export default function App() {
   const [tilt, setTilt] = useState(true);
   const [tick, setTick] = useState(0);
   const [taxiRoute, setTaxiRoute] = useState<TaxiRouteData | null>(null);
+  const [collection, setCollection] = useState<CollectionState>(() => loadCollection());
+  const [showCollection, setShowCollection] = useState(false);
+  const [onlySpecials, setOnlySpecials] = useState(false);
 
   const viewRef = useRef<ViewState>({ cx: 0, cy: 0, scale: 0.09, tilt: true });
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -666,6 +627,14 @@ export default function App() {
     view: ViewState;
   } | null>(null);
   const vignetteRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
+  // Anclas en pantalla de los aviones tal como se dibujaron (con realce):
+  // el hit-testing usa esto, no la posicion de suelo.
+  const anchorsRef = useRef<Map<string, [number, number]>>(new Map());
+  const collectionRef = useRef<CollectionState>(collection);
+  // Ultima vez que cada livery sumo un avistamiento (para no inflar el
+  // contador con un avion parado en puerta: maximo 1 cada 10 min por livery).
+  const seenCountedRef = useRef<Map<string, number>>(new Map());
+  collectionRef.current = collection;
 
   selectedRef.current = selectedHex;
   followRef.current = follow;
@@ -738,6 +707,16 @@ export default function App() {
   const sceneAirportsRef = useRef<SceneAirport[]>([]);
   sceneAirportsRef.current = sceneAirports;
 
+  // Edificios de la escena con la extrusion precalculada (Fase 4): se
+  // recalcula solo cuando cambia la geometria de la escena.
+  const sceneBuildings = useMemo<PrecompBuilding[]>(() => {
+    const out: PrecompBuilding[] = [];
+    for (const ap of sceneAirports) out.push(...precomputeBuildings(ap.features));
+    return out;
+  }, [sceneAirports]);
+  const sceneBuildingsRef = useRef<PrecompBuilding[]>([]);
+  sceneBuildingsRef.current = sceneBuildings;
+
   // Encuadre inicial al cambiar de escena (cuando ya cargo la geometria)
   useEffect(() => {
     if (fittedForRef.current === scene) return;
@@ -782,6 +761,40 @@ export default function App() {
     tracksRef.current.clear();
     tvRef.current = { hex: null, since: 0 };
   }, [scene]);
+
+  // Coleccion de liveries (Fase 4): cada 1,5 s se revisa que aviones estan
+  // realmente dentro del viewport a zoom suficiente (regla en
+  // collection.ts: escala efectiva minima + margen) y se marca su livery.
+  // No alcanza con que el avion este en el feed ADS-B fuera de pantalla.
+  useEffect(() => {
+    if (tvMode) return;
+    const id = setInterval(() => {
+      const view = viewRef.current;
+      const W = window.innerWidth, H = window.innerHeight;
+      const eff = effScaleOf(view);
+      const nowMs = performance.now();
+      let state = collectionRef.current;
+      let changed = false;
+      for (const t of tracksRef.current.values()) {
+        const a = t.data;
+        const [gx, gy] = worldToScreen(t.curr[0], t.curr[1], view, W, H);
+        const raise = view.tilt ? altitudeRaisePx(a.altFt, a.ground) : 0;
+        if (!isSeenCandidate({ effScale: eff, sx: gx, sy: gy - raise, W, H })) continue;
+        const liv = resolveLivery(a.callsign, a.reg);
+        if (liv.id === "PLAIN") continue;
+        const last = seenCountedRef.current.get(liv.id) ?? 0;
+        if (state[liv.id] && nowMs - last < 10 * 60 * 1000) continue;
+        seenCountedRef.current.set(liv.id, nowMs);
+        state = markSeen(state, liv.id, a.reg, new Date().toISOString()).state;
+        changed = true;
+      }
+      if (changed) {
+        setCollection(state);
+        saveCollection(state);
+      }
+    }, 1500);
+    return () => clearInterval(id);
+  }, [tvMode]);
 
   // Poll de datos en vivo de los aeropuertos de la escena cada 5 s.
   // En regional se fusionan cliente-side deduplicando por hex (mergeAircraft).
@@ -1004,13 +1017,13 @@ export default function App() {
     let raf = 0;
     let lastFrame = performance.now();
 
-    const renderStatic = (view: ViewState, W: number, H: number, dpr: number, key: string) => {
+    const renderGround = (view: ViewState, W: number, H: number, dpr: number, key: string, flatBuildings: boolean) => {
       const off = document.createElement("canvas");
       off.width = Math.max(1, Math.round(W * dpr));
       off.height = Math.max(1, Math.round(H * dpr));
       const octx = off.getContext("2d")!;
       octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawStaticLayer(octx, sceneAirportsRef.current, treesRef.current, view, W, H, nightRef.current);
+      drawGroundLayer(octx, sceneAirportsRef.current, treesRef.current, view, W, H, nightRef.current, flatBuildings);
       staticRef.current = { canvas: off, key, view: { ...view } };
       return off;
     };
@@ -1056,38 +1069,32 @@ export default function App() {
       }
 
       const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
+      const effS = effScaleOf(view);
+      // Los edificios van como techos planos dentro de la capa de suelo en
+      // cenital, o en inclinada a zoom tan amplio que la oclusion no se
+      // aprecia (regional). Si no, van extruidos por frame (oclusores).
+      const flatBuildings = !view.tilt || effS < OCCLUSION_MIN_EFF_SCALE;
 
-      // Capa estatica con cache: se re-renderiza solo cuando cambia la
-      // escena/modo o cuando la vista se asienta tras un zoom; durante el
-      // pan se reutiliza tal cual (traslacion exacta) y durante el zoom se
-      // reutiliza escalada hasta que la vista se asienta.
+      // Capa de suelo con cache (fix Fase 4): pegar o re-renderizar lo
+      // decide planStatic (staticCache.ts, con tests). Al pegar, SIEMPRE
+      // se rellena el fondo completo antes: ningun pixel de un frame
+      // anterior sobrevive en los bordes que el pegado no cubre. Eso era
+      // el smearing de la Fase 3 (bandas diagonales y estelas al mover).
       const geoKey = sceneAirportsRef.current.map((a) => `${a.icao}:${a.features.length}`).join("/");
-      const staticKey = [sceneRef.current, isNight, view.tilt, W, H, dpr, geoKey].join("|");
+      const staticKey = [sceneRef.current, isNight, view.tilt, flatBuildings, W, H, dpr, geoKey].join("|");
       try {
         const cache = staticRef.current;
         const settled = nowMs - lastInteractRef.current > 160;
-        let blit: { tx: number; ty: number; ratio: number } | null = null;
-        if (cache && cache.key === staticKey) {
-          const ratio = view.scale / cache.view.scale;
-          const dxPx = (cache.view.cx - view.cx) * view.scale;
-          const dyPx = -(cache.view.cy - view.cy) * view.scale * tiltF;
-          const tooFar = Math.abs(dxPx) > W * 0.45 || Math.abs(dyPx) > H * 0.45;
-          if (!tooFar && !(ratio !== 1 && settled)) {
-            blit = {
-              ratio,
-              tx: W / 2 - (W / 2) * ratio + dxPx,
-              ty: H / 2 - (H / 2) * ratio + dyPx,
-            };
-          }
-        }
-        if (blit && cache) {
+        const plan = planStatic(cache, view, staticKey, settled, W, H, tiltF);
+        if (plan.mode === "blit" && cache) {
+          fillBackground(ctx, W, H, isNight);
           ctx.save();
-          ctx.translate(blit.tx, blit.ty);
-          ctx.scale(blit.ratio, blit.ratio);
+          ctx.translate(plan.tx, plan.ty);
+          ctx.scale(plan.ratio, plan.ratio);
           ctx.drawImage(cache.canvas, 0, 0, W, H);
           ctx.restore();
         } else {
-          const off = renderStatic(view, W, H, dpr, staticKey);
+          const off = renderGround(view, W, H, dpr, staticKey, flatBuildings);
           ctx.drawImage(off, 0, 0, W, H);
         }
       } catch {
@@ -1095,11 +1102,16 @@ export default function App() {
         ctx.fillRect(0, 0, W, H);
       }
 
-      // De noche: brillo verde de centerline de taxiways y luces NASR
-      if (isNight) {
+      // De noche: brillo verde SUTIL de centerline de taxiways y luces
+      // NASR. Fix Fase 4: en la Fase 3 el brillo se trazaba por frame sobre
+      // TODAS las taxiways, sin umbral de zoom y con ancho fijo, y el
+      // smearing del cache lo acumulaba hasta tapar el campo de verde.
+      // Ahora: solo con zoom efectivo suficiente, linea fina con tope en
+      // px y alpha bajo, como el look nocturno aprobado de la Fase 2.
+      if (isNight && effS >= 0.045) {
         ctx.save();
-        ctx.strokeStyle = "rgba(64, 255, 170, 0.20)";
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = "rgba(64, 255, 170, 0.15)";
+        ctx.lineWidth = Math.max(1, Math.min(2.5, 9 * effS));
         ctx.lineCap = "round";
         for (const ap of sceneAirportsRef.current) {
           for (const f of ap.features) {
@@ -1108,14 +1120,18 @@ export default function App() {
             ctx.stroke();
           }
         }
+        ctx.restore();
+      }
+      if (isNight && effS >= 0.04) {
+        ctx.save();
         for (const p of lightsRef.current) {
           const [sx, sy] = toScreen(p.x, p.y);
           if (sx < -20 || sy < -20 || sx > W + 20 || sy > H + 20) continue;
-          const r = Math.max(1.6, p.r * view.scale);
-          ctx.globalAlpha = 0.22;
+          const r = Math.max(1.2, Math.min(3.4, p.r * effS));
+          ctx.globalAlpha = 0.18;
           ctx.fillStyle = p.c;
           ctx.beginPath(); ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2); ctx.fill();
-          ctx.globalAlpha = 0.95;
+          ctx.globalAlpha = 0.9;
           ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
         }
         ctx.restore();
@@ -1144,7 +1160,7 @@ export default function App() {
       }
 
       // Stands de todos los aeropuertos de la escena (con su offset)
-      if (view.scale > ZOOM.STAND_DOTS) {
+      if (effS > ZOOM.STAND_DOTS) {
         for (const ap of sceneAirportsRef.current) {
           const standsList = liveMapRef.current[ap.icao]?.stands?.list ?? [];
           for (const sd of standsList) {
@@ -1154,17 +1170,17 @@ export default function App() {
               ctx.fillStyle = "#e67e22";
               ctx.strokeStyle = "#1d2733";
               ctx.lineWidth = 1;
-              ctx.beginPath(); ctx.arc(sx, sy, Math.max(3, 9 * view.scale), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+              ctx.beginPath(); ctx.arc(sx, sy, Math.max(3, 9 * effS), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
             } else {
               ctx.fillStyle = isNight ? "rgba(255,255,255,0.20)" : "rgba(29,39,51,0.20)";
-              ctx.beginPath(); ctx.arc(sx, sy, Math.max(1.5, 5 * view.scale), 0, Math.PI * 2); ctx.fill();
+              ctx.beginPath(); ctx.arc(sx, sy, Math.max(1.5, 5 * effS), 0, Math.PI * 2); ctx.fill();
             }
-            if (view.scale > ZOOM.STAND_LABELS && sd.ref) {
+            if (effS > ZOOM.STAND_LABELS && sd.ref) {
               ctx.font = "600 8.5px system-ui, sans-serif";
               ctx.textAlign = "center";
               ctx.textBaseline = "bottom";
               ctx.fillStyle = isNight ? "rgba(255,255,255,0.65)" : "rgba(29,39,51,0.6)";
-              ctx.fillText(sd.ref, sx, sy - Math.max(3, 9 * view.scale) - 1);
+              ctx.fillText(sd.ref, sx, sy - Math.max(3, 9 * effS) - 1);
             }
           }
         }
@@ -1187,7 +1203,7 @@ export default function App() {
       }
 
       // Autos animados sobre las rutas (sutiles, no en modo TV)
-      if (!tvMode && view.scale >= ZOOM.CARS_MIN) {
+      if (!tvMode && effS >= ZOOM.CARS_MIN) {
         for (const car of carsRef.current) {
           car.dist += car.speed * car.dir * dt;
           if (car.dist > car.len) car.dist = 0;
@@ -1210,37 +1226,95 @@ export default function App() {
         }
       }
 
-      // Aviones interpolados con silueta a escala real
+      // Pase ordenado (Fase 4): edificios elevados y aviones en UNA sola
+      // lista por clave de pintor (ver buildings.ts), para que los aviones
+      // pasen DETRAS de las terminales y sobre los techos cuando vuelan
+      // alto. La ruta de rodaje y los stands ya se dibujaron con el suelo,
+      // asi que tambien quedan bajo los edificios. Las etiquetas van al
+      // final, siempre encima y alineadas a pantalla.
+      const pal = isNight ? PALETTES.night : PALETTES.day;
       const q = searchRef.current.trim().toUpperCase();
+      type DrawItem =
+        | { kind: "building"; key: number; b: PrecompBuilding }
+        | { kind: "aircraft"; key: number; t: Track; x: number; y: number };
+      const items: DrawItem[] = [];
+      const anchors = new Map<string, [number, number]>();
       for (const t of tracksRef.current.values()) {
         const a = t.data;
         if (q && !(a.callsign || "").toUpperCase().includes(q) && !(a.reg || "").toUpperCase().includes(q) && !(a.type || "").toUpperCase().includes(q)) continue;
         const k = Math.min(1, Math.max(0, (now - t.prevAt) / Math.max(1, t.currAt - t.prevAt)));
         const x = t.prev[0] + (t.curr[0] - t.prev[0]) * k;
         const y = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
-        const [sx, sy] = toScreen(x, y);
-        if (sx < -70 || sy < -70 || sx > W + 70 || sy > H + 70) continue;
+        const [gx, gy] = toScreen(x, y);
+        const raise = view.tilt ? altitudeRaisePx(a.altFt, a.ground) : 0;
+        if (gx < -90 || gy - raise < -90 || gx > W + 90 || gy - raise > H + 90) continue;
+        anchors.set(a.hex, [gx, gy - raise]);
+        items.push({ kind: "aircraft", key: aircraftSortKey(gy, raise), t, x, y });
+      }
+      anchorsRef.current = anchors;
+
+      if (view.tilt && !flatBuildings) {
+        const visible: PrecompBuilding[] = [];
+        for (const b of sceneBuildingsRef.current) {
+          const [bx, by] = toScreen(b.cx, b.cy);
+          const rPx = b.radius * view.scale + b.heightM * view.scale + 30;
+          if (bx < -rPx || by < -rPx || bx > W + rPx || by > H + rPx) continue;
+          visible.push(b);
+        }
+        if (visible.length > OCCLUSION_MAX_SORTED_BUILDINGS) {
+          // Fallback Fase 3: demasiados edificios en pantalla (DCA denso);
+          // se dibujan todos primero y los aviones quedan encima.
+          for (const b of visible) {
+            try { drawBuildingExtruded(ctx, b, toScreen, view, pal, isNight); } catch { /* un edificio no tumba el frame */ }
+          }
+        } else {
+          for (const b of visible) {
+            items.push({ kind: "building", key: buildingSortKey(b, view, W, H), b });
+          }
+        }
+      }
+      items.sort((m, n) => compareSortKeys(m.key, n.key));
+
+      const labelJobs: { sx: number; sy: number; a: SourcedAircraft }[] = [];
+      for (const item of items) {
+        if (item.kind === "building") {
+          try { drawBuildingExtruded(ctx, item.b, toScreen, view, pal, isNight); } catch { /* idem */ }
+          continue;
+        }
+        const a = item.t.data;
         const isSel = selectedRef.current === a.hex;
+        let anchor: [number, number] | null = null;
         try {
-          drawAircraft(ctx, toScreen, x, y, a, view, { selected: isSel, night: isNight });
+          anchor = drawAircraftModel(ctx, toScreen, item.x, item.y, a, view, {
+            selected: isSel,
+            night: isNight,
+            livery: resolveLivery(a.callsign, a.reg),
+          });
         } catch {
           // Un tipo raro no tiene que tumbar el loop de dibujo.
           ctx.fillStyle = "#fff";
-          ctx.beginPath(); ctx.arc(sx, sy, 4, 0, Math.PI * 2); ctx.fill();
+          const [fx2, fy2] = toScreen(item.x, item.y);
+          ctx.beginPath(); ctx.arc(fx2, fy2, 4, 0, Math.PI * 2); ctx.fill();
         }
-        if (view.scale > ZOOM.AIRCRAFT_LABELS || isSel) {
-          const size = aircraftSize(a.type, a.category);
-          const off = Math.max(size.length, size.span) * view.scale * 0.55 + 6;
-          ctx.font = "600 10px system-ui, sans-serif";
-          ctx.textAlign = "left";
-          ctx.textBaseline = "middle";
-          const label = a.callsign || a.reg || a.hex;
-          ctx.fillStyle = isNight ? "rgba(20,26,22,0.78)" : "rgba(255,255,255,0.78)";
-          const w = ctx.measureText(label).width;
-          ctx.fillRect(sx + off, sy - 7, w + 4, 14);
-          ctx.fillStyle = isNight ? "#e8ece8" : "#1d2733";
-          ctx.fillText(label, sx + off + 2, sy);
+        if (anchor) anchors.set(a.hex, anchor);
+        if (effS > ZOOM.AIRCRAFT_LABELS || isSel) {
+          const [lx, ly] = anchor ?? toScreen(item.x, item.y);
+          labelJobs.push({ sx: lx, sy: ly, a });
         }
+      }
+      // Etiquetas al final, alineadas a pantalla como siempre
+      for (const job of labelJobs) {
+        const size = aircraftSize(job.a.type, job.a.category);
+        const off = Math.max(size.length, size.span) * view.scale * 0.55 + 6;
+        ctx.font = "600 10px system-ui, sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        const label = job.a.callsign || job.a.reg || job.a.hex;
+        ctx.fillStyle = isNight ? "rgba(20,26,22,0.78)" : "rgba(255,255,255,0.78)";
+        const w = ctx.measureText(label).width;
+        ctx.fillRect(job.sx + off, job.sy - 7, w + 4, 14);
+        ctx.fillStyle = isNight ? "#e8ece8" : "#1d2733";
+        ctx.fillText(label, job.sx + off + 2, job.sy);
       }
     };
     raf = requestAnimationFrame(draw);
@@ -1279,13 +1353,22 @@ export default function App() {
       if (!d || d.moved) return;
       const v = viewRef.current;
       const W = window.innerWidth, H = window.innerHeight;
-      // Hit test: avion mas cercano a 24 px
+      // Hit test: avion mas cercano a 26 px de su ANCLA DIBUJADA (el
+      // modelo con realce por altitud, que es lo que el usuario ve y
+      // clickea); si todavia no hay anclas (primer frame), cae a la
+      // posicion de suelo.
       let best: string | null = null;
-      let bestDist = 24;
-      for (const t of tracksRef.current.values()) {
-        const [sx, sy] = worldToScreen(t.curr[0], t.curr[1], v, W, H);
+      let bestDist = 26;
+      for (const [hex, [sx, sy]] of anchorsRef.current) {
         const dist = Math.hypot(sx - e.clientX, sy - e.clientY);
-        if (dist < bestDist) { bestDist = dist; best = t.data.hex; }
+        if (dist < bestDist) { bestDist = dist; best = hex; }
+      }
+      if (!best) {
+        for (const t of tracksRef.current.values()) {
+          const [sx, sy] = worldToScreen(t.curr[0], t.curr[1], v, W, H);
+          const dist = Math.hypot(sx - e.clientX, sy - e.clientY);
+          if (dist < bestDist) { bestDist = dist; best = t.data.hex; }
+        }
       }
       setSelectedHex(best);
       if (!best) setFollow(false);
@@ -1337,6 +1420,10 @@ export default function App() {
       canvas.removeEventListener("wheel", onWheel);
     };
   }, []);
+
+  const ALL_LIVERIES = useMemo(() => allLiveries(), []);
+  const seenCount = ALL_LIVERIES.filter((l) => collection[l.id]).length;
+  const selectedLivery = selected ? resolveLivery(selected.callsign, selected.reg) : null;
 
   const focusAirborne = focusLive?.aircraft.filter((a) => !a.ground).length ?? 0;
   const focusGround = (focusLive?.aircraft.length ?? 0) - focusAirborne;
@@ -1402,6 +1489,10 @@ export default function App() {
           <h2>Buscar</h2>
           <input type="text" placeholder="Callsign, matrícula o tipo..." value={search} onChange={(e) => setSearch(e.target.value)} />
 
+          <h2>Colección de liveries</h2>
+          <p className="sub" style={{ margin: "0 0 6px" }}>{seenCount} de {ALL_LIVERIES.length} liveries vistas</p>
+          <button onClick={() => setShowCollection(true)}>Ver colección</button>
+
           <h2>ATIS {focusLive?.atis?.code ? `· Info ${focusLive.atis.code}` : ""}</h2>
           {focusLive?.atis ? (
             <>
@@ -1454,6 +1545,9 @@ export default function App() {
                   </b>
                 </div>
               )}
+              {selectedLivery && selectedLivery.id !== "PLAIN" && (
+                <div className="row"><span>Livery</span><b>{selectedLivery.special ? "★ " : ""}{selectedLivery.name}</b></div>
+              )}
               <div className="row"><span>Matrícula</span><b>{selected.reg ?? "?"}</b></div>
               {selected.ground && <div className="row"><span>Stand/Puerta</span><b>{selected.stand ?? "fuera de stand"}</b></div>}
               {selected.ground && taxiRoute && (
@@ -1491,6 +1585,69 @@ export default function App() {
           )}
         </div>
       )}
+      {showCollection && !tvMode && (
+        <div className="collection-overlay">
+          <div className="collection-head">
+            <h2>Colección de liveries</h2>
+            <span className="collection-count">{seenCount} de {ALL_LIVERIES.length} vistas</span>
+            <label className="collection-filter">
+              <input type="checkbox" checked={onlySpecials} onChange={(e) => setOnlySpecials(e.target.checked)} /> Solo especiales
+            </label>
+            <button
+              onClick={() => {
+                if (window.confirm("¿Reiniciar la colección? Se borran todas las liveries vistas.")) {
+                  setCollection(resetCollection());
+                  seenCountedRef.current.clear();
+                }
+              }}
+            >
+              Reiniciar
+            </button>
+            <button onClick={() => setShowCollection(false)}>Cerrar</button>
+          </div>
+          <div className="collection-grid">
+            {ALL_LIVERIES.filter((l) => !onlySpecials || l.special).map((l) => (
+              <LiveryCard key={l.id} livery={l} entry={collection[l.id]} />
+            ))}
+          </div>
+          <p className="collection-note">
+            Una livery cuenta como vista cuando un avión con esa pintura se ve en el mapa con zoom cercano,
+            no por estar en el feed fuera de pantalla. Las especiales (★) se resuelven por matrícula;
+            la tabla es editable en <code>web/src/liveries.ts</code>.
+          </p>
+        </div>
+      )}
     </>
+  );
+}
+
+// Tarjeta de la coleccion: la miniatura se pinta con la MISMA funcion de
+// dibujo del mapa (drawAircraftModel via paintLiveryPreview). Sin ver, se
+// pinta la silueta en gris con "?".
+function LiveryCard({ livery, entry }: { livery: Livery; entry: SeenEntry | undefined }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const seen = !!entry;
+  useEffect(() => {
+    if (ref.current) paintLiveryPreview(ref.current, livery, !seen);
+  }, [livery, seen]);
+  return (
+    <div className={`livery-card${seen ? " seen" : ""}`}>
+      <canvas ref={ref} width={168} height={104} />
+      <div className="livery-name">{livery.special ? "★ " : ""}{livery.airline}</div>
+      <div className="livery-sub">{livery.name} · {livery.exampleType}</div>
+      {seen ? (
+        <div className="livery-meta">
+          Vista {entry!.count} {entry!.count === 1 ? "vez" : "veces"}
+          <br />Primera: {new Date(entry!.firstSeenAt).toLocaleDateString("es-ES")}
+          {entry!.lastReg ? (
+            <>
+              <br />Última: {entry!.lastReg}
+            </>
+          ) : null}
+        </div>
+      ) : (
+        <div className="livery-meta">? Sin ver todavía</div>
+      )}
+    </div>
   );
 }
