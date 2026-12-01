@@ -10,6 +10,7 @@
 import { FOUR_ENGINE, aircraftSize } from "./aircraftTypes";
 import type { Livery, LiverySpec } from "./liveries";
 import { altitudeRaisePx } from "./buildings";
+import { beaconLit, phaseForId } from "./gl/lights";
 import type { ViewState } from "./view";
 
 export interface AircraftLike {
@@ -18,6 +19,8 @@ export interface AircraftLike {
   track: number | null;
   ground: boolean;
   altFt: number | null;
+  // Fase 8.1: hex para la fase de la baliza nocturna (opcional).
+  hex?: string | null;
 }
 
 type ToScreen = (x: number, y: number) => [number, number];
@@ -121,6 +124,8 @@ export interface DrawAircraftOpts {
   selected: boolean;
   night: boolean;
   livery: Livery;
+  // Fase 8.1: reloj del frame para el pulso de la baliza nocturna.
+  nowMs?: number;
 }
 
 // Dibuja el avion y devuelve su ancla en pantalla (centro del modelo, con
@@ -283,6 +288,20 @@ export function drawAircraftModel(
     ctx.lineWidth = 1;
     ctx.strokeStyle = "rgba(29,39,51,0.75)";
     ctx.stroke();
+  }
+
+  // Baliza anticollision nocturna (Fase 8.1): un punto rojo que pulsa
+  // sobre el fuselaje, con la fase del avion (mismo patron puro que
+  // usa el WebGL, lights.ts). Solo de noche y con el avion lo bastante
+  // grande en pantalla; es el unico guiño de luces del motor 2D.
+  if (opts.night && opts.nowMs != null && L * view.scale * boost >= 24) {
+    if (beaconLit(opts.nowMs / 1000, phaseForId(a.hex))) {
+      const [bx, by] = pt(0, 0, raise);
+      ctx.beginPath();
+      ctx.arc(bx, by - 2, 2.1, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255,42,32,0.95)";
+      ctx.fill();
+    }
   }
 
   // Anillo de seleccion alrededor del modelo

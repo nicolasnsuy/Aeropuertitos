@@ -1671,6 +1671,7 @@ export default function App() {
             selected: isSel,
             night: isNight,
             livery: resolveLivery(a.callsign, a.reg),
+            nowMs: now,
           });
         } catch {
           // Un tipo raro no tiene que tumbar el loop de dibujo.

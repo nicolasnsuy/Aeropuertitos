@@ -43,4 +43,30 @@ describe("windowsAcross", () => {
     expect(windowsAcross(73)).toBeLessThanOrEqual(90);
     expect(windowsAcross(73)).toBeGreaterThan(windowsAcross(40));
   });
+
+  it("el paso del perfil cambia la cuenta (787 mas espaciado que A320)", () => {
+    expect(windowsAcross(60, 0.81)).toBeLessThan(windowsAcross(60, 0.76));
+    expect(windowsAcross(60, 0.66)).toBeGreaterThan(windowsAcross(60, 0.76));
+  });
+});
+
+describe("liveryTextureKey con LOD y perfil (Fase 8.1)", () => {
+  it("la clave incluye el LOD: FULL y SIMPLE no comparten textura", () => {
+    const ual = resolveLivery("UAL123", "N12345");
+    const base = { reg: "N12345", cargo: false };
+    expect(liveryTextureKey(ual, { ...base, lod: "full" })).not.toBe(
+      liveryTextureKey(ual, { ...base, lod: "simple" })
+    );
+    // Sin lod explicito, la clave es la SIMPLE historica.
+    expect(liveryTextureKey(ual, base)).toBe(liveryTextureKey(ual, { ...base, lod: "simple" }));
+  });
+
+  it("la firma del perfil separa tipos de la misma aerolinea", () => {
+    const ual = resolveLivery("UAL123", "N12345");
+    const nb = { reg: null, cargo: false, lod: "full" as const, cockpit: "angular" as const, deckRows: 1, doorFracs: [0.1, 0.86] };
+    const wb = { reg: null, cargo: false, lod: "full" as const, cockpit: "raked" as const, deckRows: 1, doorFracs: [0.08, 0.36, 0.62, 0.88] };
+    expect(liveryTextureKey(ual, nb)).not.toBe(liveryTextureKey(ual, wb));
+    const a380 = { ...wb, deckRows: 2, doorFracs: [0.07, 0.29, 0.51, 0.71, 0.9] };
+    expect(liveryTextureKey(ual, a380)).not.toBe(liveryTextureKey(ual, wb));
+  });
 });

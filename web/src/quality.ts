@@ -37,6 +37,14 @@ export interface TierParams {
   cars: boolean;
   // Vineta de nubes en el motor 2D.
   vignette: boolean;
+  // Fase 8.1: tope de aviones con modelo FULL (perfil por familia y
+  // texturas grandes) simultaneos en WebGL. -1 en Baja = ni el
+  // seleccionado (SIMPLE forzado para todos).
+  fullLodCap: number;
+  // Fase 8.1: reflejos de entorno (environment map) en los fuselajes.
+  envReflections: boolean;
+  // Fase 8.1: strobes de punta de ala en WebGL.
+  strobes: boolean;
 }
 
 export const TIER_PARAMS: Record<QualityTier, TierParams> = {
@@ -48,6 +56,9 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     aircraftShadows: true,
     cars: true,
     vignette: true,
+    fullLodCap: 25,
+    envReflections: true,
+    strobes: true,
   },
   media: {
     pixelRatioCap: 1.5,
@@ -57,6 +68,9 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     aircraftShadows: true,
     cars: true,
     vignette: true,
+    fullLodCap: 12,
+    envReflections: true,
+    strobes: true,
   },
   baja: {
     pixelRatioCap: 1,
@@ -66,6 +80,9 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     aircraftShadows: false,
     cars: false,
     vignette: false,
+    fullLodCap: -1,
+    envReflections: false,
+    strobes: false,
   },
 };
 

@@ -210,8 +210,32 @@ Los eventos viven en el canvas 2D y el canvas GL es `pointer-events: none`, así
 - **Instalar en iPhone (Safari)**: abrir la app, tocar **Compartir** y después **"Agregar a pantalla de inicio"**. Queda con su icono y se abre a pantalla completa, sin barras de Safari. En Android (Chrome): menú ⋮ → **"Instalar app"** o "Agregar a pantalla de inicio".
 - **Sin service worker, a propósito**: es una app de datos en vivo en una red local; un service worker corre el riesgo de servir builds viejos después de cada redeploy en Coolify y dejar el mapa "funcionando" con código de ayer. La instalabilidad no lo necesita (lo dan el manifest y las metas de Apple).
 
-## Ideas para la Fase 8
+## Fase 8.1 (hecha): fidelidad de los modelos 3D
 
-- Transcripciones ATC (LiveATC) por avión, como hace Tiny SFO, y rutas de rodaje desde las clearances reales (línea continua) en vez de predichas. (Sigue postergado a pedido.)
-- SFO completo: board de flysfo.com, BART y Caltrain como en el original.
-- Escena Regional también en WebGL, y vehículos de servicio (catering, combustible, pushback) en las puertas.
+El usuario comparó con el ejemplo y los modelos se parecían demasiado entre sí ("un 737 y un A320 se parecen demasiado"): la Fase 5 los generaba desde 4 o 5 parámetros. La 8.1 agrega un **perfil de forma por familia** (`web/src/gl/modelParams.ts`, `PROFILES` / `PROFILE_BY_TYPE`) y lo usa en el LOD FULL: morro con largo, caída y forma de cabina propios (737 en punta y anguloso, A320 redondo y en banda, 787 raked, A350 con máscara negra, CRJ chico), sección ovalada en widebody, planta alar con flecha/afinamiento/posición de cada familia, deriva con aleta dorsal donde corresponde (737, A320, 757), góndolas con el radio real del tipo (el GE90 del 777-300ER mide el doble que un CFM de A320) y winglets por tipo: blended (737NG), split-scimitar (737 MAX), sharklets (A320neo), raked tip (787, 77W, 747-8), fence (A320ceo, A380), ninguno (757, ATR). El A380 lleva dos filas de ventanillas y 5 puertas; el 747, su joroba de piso superior como geometría. Los 36 tipos de la tabla quedan cubiertos por 13 perfiles propios más 3 genéricos por familia.
+
+### LOD (niveles de detalle)
+
+- `web/src/gl/lod.ts` (puro, testeado): un avión pasa a **FULL** (geometría por perfil + texturas 2048×512 lateral y 1024×1024 de cola) cuando su largo proyectado supera 90 px en pantalla, y vuelve a **SIMPLE** (geometría y texturas de la Fase 5) recién por debajo de 70 px: la histéresis evita el parpadeo al borde. El seleccionado es siempre FULL.
+- Topes por escalón de calidad (`quality.ts`): Alta 25 FULL simultáneos, Media 12, Baja ninguno (SIMPLE forzado, ni el seleccionado). Con tope, quedan en FULL los más grandes en pantalla.
+- Las texturas FULL solo se generan para las liveries efectivamente en FULL; las claves de caché de geometría y textura incluyen el LOD, y ambas variantes coexisten.
+
+### Texturas con más detalle (FULL)
+
+La textura lateral se dibuja en un espacio lógico compartido y sale a 2048×512: cabina con la forma de la familia, puertas según el perfil (2/4/5), segunda fila de ventanillas en el A380, puerta de carga punteada en cargueros, escape del APU, líneas de las puertas del tren de morro, líneas de panel y sombreado corona/panza. Paso de ventanillas por perfil (787/A350 más espaciadas, CRJ más juntas).
+
+### Materiales y luces del avión
+
+- Reflejos de entorno: `RoomEnvironment` de three vía PMREM (procedural, sin archivos HDR), intensidad baja en los materiales (0.35-0.6); si falla, un degradado equirectangular generado en canvas. El acabado del fuselaje sale del color de la livery (claras más satinadas, oscuras más rugosas). El escalón Baja apaga los reflejos.
+- **Luces** (`web/src/gl/lights.ts`, patrones puros testeados): navegación roja (babor) y verde (estribor) en las puntas y blanca de cola; balizas anticollision rojas arriba y abajo con pulso de ~1 Hz y **fase por avión** (hash del hex: la flota no parpadea al unísono); strobes blancos de **doble destello** cada ~1,2 s, solo en el aire o rodando, apagados en Baja. De día las de navegación van tenues y las balizas siguen. En el motor 2D se suma solo la baliza nocturna: un punto rojo que pulsa sobre el fuselaje cuando el avión se ve lo bastante grande.
+
+### Cómo sumar un tipo o corregir un perfil
+
+1. El tipo y su tamaño van en `AIRCRAFT_SIZES` (`web/src/aircraftTypes.ts`).
+2. Si su forma difiere del genérico de su familia: perfil en `PROFILE_BY_TYPE`, winglet en `WINGLET_BY_TYPE` y radio de góndola en `NACELLE_RADIUS` (`web/src/gl/modelParams.ts`). Sin eso, hereda el perfil genérico de su familia y se ve razonable igual.
+
+## Ideas para la Fase 8 (siguientes)
+
+- Fase 8.2: nitidez del suelo por zonas (la textura única de 4096 px ablanda al acercar).
+- Fase 8.3: detalles con firma propia (mobile lounges de IAD, vehículos de servicio) y, cuando Nico lo destrabe, transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).
+- Escena Regional también en WebGL.

@@ -1,0 +1,60 @@
+// Niveles de detalle (LOD) de los modelos 3D (Fase 8.1): logica pura.
+//
+//  - FULL: geometria por perfil de familia (morro, planta alar, winglets
+//    por tipo, doble piso A380, joroba 747) y texturas 2048/1024.
+//  - SIMPLE: la geometria generica de la Fase 5 y texturas 1024/512.
+//
+// Un avion pasa a FULL cuando su largo proyectado en pantalla supera
+// FULL_ENTER_PX y vuelve a SIMPLE recien por debajo de FULL_EXIT_PX:
+// la banda de histéresis evita el parpadeo de modelos al borde del
+// umbral cuando el usuario hace zoom de a poco. El avion seleccionado
+// es siempre FULL. Ademas hay un tope por escalon de calidad de cuantos
+// FULL simultaneos se permiten (los mas grandes primero; el
+// seleccionado nunca se degrada por tope).
+
+export type Lod = "full" | "simple";
+
+export const FULL_ENTER_PX = 90;
+export const FULL_EXIT_PX = 70;
+
+export interface LodItem {
+  hex: string;
+  // Largo proyectado del fuselaje en px de pantalla.
+  px: number;
+  selected: boolean;
+  current: Lod;
+}
+
+// Deseo de LOD de UN avion sin considerar el tope global.
+export function desiredLod(item: LodItem): Lod {
+  if (item.selected) return "full";
+  if (item.current === "full") return item.px >= FULL_EXIT_PX ? "full" : "simple";
+  return item.px >= FULL_ENTER_PX ? "full" : "simple";
+}
+
+// Resuelve el LOD de toda la flota visible: deseo individual + tope.
+// cap <= 0 significa "nadie en FULL" (escalon Baja), salvo el
+// seleccionado, que es siempre FULL si el renderer lo soporta; en Baja
+// el renderer pasa cap negativo para forzar SIMPLE incluso a el (ver
+// resolveLods con cap = -1: ni el seleccionado).
+export function resolveLods(items: LodItem[], cap: number): Map<string, Lod> {
+  const out = new Map<string, Lod>();
+  if (cap < 0) {
+    for (const it of items) out.set(it.hex, "simple");
+    return out;
+  }
+  const wantFull: LodItem[] = [];
+  for (const it of items) {
+    if (desiredLod(it) === "full") wantFull.push(it);
+    else out.set(it.hex, "simple");
+  }
+  // Los mas grandes primero; el seleccionado tiene prioridad absoluta.
+  wantFull.sort((a, b) => {
+    if (a.selected !== b.selected) return a.selected ? -1 : 1;
+    return b.px - a.px;
+  });
+  wantFull.forEach((it, i) => {
+    out.set(it.hex, i < cap || it.selected ? "full" : "simple");
+  });
+  return out;
+}

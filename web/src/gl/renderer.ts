@@ -23,6 +23,7 @@
 // Ejes three: X = este, Y = arriba, Z = sur (el norte local es -Z).
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { GeoFeature, StandInfo } from "../types";
 import type { PrecompBuilding } from "../buildings";
 import { TILT_FACTOR, type ViewState } from "../view";
@@ -30,7 +31,22 @@ import { prefixForCallsign, resolveLivery } from "../liveries";
 import { groundExtent, texturePlan, type GroundExtent } from "./groundTexture";
 import { geometryKey, modelParams, type ModelParams } from "./modelParams";
 import { TIER_PARAMS, type TierParams } from "../quality";
-import { buildAircraft, disposeAircraftCaches, liveryMaterials } from "./aircraftModel";
+import {
+  buildAircraft,
+  disposeAircraftCaches,
+  disposeAircraftLights,
+  liveryMaterials,
+  type AircraftLights,
+} from "./aircraftModel";
+import { resolveLods, type Lod, type LodItem } from "./lod";
+import {
+  beaconIntensity,
+  navFactor,
+  phaseForId,
+  strobeFactor,
+  strobeIntensity,
+  strobesActive,
+} from "./lights";
 import {
   JetBridgeFSM,
   doorPosition,
@@ -96,6 +112,10 @@ interface AircraftNode {
   bank: number;
   pitch: number;
   lastSeenAt: number;
+  // Fase 8.1: LOD vigente del nodo y luces (con su fase por hex).
+  lod: Lod;
+  phase: number;
+  lights: AircraftLights;
 }
 
 interface BridgeNode {
@@ -162,6 +182,11 @@ export class GlRenderer {
   private fpsCap = TIER_PARAMS.media.fpsCap;
   private lastFrameAt = 0;
   private shadowKey = "";
+  // Fase 8.1: mapa de entorno para reflejos (RoomEnvironment via PMREM
+  // o, si eso falla, un degradado procedural equirectangular).
+  private envTex: THREE.Texture | null = null;
+  private envKind: "room" | "gradient" | "none" = "none";
+  private fullCount = 0;
 
   constructor(canvas: HTMLCanvasElement, bridge: GlBridge) {
     this.bridge = bridge;
@@ -177,6 +202,8 @@ export class GlRenderer {
     // vista, la luz o las posiciones cambiaron (ver frame()).
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
+
+    this.setupEnvironment();
 
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 100, 26000);
     this.hemi = new THREE.HemisphereLight("#cfe5ff", "#5a6a4a", 1.1);
@@ -209,6 +236,46 @@ export class GlRenderer {
     this.ring.visible = false;
     this.scene.add(this.ring);
     this.disposables.push(ringGeo);
+  }
+
+  // Entorno para reflejos (Fase 8.1): RoomEnvironment de three via
+  // PMREM (sin archivos HDR, todo procedural). Si algo falla, cae a un
+  // degradado cielo/horizonte/suelo generado en canvas como textura
+  // equirectangular. envMapIntensity queda bajo (0.35-0.6) en los
+  // materiales: es un brillo sutil, no un espejo.
+  private setupEnvironment(): void {
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const tex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+      this.envTex = tex;
+      this.envKind = "room";
+      this.scene.environment = tex;
+      return;
+    } catch (err) {
+      console.warn("[Aeropuertitos] RoomEnvironment no disponible, entorno degradado:", err);
+    }
+    try {
+      const c = document.createElement("canvas");
+      c.width = 512;
+      c.height = 256;
+      const ctx = c.getContext("2d")!;
+      const g = ctx.createLinearGradient(0, 0, 0, 256);
+      g.addColorStop(0, "#9db8d6");
+      g.addColorStop(0.48, "#dfe4da");
+      g.addColorStop(0.52, "#8b9077");
+      g.addColorStop(1, "#565d49");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 512, 256);
+      const tex = new THREE.CanvasTexture(c);
+      tex.mapping = THREE.EquirectangularReflectionMapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      this.envTex = tex;
+      this.envKind = "gradient";
+      this.scene.environment = tex;
+    } catch {
+      this.envKind = "none";
+    }
   }
 
   start(): void {
@@ -246,8 +313,16 @@ export class GlRenderer {
   dispose(): void {
     this.running = false;
     cancelAnimationFrame(this.raf);
-    for (const node of this.aircraft.values()) this.scene.remove(node.outer);
+    for (const node of this.aircraft.values()) {
+      this.scene.remove(node.outer);
+      disposeAircraftLights(node.lights);
+    }
     this.aircraft.clear();
+    if (this.envTex) {
+      this.envTex.dispose();
+      this.envTex = null;
+      this.scene.environment = null;
+    }
     for (const b of this.bridges.values()) this.scene.remove(b.group);
     this.bridges.clear();
     for (const d of this.disposables) {
@@ -271,9 +346,16 @@ export class GlRenderer {
   // suelo se regenere con el nuevo tope.
   private applyQuality(): void {
     const q = this.bridge.getQuality();
-    const sig = [q.pixelRatioCap, q.shadowMapSize, q.fpsCap, q.groundTextureMaxPx].join("|");
+    const sig = [
+      q.pixelRatioCap, q.shadowMapSize, q.fpsCap, q.groundTextureMaxPx,
+      q.fullLodCap, q.envReflections, q.strobes,
+    ].join("|");
     if (sig === this.qualitySig) return;
     this.qualitySig = sig;
+    // Fase 8.1: reflejos de entorno segun el escalon (Baja los apaga).
+    if (this.envTex) {
+      this.scene.environment = q.envReflections ? this.envTex : null;
+    }
     this.fpsCap = q.fpsCap;
     const pr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap);
     this.renderer.setPixelRatio(pr);
@@ -679,7 +761,7 @@ export class GlRenderer {
       }
       const key = [
         Math.round(view.cx), Math.round(view.cy), Math.round(view.scale * 1000),
-        this.night, snapshot.length, posSum, bridgeAnim,
+        this.night, snapshot.length, posSum, bridgeAnim, this.fullCount,
       ].join("|");
       if (key !== this.shadowKey) {
         this.shadowKey = key;
@@ -729,8 +811,9 @@ export class GlRenderer {
 
   private updateAircraft(snapshot: GlAircraftState[], dt: number, nowMs: number): void {
     const seen = new Set<string>();
+    const quality = this.bridge.getQuality();
     const castShadows =
-      this.bridge.getQuality().aircraftShadows &&
+      quality.aircraftShadows &&
       snapshot.length <= SHADOW_OFF_AIRCRAFT_OVER;
     if (castShadows !== this.lastCastShadows) {
       this.lastCastShadows = castShadows;
@@ -740,16 +823,43 @@ export class GlRenderer {
         });
       }
     }
+    // Fase 8.1: parametros una sola vez por avion y resolucion de LOD
+    // de toda la flota (histeresis + tope del escalon, ver lod.ts). El
+    // largo proyectado usa la escala de la vista compartida.
+    const view = this.bridge.getView();
+    const selectedHex = this.bridge.getSelectedHex();
+    const paramsByHex = new Map<string, ModelParams>();
+    const lodItems: LodItem[] = [];
+    for (const ac of snapshot) {
+      const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
+      paramsByHex.set(ac.hex, params);
+      lodItems.push({
+        hex: ac.hex,
+        px: params.length * view.scale,
+        selected: ac.hex === selectedHex,
+        current: this.aircraft.get(ac.hex)?.lod ?? "simple",
+      });
+    }
+    const lods = resolveLods(lodItems, quality.fullLodCap);
+    let fulls = 0;
+    for (const l of lods.values()) if (l === "full") fulls++;
+    this.fullCount = fulls;
+
+    const tSec = nowMs / 1000;
     for (const ac of snapshot) {
       seen.add(ac.hex);
-      const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
+      const params = paramsByHex.get(ac.hex)!;
+      const lod = lods.get(ac.hex) ?? "simple";
       const livery = resolveLivery(ac.callsign, ac.reg);
-      const key = `${geometryKey(params)}|${livery.id}|${params.cargo ? "cargo" : "pax"}`;
+      const key = `${geometryKey(params, lod)}|${livery.id}|${params.cargo ? "cargo" : "pax"}`;
       let node = this.aircraft.get(ac.hex);
       if (!node || node.paramsKey !== key) {
-        if (node) this.scene.remove(node.outer);
-        const mats = liveryMaterials(livery, ac.reg, params.cargo, params.length);
-        const built = buildAircraft(params, mats);
+        if (node) {
+          this.scene.remove(node.outer);
+          disposeAircraftLights(node.lights);
+        }
+        const mats = liveryMaterials(livery, ac.reg, params, lod);
+        const built = buildAircraft(params, mats, lod);
         built.group.traverse((o) => {
           if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = castShadows;
         });
@@ -762,10 +872,23 @@ export class GlRenderer {
         node = {
           outer, inner, props: built.props, paramsKey: key,
           heading: ac.headingDeg ?? 0, bank: 0, pitch: 0, lastSeenAt: nowMs,
+          lod, phase: phaseForId(ac.hex), lights: built.lights,
         };
         this.aircraft.set(ac.hex, node);
       }
       node.lastSeenAt = nowMs;
+      node.lod = lod;
+      // Luces (Fase 8.1): opacidades por frame desde los patrones puros
+      // de lights.ts. Baliza siempre; navegacion segun dia/noche;
+      // strobes solo en el aire o rodando, y apagados en el escalon Baja.
+      const lights = node.lights;
+      const navO = 0.9 * navFactor(this.night);
+      for (const m of lights.navMats) m.opacity = navO;
+      lights.beaconMat.opacity = beaconIntensity(tSec, node.phase) * (this.night ? 1 : 0.8);
+      lights.strobeMat.opacity =
+        quality.strobes && strobesActive(ac.ground, ac.speedKt)
+          ? strobeIntensity(tSec, node.phase) * strobeFactor(this.night)
+          : 0;
       // Rumbo suavizado + banqueo por velocidad de giro
       const targetHeading = ac.headingDeg ?? node.heading;
       const dHead = angleDeltaDeg(node.heading, targetHeading);
@@ -791,6 +914,7 @@ export class GlRenderer {
     for (const [hex, node] of [...this.aircraft]) {
       if (!seen.has(hex)) {
         this.scene.remove(node.outer);
+        disposeAircraftLights(node.lights);
         this.aircraft.delete(hex);
       }
     }

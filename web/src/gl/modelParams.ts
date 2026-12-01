@@ -1,14 +1,266 @@
-// Parametros de modelo 3D por tipo de avion (Fase 5). Extiende la tabla
-// de tamanos de aircraftTypes.ts (largo, envergadura, altura de cola) con
-// lo que el constructor procedural de modelos necesita: cantidad y
-// posicion de motores, familia de silueta, radio de fuselaje, si es
-// turbohelice (discos de helice) y si es carguero (sin ventanillas, por
-// operador FDX/UPS/ATI). Todo sale de datos en codigo: ningun modelo ni
-// textura se descarga en runtime.
+// Parametros de modelo 3D por tipo de avion (Fase 5, extendido en la
+// Fase 8.1). Extiende la tabla de tamanos de aircraftTypes.ts (largo,
+// envergadura, altura de cola) con lo que el constructor procedural de
+// modelos necesita: cantidad y posicion de motores, familia de silueta,
+// radio de fuselaje, si es turbohelice (discos de helice) y si es
+// carguero (sin ventanillas, por operador FDX/UPS/ATI).
+//
+// Fase 8.1: cada familia/tipo tiene ademas un PERFIL de forma (abajo):
+// el usuario comparo con el ejemplo y los modelos se parecian demasiado
+// entre si ("un 737 y un A320 se parecen demasiado"). El perfil define
+// morro (largo, caida, forma de cabina), seccion del fuselaje, planta
+// alar (flecha, afinamiento, posicion), estabilizadores, deriva con o
+// sin aleta dorsal, filas de ventanillas (A380: dos pisos), joroba de
+// piso superior (747) y el estilo de winglet por tipo. Todo sale de
+// datos en codigo: ningun modelo ni textura se descarga en runtime.
+//
+// Como sumar un tipo: alcanza con agregarlo a AIRCRAFT_SIZES
+// (aircraftTypes.ts) y, si su forma difiere del default de su familia,
+// una fila en PROFILE_BY_TYPE / WINGLET_BY_TYPE / NACELLE_RADIUS.
 import { aircraftSize, FOUR_ENGINE } from "../aircraftTypes";
 
 export type Family = "widebody" | "narrowbody" | "regional" | "turboprop" | "generic";
 export type EnginePosition = "wing" | "rear";
+export type WingletStyle = "none" | "blended" | "sharklet" | "scimitar" | "raked" | "fence";
+export type CockpitStyle = "angular" | "band" | "raked" | "mask" | "small" | "rounded";
+
+export interface FamilyProfile {
+  id: string;
+  // Morro: fraccion del largo que ocupa la seccion de nariz, cuanto
+  // cae la punta (fraccion del radio) y si termina en punta o redondo.
+  noseLenFrac: number;
+  noseDroop: number;
+  pointed: boolean;
+  // Seccion transversal: 1 = circular; <1 = ovalado vertical (widebody).
+  oval: number;
+  cockpit: CockpitStyle;
+  // Planta alar: cuerda raiz (fraccion del largo), posicion del borde
+  // de ataque raiz (x desde el centro, + hacia el morro, fraccion del
+  // largo), flecha del borde de ataque (grados) y afinamiento punta/raiz.
+  wingRootChordFrac: number;
+  wingPosFrac: number;
+  wingLeSweepDeg: number;
+  wingTaper: number;
+  // Estabilizador horizontal: envergadura (fraccion de la del ala) y flecha.
+  hstabSpanFrac: number;
+  hstabSweepDeg: number;
+  // Deriva: flecha del borde de ataque y aleta dorsal (737/A320 la tienen).
+  finSweepDeg: number;
+  dorsal: boolean;
+  // Filas de ventanillas laterales (A380: 2) y joroba de piso superior (747).
+  deckRows: 1 | 2;
+  upperDeckHump: boolean;
+  // Paso de ventanillas para la textura (m) y puertas como fracciones x
+  // de la textura lateral (0 = cola, 1 = morro).
+  windowPitchM: number;
+  doorFracs: number[];
+}
+
+const DOORS_NB = [0.1, 0.86];
+const DOORS_WB = [0.08, 0.36, 0.62, 0.88];
+const DOORS_A380 = [0.07, 0.29, 0.51, 0.71, 0.9];
+const DOORS_RJ = [0.12, 0.84];
+
+export const PROFILES: Record<string, FamilyProfile> = {
+  // 737: morro en punta con cabina angulosa y caida marcada, aleta
+  // dorsal, winglet blended (NG) o split-scimitar (MAX, por tipo).
+  b737: {
+    id: "b737", noseLenFrac: 0.15, noseDroop: 0.38, pointed: true, oval: 1,
+    cockpit: "angular", wingRootChordFrac: 0.185, wingPosFrac: 0.16,
+    wingLeSweepDeg: 25, wingTaper: 0.24, hstabSpanFrac: 0.36, hstabSweepDeg: 28,
+    finSweepDeg: 38, dorsal: true, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: DOORS_NB,
+  },
+  // Familia A320: morro redondeado y mas corto, cabina en banda curva.
+  a320fam: {
+    id: "a320fam", noseLenFrac: 0.13, noseDroop: 0.18, pointed: false, oval: 1,
+    cockpit: "band", wingRootChordFrac: 0.19, wingPosFrac: 0.155,
+    wingLeSweepDeg: 25, wingTaper: 0.24, hstabSpanFrac: 0.37, hstabSweepDeg: 28,
+    finSweepDeg: 38, dorsal: true, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: DOORS_NB,
+  },
+  // A220 (ex CSeries): morro fino, cabina en banda, ala de flecha suave.
+  a220: {
+    id: "a220", noseLenFrac: 0.14, noseDroop: 0.22, pointed: false, oval: 1,
+    cockpit: "band", wingRootChordFrac: 0.17, wingPosFrac: 0.15,
+    wingLeSweepDeg: 24, wingTaper: 0.26, hstabSpanFrac: 0.36, hstabSweepDeg: 26,
+    finSweepDeg: 36, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: DOORS_NB,
+  },
+  // E-Jets: fuselaje esbelto, morro suave, sin dorsal.
+  ejet: {
+    id: "ejet", noseLenFrac: 0.14, noseDroop: 0.2, pointed: false, oval: 1,
+    cockpit: "rounded", wingRootChordFrac: 0.16, wingPosFrac: 0.14,
+    wingLeSweepDeg: 23, wingTaper: 0.28, hstabSpanFrac: 0.38, hstabSweepDeg: 26,
+    finSweepDeg: 36, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.71, doorFracs: DOORS_RJ,
+  },
+  // CRJ: muy esbelto, motores traseros, cola en T, cabina chica.
+  crj: {
+    id: "crj", noseLenFrac: 0.13, noseDroop: 0.16, pointed: true, oval: 1,
+    cockpit: "small", wingRootChordFrac: 0.15, wingPosFrac: 0.1,
+    wingLeSweepDeg: 24, wingTaper: 0.3, hstabSpanFrac: 0.4, hstabSweepDeg: 30,
+    finSweepDeg: 42, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.66, doorFracs: DOORS_RJ,
+  },
+  // ATR: ala alta recta, morro corto redondeado.
+  atr: {
+    id: "atr", noseLenFrac: 0.12, noseDroop: 0.14, pointed: false, oval: 1,
+    cockpit: "rounded", wingRootChordFrac: 0.14, wingPosFrac: 0.13,
+    wingLeSweepDeg: 2, wingTaper: 0.62, hstabSpanFrac: 0.4, hstabSweepDeg: 8,
+    finSweepDeg: 30, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.71, doorFracs: DOORS_RJ,
+  },
+  // 757: morro en punta (el "delfin"), ala fina.
+  b757: {
+    id: "b757", noseLenFrac: 0.15, noseDroop: 0.3, pointed: true, oval: 1,
+    cockpit: "angular", wingRootChordFrac: 0.17, wingPosFrac: 0.16,
+    wingLeSweepDeg: 25, wingTaper: 0.25, hstabSpanFrac: 0.36, hstabSweepDeg: 28,
+    finSweepDeg: 38, dorsal: true, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: [0.09, 0.42, 0.68, 0.88],
+  },
+  // 767: morro redondeado, flecha mayor que los narrowbody.
+  b767: {
+    id: "b767", noseLenFrac: 0.14, noseDroop: 0.2, pointed: false, oval: 0.97,
+    cockpit: "band", wingRootChordFrac: 0.18, wingPosFrac: 0.16,
+    wingLeSweepDeg: 31, wingTaper: 0.26, hstabSpanFrac: 0.37, hstabSweepDeg: 32,
+    finSweepDeg: 40, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: DOORS_WB,
+  },
+  // 777: fuselaje grande ovalado, motores enormes, punta raked.
+  b777: {
+    id: "b777", noseLenFrac: 0.13, noseDroop: 0.2, pointed: false, oval: 0.95,
+    cockpit: "band", wingRootChordFrac: 0.185, wingPosFrac: 0.17,
+    wingLeSweepDeg: 31, wingTaper: 0.22, hstabSpanFrac: 0.37, hstabSweepDeg: 33,
+    finSweepDeg: 40, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: DOORS_WB,
+  },
+  // 787: morro lleno con cabina raked grande, ala muy flechada, raked tip.
+  b787: {
+    id: "b787", noseLenFrac: 0.14, noseDroop: 0.26, pointed: false, oval: 0.96,
+    cockpit: "raked", wingRootChordFrac: 0.18, wingPosFrac: 0.165,
+    wingLeSweepDeg: 32, wingTaper: 0.2, hstabSpanFrac: 0.36, hstabSweepDeg: 34,
+    finSweepDeg: 40, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.81, doorFracs: DOORS_WB,
+  },
+  // A330/A340: morro redondeado clasico Airbus, seccion ancha.
+  a330fam: {
+    id: "a330fam", noseLenFrac: 0.13, noseDroop: 0.18, pointed: false, oval: 0.96,
+    cockpit: "band", wingRootChordFrac: 0.185, wingPosFrac: 0.165,
+    wingLeSweepDeg: 30, wingTaper: 0.24, hstabSpanFrac: 0.37, hstabSweepDeg: 32,
+    finSweepDeg: 40, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: DOORS_WB,
+  },
+  // A350: cabina con mascara negra raked, ala curva (winglet blended alto).
+  a350: {
+    id: "a350", noseLenFrac: 0.13, noseDroop: 0.2, pointed: false, oval: 0.96,
+    cockpit: "mask", wingRootChordFrac: 0.18, wingPosFrac: 0.165,
+    wingLeSweepDeg: 31, wingTaper: 0.21, hstabSpanFrac: 0.36, hstabSweepDeg: 33,
+    finSweepDeg: 40, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.81, doorFracs: DOORS_WB,
+  },
+  // A380: dos pisos completos, morro bajo y redondo, 5 puertas por lado.
+  a380: {
+    id: "a380", noseLenFrac: 0.12, noseDroop: 0.22, pointed: false, oval: 0.94,
+    cockpit: "band", wingRootChordFrac: 0.2, wingPosFrac: 0.17,
+    wingLeSweepDeg: 33, wingTaper: 0.22, hstabSpanFrac: 0.38, hstabSweepDeg: 34,
+    finSweepDeg: 40, dorsal: false, deckRows: 2, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: DOORS_A380,
+  },
+  // 747: joroba de piso superior al frente, flecha grande.
+  b747: {
+    id: "b747", noseLenFrac: 0.13, noseDroop: 0.2, pointed: false, oval: 0.95,
+    cockpit: "band", wingRootChordFrac: 0.19, wingPosFrac: 0.17,
+    wingLeSweepDeg: 37, wingTaper: 0.24, hstabSpanFrac: 0.37, hstabSweepDeg: 35,
+    finSweepDeg: 42, dorsal: false, deckRows: 1, upperDeckHump: true,
+    windowPitchM: 0.76, doorFracs: DOORS_WB,
+  },
+  // Defaults por familia para tipos sin perfil propio.
+  genericWide: {
+    id: "genericWide", noseLenFrac: 0.13, noseDroop: 0.2, pointed: false, oval: 0.96,
+    cockpit: "band", wingRootChordFrac: 0.18, wingPosFrac: 0.16,
+    wingLeSweepDeg: 30, wingTaper: 0.24, hstabSpanFrac: 0.37, hstabSweepDeg: 32,
+    finSweepDeg: 40, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: DOORS_WB,
+  },
+  genericNarrow: {
+    id: "genericNarrow", noseLenFrac: 0.14, noseDroop: 0.24, pointed: false, oval: 1,
+    cockpit: "rounded", wingRootChordFrac: 0.18, wingPosFrac: 0.155,
+    wingLeSweepDeg: 25, wingTaper: 0.25, hstabSpanFrac: 0.37, hstabSweepDeg: 28,
+    finSweepDeg: 38, dorsal: true, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.76, doorFracs: DOORS_NB,
+  },
+  genericRegional: {
+    id: "genericRegional", noseLenFrac: 0.13, noseDroop: 0.18, pointed: false, oval: 1,
+    cockpit: "rounded", wingRootChordFrac: 0.16, wingPosFrac: 0.13,
+    wingLeSweepDeg: 23, wingTaper: 0.28, hstabSpanFrac: 0.38, hstabSweepDeg: 27,
+    finSweepDeg: 37, dorsal: false, deckRows: 1, upperDeckHump: false,
+    windowPitchM: 0.71, doorFracs: DOORS_RJ,
+  },
+};
+
+const PROFILE_BY_TYPE: Record<string, string> = {
+  B737: "b737", B738: "b737", B739: "b737", B38M: "b737",
+  A319: "a320fam", A320: "a320fam", A321: "a320fam", A20N: "a320fam", A21N: "a320fam",
+  A223: "a220", BCS3: "a220",
+  E170: "ejet", E190: "ejet", E75L: "ejet", E75S: "ejet",
+  CRJ2: "crj", CRJ7: "crj", CRJ9: "crj",
+  AT76: "atr", AT46: "atr", AT75: "atr", DH8D: "atr",
+  B752: "b757",
+  B762: "b767", B763: "b767",
+  B772: "b777", B773: "b777", B77L: "b777",
+  B788: "b787", B789: "b787", B78X: "b787",
+  A332: "a330fam", A333: "a330fam", A339: "a330fam", A346: "a330fam",
+  A359: "a350",
+  A388: "a380",
+  B744: "b747", B748: "b747",
+};
+
+// Winglet por tipo: blended clasico (737NG, 767, A330), split-scimitar
+// (737 MAX), sharklets (A320neo y A321ceo tardios), raked tip sin
+// winglet vertical (787, 777-300ER/LR, 747-8), fence arriba/abajo
+// (A320ceo, A380), sin nada (757 clasico, regionales chicos).
+const WINGLET_BY_TYPE: Record<string, WingletStyle> = {
+  B737: "blended", B738: "blended", B739: "blended", B38M: "scimitar",
+  A319: "fence", A320: "fence", A321: "sharklet", A20N: "sharklet", A21N: "sharklet",
+  A223: "blended", BCS3: "blended",
+  E170: "blended", E190: "blended", E75L: "blended", E75S: "blended",
+  CRJ2: "blended", CRJ7: "blended", CRJ9: "blended",
+  AT76: "none", AT46: "none", AT75: "none", DH8D: "none",
+  B752: "none",
+  B762: "none", B763: "blended",
+  B772: "none", B773: "raked", B77L: "raked",
+  B788: "raked", B789: "raked", B78X: "raked",
+  A332: "blended", A333: "blended", A339: "blended", A346: "blended",
+  A359: "blended",
+  A388: "fence",
+  B744: "blended", B748: "raked",
+};
+
+const WINGLET_BY_FAMILY: Record<Family, WingletStyle> = {
+  widebody: "blended",
+  narrowbody: "blended",
+  regional: "blended",
+  turboprop: "none",
+  generic: "blended",
+};
+
+// Radio de gondola de motor (m): el GE90 del 777-300ER es el mas grande
+// en servicio; los narrowbody quedan muy por debajo. Es EL rasgo que
+// separa visualmente a un B77W de un A330 o un 787 de un A320.
+const NACELLE_RADIUS: Record<string, number> = {
+  B773: 1.68, B77L: 1.6, B772: 1.42,
+  B788: 1.42, B789: 1.42, B78X: 1.42,
+  A359: 1.4, A339: 1.32, A388: 1.28, B748: 1.32, B744: 1.2,
+  A346: 1.05, A332: 1.18, A333: 1.18,
+  B762: 1.05, B763: 1.05, B752: 0.95,
+  A321: 0.92, A21N: 0.95, A320: 0.82, A20N: 0.95, A319: 0.82,
+  B737: 0.78, B738: 0.78, B739: 0.78, B38M: 0.82,
+  BCS3: 0.72, A223: 0.72,
+  E190: 0.62, E170: 0.58, E75L: 0.6, E75S: 0.6,
+  CRJ2: 0.48, CRJ7: 0.52, CRJ9: 0.55,
+  AT76: 0.45,
+};
 
 export interface ModelParams {
   type: string | null;
@@ -19,6 +271,7 @@ export interface ModelParams {
   fuselageRadius: number; // m
   engineCount: number;
   enginePosition: EnginePosition;
+  engineRadius: number; // m, gondola (turbohelice: nucleo del motor)
   propellers: boolean;
   tTail: boolean;
   noseStyle: "round" | "pointed";
@@ -28,6 +281,9 @@ export interface ModelParams {
   bellyClearance: number; // m
   // Altura del centro del fuselaje sobre el suelo cuando esta parado
   centerHeight: number; // m
+  // Fase 8.1: perfil de forma y winglet del tipo.
+  profile: FamilyProfile;
+  winglet: WingletStyle;
 }
 
 // Radio de fuselaje por tipo (mitad del ancho real, redondeado).
@@ -70,6 +326,30 @@ export function familyForType(
   return "generic";
 }
 
+export function profileForType(
+  type: string | null | undefined,
+  family: Family
+): FamilyProfile {
+  const t = (type ?? "").toUpperCase();
+  const id = PROFILE_BY_TYPE[t];
+  if (id && PROFILES[id]) return PROFILES[id];
+  if (family === "widebody") return PROFILES.genericWide;
+  if (family === "narrowbody") return PROFILES.genericNarrow;
+  if (family === "turboprop") return PROFILES.atr;
+  return PROFILES.genericRegional;
+}
+
+// Acabado de superficie del fuselaje segun el color superior de la
+// livery: pinturas claras, semi-mate satinado; oscuras (SWA, Virgin),
+// un poco mas rugosas. Funcion pura, la usa el material 3D.
+export function surfaceFinish(fuselageTopHex: string): { metalness: number; roughness: number } {
+  const n = parseInt((fuselageTopHex ?? "").replace("#", ""), 16);
+  if (Number.isNaN(n)) return { metalness: 0.15, roughness: 0.4 };
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return { metalness: 0.15, roughness: lum > 0.6 ? 0.35 : 0.45 };
+}
+
 // Resuelve los parametros completos de modelo para un avion concreto.
 // callsignPrefix: prefijo ICAO de 3 letras del callsign (para cargo).
 export function modelParams(
@@ -85,6 +365,8 @@ export function modelParams(
   const propellers = family === "turboprop";
   const rear = t ? REAR_ENGINE_TYPES.has(t) : false;
   const engineCount = propellers ? 2 : t && FOUR_ENGINE.has(t) ? 4 : 2;
+  const profile = profileForType(t, family);
+  const fallbackNacelle = propellers ? radius * 0.34 : radius * 0.42;
   return {
     type: t,
     family,
@@ -94,19 +376,23 @@ export function modelParams(
     fuselageRadius: radius,
     engineCount,
     enginePosition: rear ? "rear" : "wing",
+    engineRadius: (t && NACELLE_RADIUS[t]) || fallbackNacelle,
     propellers,
     tTail: rear,
-    noseStyle: t && POINTED_NOSE_TYPES.has(t) ? "pointed" : "round",
+    noseStyle: profile.pointed || (t && POINTED_NOSE_TYPES.has(t)) ? "pointed" : "round",
     highWing: propellers,
     cargo: !!callsignPrefix && CARGO_PREFIXES.has(callsignPrefix.toUpperCase()),
     bellyClearance: defaults.belly,
     centerHeight: defaults.belly + radius,
+    profile,
+    winglet: (t && WINGLET_BY_TYPE[t]) || WINGLET_BY_FAMILY[family],
   };
 }
 
 // Clave de cache de geometrias: dos aviones con la misma clave comparten
 // la misma geometria construida (solo cambian materiales por livery).
-export function geometryKey(p: ModelParams): string {
+// El LOD va en la clave: FULL y SIMPLE del mismo tipo coexisten.
+export function geometryKey(p: ModelParams, lod: "full" | "simple" = "simple"): string {
   return [
     p.family,
     p.length.toFixed(1),
@@ -119,5 +405,9 @@ export function geometryKey(p: ModelParams): string {
     p.tTail ? "ttail" : "lowtail",
     p.noseStyle,
     p.highWing ? "hi" : "lo",
+    p.profile.id,
+    p.winglet,
+    p.engineRadius.toFixed(2),
+    lod,
   ].join("|");
 }
