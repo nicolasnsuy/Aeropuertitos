@@ -12,13 +12,21 @@ export type GlStatus = "ready" | "failed";
 export default function GlView({
   bridge,
   onStatus,
+  onUnmount,
 }: {
   bridge: GlBridge;
   onStatus: (s: GlStatus) => void;
+  // Fix Fase 6.1: App necesita enterarse del desmontaje en el mismo
+  // commit (cleanup) para bajar su flag de "GL activo" y resetear el
+  // estado a "unknown". Sin esto, el estado "ready" sobrevivía al
+  // desmontaje y la vista cenital podía quedar sin renderer que dibuje.
+  onUnmount?: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const statusRef = useRef(onStatus);
   statusRef.current = onStatus;
+  const unmountRef = useRef(onUnmount);
+  unmountRef.current = onUnmount;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -46,6 +54,13 @@ export default function GlView({
         renderer?.dispose();
       } catch {
         // el dispose es best-effort al desmontar
+      }
+      // Siempre al final del cleanup, pase lo que pase con el dispose:
+      // el dueno (App) baja su flag de GL activo en este mismo commit.
+      try {
+        unmountRef.current?.();
+      } catch {
+        // el aviso de desmontaje nunca puede romper el desmontaje
       }
     };
   }, [bridge]);

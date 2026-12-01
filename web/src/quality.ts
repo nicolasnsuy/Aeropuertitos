@@ -127,6 +127,21 @@ export function nextAutoTier(
   return { tier: current, goodWindows: 0 };
 }
 
+// Compuerta de FPS de los loops de render (fix Fase 6.1, funcion pura
+// testeable): decide si este frame toca dibujar segun el tope del
+// escalon. Dos garantias que el codigo inline no aseguraba:
+//  - el PRIMER frame siempre dibuja (lastDrawMs <= 0: recien montado el
+//    loop o recien cambiado el modo de vista/renderer, nunca se espera
+//    un intervalo entero con la pantalla en blanco);
+//  - un tope invalido (0 o negativo) significa "sin tope", nunca
+//    "no dibujar jamas" (1000/0 = Infinity dejaria la compuerta
+//    cerrada para siempre).
+export function fpsGateAllows(lastDrawMs: number, nowMs: number, fpsCap: number): boolean {
+  if (!(fpsCap > 0)) return true;
+  if (!(lastDrawMs > 0)) return true;
+  return nowMs - lastDrawMs >= 1000 / fpsCap - 1;
+}
+
 // Motor efectivo segun el selector y la disponibilidad real de WebGL:
 //  - "2d": siempre el clasico, WebGL ni se inicializa;
 //  - "gl": WebGL si esta disponible; si no, clasico (App muestra el aviso);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, TaxiRouteData } from "./types";
 import { airlineForCallsign } from "./airlines";
 import {
@@ -38,9 +38,11 @@ import { drawAircraftModel, paintLiveryPreview } from "./drawAircraft";
 import GlView from "./gl/GlView";
 import type { GlAircraftState, GlBridge } from "./gl/renderer";
 import { texturePlan, type GroundExtent } from "./gl/groundTexture";
+import { resolveRenderer, shouldMountGl } from "./rendererSelect";
 import {
   TIER_LABEL,
   TIER_PARAMS,
+  fpsGateAllows,
   loadMotor,
   loadQualitySetting,
   nextAutoTier,
@@ -724,9 +726,36 @@ export default function App() {
   // que anclas se usan para picking y coleccion.
   // Fase 6: el selector Motor manda: "2d" ni monta GlView; "auto"/"gl"
   // montan y si WebGL falla se cae al 2D con el aviso de siempre.
-  const glEnabled = motor !== "2d" && tilt && scene !== REGIONAL && !tvMode;
+  // Fix Fase 6.1: la decision sale de la funcion pura de rendererSelect
+  // (shouldMountGl / resolveRenderer, testeada sobre toda la matriz).
+  // glActiveRef ya NO se escribe durante el render: escribir refs en el
+  // render dejaba valores de pasadas descartadas por React, y con el ref
+  // clavado en true el loop 2D hacia early-return para siempre al pasar
+  // a cenital (pantalla en blanco y congelada en la Pi). El ref solo se
+  // escribe desde el efecto de abajo (post-confirmacion) y desde el
+  // cleanup de desmontaje de GlView (onGlUnmount), y glStatus vuelve a
+  // "unknown" al desmontar: un montaje nuevo nunca hereda un "ready"
+  // viejo de un renderer que ya no existe.
+  const glEnabled = shouldMountGl({ tilt, scene, regionalScene: REGIONAL, tvMode, motor });
   const glActiveRef = useRef(false);
-  glActiveRef.current = glEnabled && glStatus === "ready";
+  useEffect(() => {
+    glActiveRef.current =
+      resolveRenderer({ tilt, scene, regionalScene: REGIONAL, tvMode, motor, glReady: glStatus === "ready" }) === "gl";
+  }, [tilt, scene, motor, tvMode, glStatus]);
+  const onGlUnmount = useCallback(() => {
+    glActiveRef.current = false;
+    setGlStatus("unknown");
+  }, []);
+  // Fix Fase 6.1: al cambiar vista/escena/motor, el proximo frame 2D se
+  // dibuja SIEMPRE (sin esperar la compuerta de FPS) y las caches de
+  // capa estatica y vineta se invalidan: ningun cambio de modo puede
+  // dejar en pantalla el frame del renderer anterior.
+  const forceDrawRef = useRef(true);
+  useEffect(() => {
+    forceDrawRef.current = true;
+    staticRef.current = null;
+    vignetteRef.current = null;
+  }, [tilt, scene, motor]);
   // Fase 6: el snapshot para el renderer GL reutiliza el array y los
   // objetos por hex (pool). Antes se creaban un array y un objeto nuevos
   // por avion en CADA frame: basura constante para el GC de la Pi.
@@ -1266,6 +1295,10 @@ export default function App() {
     let raf = 0;
     let lastFrame = performance.now();
     let lastDraw = 0;
+    // Fix Fase 6.1: ultimo frame 2D completado sin excepciones y ultimo
+    // aviso de error (para el watchdog y no inundar la consola).
+    let lastOkAt = 0;
+    let lastErrLogAt = 0;
 
     const renderGround = (view: ViewState, W: number, H: number, dpr: number, key: string, flatBuildings: boolean) => {
       const off = document.createElement("canvas");
@@ -1328,17 +1361,44 @@ export default function App() {
 
       // Fase 5: con el renderer WebGL activo, este loop solo mantiene el
       // centrado de seguir/TV sobre viewRef (estado compartido con GL) y
-      // no dibuja el canvas 2D, que queda tapado por el canvas GL.
-      if (glActiveRef.current) return;
+      // no dibuja el canvas 2D, que queda tapado por el canvas GL. El
+      // watchdog de abajo no corre en este modo: lastOkAt se refresca
+      // para que al volver al 2D no dispare un reseteo espurio.
+      if (glActiveRef.current) { lastOkAt = nowMs; return; }
+
+      // Fix Fase 6.1: watchdog del motor 2D. Si ningun frame 2D se
+      // completo en mas de 2 s (una excepcion persistente en un pase, una
+      // cache trabada), se invalidan la capa estatica y la vineta y se
+      // fuerza un re-render completo en el proximo frame: el canvas 2D
+      // nunca puede quedar en blanco de forma permanente.
+      if (lastOkAt > 0 && nowMs - lastOkAt > 2000) {
+        staticRef.current = null;
+        vignetteRef.current = null;
+        forceDrawRef.current = true;
+        lastOkAt = nowMs;
+        console.warn("[Aeropuertitos] Watchdog 2D: 2 s sin frames completos, se resetea la capa estatica.");
+      }
 
       // Fase 6: tope de FPS del escalon de calidad para el dibujo 2D (el
       // centrado de arriba corre siempre; lo caro, que es dibujar, se
       // saltea los frames sobrantes). El frame dibujado cuenta para el
       // medidor de FPS.
-      if (nowMs - lastDraw < 1000 / qual.fpsCap - 1) return;
+      // Fix Fase 6.1: la compuerta es la funcion pura fpsGateAllows (el
+      // primer frame siempre dibuja) y tras un cambio de vista, escena o
+      // motor el primer frame se fuerza sin esperar la compuerta
+      // (forceDrawRef, seteado por el efecto de cambios de modo).
+      if (!forceDrawRef.current && !fpsGateAllows(lastDraw, nowMs, qual.fpsCap)) return;
+      forceDrawRef.current = false;
       lastDraw = nowMs;
       frameTickRef.current();
 
+      // Fix Fase 6.1: todo el cuerpo de dibujo va envuelto. El rAF ya
+      // quedo agendado al entrar (primera linea de draw), asi que el
+      // loop sobrevive igual; el try/catch evita que una excepcion en un
+      // pase deje el frame a mitad de forma silenciosa y sin registro, y
+      // lastOkAt solo avanza si el frame se completo entero (si la
+      // excepcion persiste, el watchdog resetea las caches).
+      try {
       const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
       const effS = effScaleOf(view);
       // Los edificios van como techos planos dentro de la capa de suelo en
@@ -1593,6 +1653,15 @@ export default function App() {
         ctx.fillStyle = isNight ? "#e8ece8" : "#1d2733";
         ctx.fillText(label, job.sx + off + 2, job.sy);
       }
+      // El frame se completo entero: recien ahora el watchdog queda
+      // satisfecho (fix Fase 6.1).
+      lastOkAt = nowMs;
+      } catch (err) {
+        if (nowMs - lastErrLogAt > 5000) {
+          lastErrLogAt = nowMs;
+          console.error("[Aeropuertitos] Error en el loop 2D (se reintenta en el proximo frame):", err);
+        }
+      }
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
@@ -1755,7 +1824,7 @@ export default function App() {
     <>
       <canvas ref={canvasRef} className="map" />
       {glEnabled && glBridgeRef.current && (
-        <GlView bridge={glBridgeRef.current} onStatus={setGlStatus} />
+        <GlView bridge={glBridgeRef.current} onStatus={setGlStatus} onUnmount={onGlUnmount} />
       )}
       {glEnabled && glStatus === "failed" && !glNoteDismissed && (
         <div className="gl-note">

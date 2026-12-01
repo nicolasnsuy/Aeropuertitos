@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   TIER_PARAMS,
+  fpsGateAllows,
   loadMotor,
   loadQualitySetting,
   nextAutoTier,
@@ -149,5 +150,31 @@ describe("persistencia de selectores", () => {
     expect(loadMotor(null)).toBe("auto");
     expect(() => saveQualitySetting("alta", null)).not.toThrow();
     expect(() => saveMotor("gl", null)).not.toThrow();
+  });
+});
+
+describe("fpsGateAllows (compuerta de FPS, fix Fase 6.1)", () => {
+  it("el primer frame siempre dibuja (lastDraw 0), sea cual sea el tope", () => {
+    expect(fpsGateAllows(0, 1000, 30)).toBe(true);
+    expect(fpsGateAllows(0, 1000, 60)).toBe(true);
+    expect(fpsGateAllows(0, 16, 30)).toBe(true);
+  });
+  it("respeta el tope: antes del intervalo no, al llegar si", () => {
+    const t0 = 10_000;
+    // 30 fps => intervalo 33,3 ms (con 1 ms de tolerancia)
+    expect(fpsGateAllows(t0, t0 + 10, 30)).toBe(false);
+    expect(fpsGateAllows(t0, t0 + 32, 30)).toBe(false);
+    expect(fpsGateAllows(t0, t0 + 33, 30)).toBe(true);
+    expect(fpsGateAllows(t0, t0 + 100, 30)).toBe(true);
+    // 60 fps => intervalo 16,7 ms
+    expect(fpsGateAllows(t0, t0 + 15, 60)).toBe(false);
+    expect(fpsGateAllows(t0, t0 + 16, 60)).toBe(true);
+  });
+  it("un tope invalido (0 o negativo) nunca cierra la compuerta para siempre", () => {
+    expect(fpsGateAllows(5000, 5001, 0)).toBe(true);
+    expect(fpsGateAllows(5000, 5001, -30)).toBe(true);
+  });
+  it("tras una pausa larga (pestana oculta) el primer frame dibuja", () => {
+    expect(fpsGateAllows(1000, 1000 + 60_000, 30)).toBe(true);
   });
 });

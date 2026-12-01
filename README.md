@@ -14,6 +14,7 @@ Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado e
 - **Fase 4**: liveries pintadas por aerolínea y especiales por matrícula, modelos pseudo 3D por tipo con deriva vertical pintada, **colección de liveries vistas**, y edificios **oclusores** (los aviones pasan detrás de las terminales). Incluye además el fix del smearing del cache estático y de los umbrales de zoom en vista inclinada (ver la sección Fase 4).
 - **Fase 5**: vista inclinada en **3D real con WebGL** (three.js) para un aeropuerto por vez: modelos procedurales por tipo con texturas de livery generadas, edificios como prismas con oclusión real por profundidad, sombras, luces NASR de noche y **jet bridges por puerta** que se acoplan al avión parado. La cenital, la vista Regional y el modo TV siguen en el motor 2D; si WebGL no está disponible, la inclinada cae al 2D clásico con un aviso (ver la sección Fase 5).
 - **Fase 6**: rendimiento y UI: selectores de **Calidad** (Alta/Media/Baja/Automática) y de **Motor** (Automático/3D WebGL/Clásico 2D) persistidos, tope de FPS y sombras WebGL bajo demanda, **tarjeta flotante** con la ficha del avión al hacer click (picking por raycast en 3D), **menú lateral plegable** (botón « o tecla M) con barra flotante, y readout de fps en vivo (ver la sección Fase 6).
+- **Fase 6.1 (fix)**: la vista cenital quedaba en blanco al salir de la inclinada WebGL; la selección de renderer ahora es una función pura testeada sobre toda la matriz de modos y el flag de "GL activo" ya no se escribe durante el render (ver la sección Fase 6.1).
 
 ## Arquitectura
 
@@ -161,6 +162,19 @@ Click en un avión (en 2D o en WebGL) abre una **tarjeta flotante** abajo a la i
 ### Menú plegable
 
 El botón **«** del encabezado del panel (o la tecla **M**) oculta el menú lateral por completo y el mapa queda a pantalla completa (el canvas ya era a ventana completa: el encuadre no se toca). Con el menú oculto queda una **barra flotante** arriba a la izquierda con ☰ para volver, el selector de escena (IAD/DCA/Regional) y el toggle Inclinada/Cenital, así la app se sigue usando entera. El estado persiste (`localStorage` `aeropuertitos-menu`). El modo TV no cambia.
+
+## Fase 6.1 (fix): la vista cenital quedaba en blanco y congelada
+
+Bug reportado tras desplegar la Fase 6 en la Raspberry Pi: la vista inclinada con WebGL andaba bien, pero al pasar a **Cenital** la pantalla quedaba en blanco y trabada ("se tranca y no veo nada").
+
+**Causa raíz (en el código, `web/src/App.tsx`):** quién dibuja cada frame se decidía con un ref escrito **durante el render** (`glActiveRef.current = glEnabled && glStatus === "ready"`). Escribir refs durante el render no es confiable: React puede ejecutar pasadas de render que nunca se confirman y las escrituras de refs de una pasada descartada no se revierten. Si el ref quedaba en `true` con el árbol ya confirmado en cenital (GlView desmontado), el loop 2D hacía early-return para siempre y el canvas cenital no se dibujaba jamás. Contribuía que `glStatus` nunca volvía a `"unknown"` al desmontar GlView: una vez `"ready"`, quedaba `"ready"` para siempre, así que cualquier desacuerdo entre el ref y el árbol montado se resolvía a favor de un WebGL que ya no existía.
+
+**Arreglo estructural (sin features nuevas):**
+
+- La decisión vive en una función pura, `web/src/rendererSelect.ts` (`shouldMountGl` / `resolveRenderer`), testeada sobre la matriz completa (inclinada/cenital × Motor auto/gl/2d × GL listo/no × escena simple/regional × TV): hay exactamente un renderer activo por combinación, **cenital siempre resuelve al motor 2D** y el canvas GL ni se monta en cenital, regional, TV o Motor 2D.
+- `glActiveRef` solo se escribe desde un efecto (post-confirmación) y desde el cleanup de desmontaje de GlView (`onUnmount`), que además resetea `glStatus` a `"unknown"`: un montaje nuevo nunca hereda el "ready" de un renderer anterior.
+- La compuerta de FPS es la función pura `fpsGateAllows` (`web/src/quality.ts`): el primer frame siempre dibuja y un tope inválido nunca cierra la compuerta para siempre. Tras cualquier cambio de vista, escena o motor, el primer frame 2D se fuerza y se invalidan las cachés de capa estática y viñeta.
+- El cuerpo de dibujo 2D quedó envuelto en try/catch con registro (el loop ya agendaba el próximo rAF al entrar, así que sobrevive) y hay un **watchdog**: si ningún frame 2D se completa en 2 s, se resetean la capa estática y la viñeta y se fuerza un re-render completo. El canvas 2D no puede quedar en blanco de forma permanente.
 
 ## Ideas para la Fase 7
 
