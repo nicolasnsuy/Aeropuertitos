@@ -15,6 +15,9 @@ export interface GeoFeature {
   width: number | null;
   path: [number, number][];
   polygon: boolean;
+  // Fase 3: altura en metros (edificios, terminales, hangares, torre).
+  // Opcional para que geometrias de fases anteriores sigan cargando.
+  height?: number | null;
 }
 
 export interface Geometry {

@@ -1,62 +1,134 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AirportConfig, Geometry, LiveAircraft, LiveData, NasrData, TaxiRouteData } from "./types";
+import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, TaxiRouteData } from "./types";
 import { airlineForCallsign } from "./airlines";
+import {
+  TILT_FACTOR,
+  airportOffset,
+  mergeAircraft,
+  projectLatLon,
+  screenToWorld,
+  worldToScreen,
+  type SourcedAircraft,
+  type ViewState,
+} from "./view";
+import { FOUR_ENGINE, aircraftSize } from "./aircraftTypes";
 
-const R = 6371000;
-const DEG = Math.PI / 180;
+// Umbrales de zoom (px por metro) para detalle y etiquetas: la vista amplia
+// queda limpia y el detalle aparece al acercar. Fase 3.
+const ZOOM = {
+  RUNWAY_MARKINGS: 0.1, // barras de umbral y centerline de pista
+  RUNWAY_EDGE_LINES: 0.06,
+  RUNWAY_LABELS: 0.05, // designadores de pista
+  TAXI_LABELS: 0.3, // letras de taxiway
+  TAXI_CENTERLINE: 0.06,
+  STAND_DOTS: 0.05,
+  STAND_LABELS: 0.28,
+  BUILDING_EXTRUDE: 0.05, // por debajo, techos planos (vista regional)
+  CARS_MIN: 0.03,
+  AIRCRAFT_LABELS: 0.05,
+  AIRPORT_NAME_LABELS: 0.07, // por debajo de esto se rotulan IAD / DCA
+};
 
-function project(lat: number, lon: number, oLat: number, oLon: number): [number, number] {
-  return [
-    (lon - oLon) * DEG * R * Math.cos(oLat * DEG),
-    (lat - oLat) * DEG * R,
-  ];
-}
+const REGIONAL = "REGIONAL";
+const REGIONAL_ICAOS = ["KIAD", "KDCA"];
 
 interface Track {
   prev: [number, number];
   curr: [number, number];
   prevAt: number;
   currAt: number;
-  data: LiveAircraft;
+  data: SourcedAircraft;
 }
 
-const KIND_STYLE: Record<string, { fill?: string; stroke?: string; width?: number }> = {
-  apron: { fill: "#cfc9b8" },
-  terminal: { fill: "#e8e2d4", stroke: "#8a8378" },
-  hangar: { fill: "#d9d4c7", stroke: "#8a8378" },
-  runway: { stroke: "#565a5f", width: 45 },
-  taxiway: { stroke: "#b9b9b4", width: 18 },
-  parking_position: { stroke: "#a33b32", width: 2 },
-};
+// Aeropuerto ya ubicado en el marco de la escena: features con el offset
+// aplicado (en vista simple el offset es [0,0] y se reusa el array original).
+interface SceneAirport {
+  icao: string;
+  cfg: AirportConfig | null;
+  features: GeoFeature[];
+  offset: [number, number];
+}
 
-function drawPlane(ctx: CanvasRenderingContext2D, size: number) {
-  // Silueta simple de avion vista desde arriba, nariz hacia -Y (norte).
-  const s = size;
-  ctx.beginPath();
-  ctx.moveTo(0, -s);
-  ctx.lineTo(s * 0.16, -s * 0.25);
-  ctx.lineTo(s * 0.95, s * 0.35);
-  ctx.lineTo(s * 0.95, s * 0.55);
-  ctx.lineTo(s * 0.16, s * 0.38);
-  ctx.lineTo(s * 0.13, s * 0.8);
-  ctx.lineTo(s * 0.45, s * 1.0);
-  ctx.lineTo(s * 0.45, s * 1.12);
-  ctx.lineTo(0, s * 0.95);
-  ctx.lineTo(-s * 0.45, s * 1.12);
-  ctx.lineTo(-s * 0.45, s * 1.0);
-  ctx.lineTo(-s * 0.13, s * 0.8);
-  ctx.lineTo(-s * 0.16, s * 0.38);
-  ctx.lineTo(-s * 0.95, s * 0.55);
-  ctx.lineTo(-s * 0.95, s * 0.35);
-  ctx.lineTo(-s * 0.16, -s * 0.25);
-  ctx.closePath();
+const PALETTES = {
+  day: {
+    grass: "#c0d0aa", forest: "#8cab6d", water: "#7fb3c8",
+    parking: "#c7c7c0", road: "#a3a6ab", roadDash: "rgba(255,255,255,0.55)",
+    apron: "#c8c0aa", taxiway: "#babab3", taxiCenter: "#d9ba3c",
+    runway: "#565a5f", runwayMark: "#f4f4f0",
+    roof: "#f0ead9", wall: "#b3aa97", wallDark: "#9a917c",
+    label: "#3d4753", taxiLabel: "#5c5322", tree: "#5d7d43",
+    airportName: "rgba(29,39,51,0.35)",
+  },
+  night: {
+    grass: "#2a3d2a", forest: "#1e3020", water: "#274b5c",
+    parking: "#454540", road: "#3d4348", roadDash: "rgba(255,255,255,0.16)",
+    apron: "#4c4c45", taxiway: "#40464a", taxiCenter: "rgba(217,186,60,0.45)",
+    runway: "#33373b", runwayMark: "rgba(255,255,255,0.7)",
+    roof: "#6b665b", wall: "#4c483f", wallDark: "#3a372e",
+    label: "#cfd6cf", taxiLabel: "#c8a832", tree: "#16241a",
+    airportName: "rgba(255,255,255,0.30)",
+  },
+};
+type Palette = (typeof PALETTES)["day"];
+
+// RNG determinista (mulberry32) para arboles y textura: misma semilla por
+// poligono en cada carga, sin parpadeo entre frames ni entre visitas.
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function hash2(x: number, y: number): number {
+  let h = Math.round(x) * 374761393 + Math.round(y) * 668265263;
+  h = (h ^ (h >>> 13)) * 1274126177;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+function pointInPolygon(x: number, y: number, path: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
+    const [xi, yi] = path[i];
+    const [xj, yj] = path[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function polyCentroid(path: [number, number][]): [number, number] {
+  let x = 0, y = 0;
+  for (const p of path) { x += p[0]; y += p[1]; }
+  return [x / path.length, y / path.length];
+}
+
+// Textura de pasto: dos tonos con moteado, pre-renderizada una vez por modo.
+const grassPatterns: Partial<Record<"day" | "night", HTMLCanvasElement>> = {};
+function grassPatternCanvas(night: boolean): HTMLCanvasElement {
+  const key = night ? "night" : "day";
+  const hit = grassPatterns[key];
+  if (hit) return hit;
+  const c = document.createElement("canvas");
+  c.width = 128; c.height = 128;
+  const g = c.getContext("2d")!;
+  g.fillStyle = night ? "#243528" : "#b7c9a8";
+  g.fillRect(0, 0, 128, 128);
+  const rnd = mulberry32(night ? 777 : 1234);
+  for (let i = 0; i < 900; i++) {
+    g.fillStyle = rnd() > 0.5
+      ? (night ? "rgba(255,255,255,0.03)" : "rgba(70,100,50,0.10)")
+      : (night ? "rgba(0,0,0,0.10)" : "rgba(255,255,240,0.08)");
+    g.fillRect(rnd() * 128, rnd() * 128, 2, 2);
+  }
+  grassPatterns[key] = c;
+  return c;
 }
 
 // Salida y puesta del sol (algoritmo NOAA simplificado), en minutos UTC.
 // Regla de noche de la Fase 2: es de dia desde 30 min antes de la salida del
-// sol hasta 30 min despues de la puesta (aprox. el crepusculo civil); el
-// resto es noche.
+// sol hasta 30 min despues de la puesta (aprox. el crepusculo civil).
 function sunMinutesUTC(date: Date, lat: number, lon: number): { sunrise: number; sunset: number } {
+  const DEG = Math.PI / 180;
   const start = Date.UTC(date.getUTCFullYear(), 0, 0);
   const doy = Math.floor((date.getTime() - start) / 86400000);
   const lngHour = lon / 15;
@@ -97,175 +169,832 @@ function fmtAge(sec: number | null | undefined): string {
   return `hace ${Math.round(sec / 60)} min`;
 }
 
+function localTime(cfg: AirportConfig): string {
+  try {
+    return new Intl.DateTimeFormat("es-ES", {
+      timeZone: cfg.timezone, hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(new Date());
+  } catch {
+    return "";
+  }
+}
+
+// Eje de una pista: extremos del path, o el par mas lejano si es poligono.
+function runwayAxis(path: [number, number][]): [[number, number], [number, number]] {
+  let a = path[0];
+  let b = path[path.length - 1];
+  if (a[0] === b[0] && a[1] === b[1] && path.length > 3) {
+    let best = 0;
+    for (let i = 0; i < path.length; i++) {
+      for (let j = i + 1; j < path.length; j++) {
+        const d = Math.hypot(path[i][0] - path[j][0], path[i][1] - path[j][1]);
+        if (d > best) { best = d; a = path[i]; b = path[j]; }
+      }
+    }
+  }
+  return [a, b];
+}
+
+type ToScreen = (x: number, y: number) => [number, number];
+
+function tracePath(ctx: CanvasRenderingContext2D, path: [number, number][], toScreen: ToScreen) {
+  ctx.beginPath();
+  path.forEach(([x, y], i) => {
+    const [sx, sy] = toScreen(x, y);
+    if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+  });
+}
+
+// Marcas de pista (Fase 3): lineas de borde, centerline punteada, barras de
+// umbral y designadores rotados en ambos extremos, segun umbrales de zoom.
+function drawRunwayDetail(
+  ctx: CanvasRenderingContext2D,
+  f: GeoFeature,
+  toScreen: ToScreen,
+  view: ViewState,
+  pal: Palette,
+  W: number,
+  H: number
+) {
+  if (f.path.length < 2) return;
+  const [a, b] = runwayAxis(f.path);
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const len = Math.hypot(dx, dy);
+  if (len < 100) return;
+  const ux = dx / len, uy = dy / len;
+  const nx = -uy, ny = ux;
+  const w = f.width && f.width > 0 ? f.width : 45;
+  const s = view.scale;
+
+  if (s >= ZOOM.RUNWAY_EDGE_LINES) {
+    ctx.strokeStyle = pal.runwayMark;
+    ctx.lineWidth = Math.max(0.8, 0.9 * s);
+    for (const side of [-1, 1]) {
+      const off = (w / 2 - 2) * side;
+      ctx.beginPath();
+      const [x1, y1] = toScreen(a[0] + nx * off, a[1] + ny * off);
+      const [x2, y2] = toScreen(b[0] + nx * off, b[1] + ny * off);
+      ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+  }
+
+  if (s >= ZOOM.RUNWAY_MARKINGS) {
+    // Centerline punteada
+    ctx.strokeStyle = pal.runwayMark;
+    ctx.lineWidth = Math.max(1, 1.6 * s);
+    ctx.setLineDash([Math.max(6, 16 * s), Math.max(5, 12 * s)]);
+    ctx.beginPath();
+    const [cx1, cy1] = toScreen(a[0], a[1]);
+    const [cx2, cy2] = toScreen(b[0], b[1]);
+    ctx.moveTo(cx1, cy1); ctx.lineTo(cx2, cy2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Barras de umbral en ambos extremos
+    const bars = w >= 40 ? 6 : 4;
+    ctx.lineWidth = Math.max(1, 1.8 * s);
+    ctx.lineCap = "butt";
+    for (const end of [0, 1]) {
+      const ex = end === 0 ? a[0] : b[0];
+      const ey = end === 0 ? a[1] : b[1];
+      const dir = end === 0 ? 1 : -1;
+      for (let i = 0; i < bars; i++) {
+        const off = -w * 0.36 + (i * w * 0.72) / Math.max(1, bars - 1);
+        const [x1, y1] = toScreen(ex + ux * dir * 5 + nx * off, ey + uy * dir * 5 + ny * off);
+        const [x2, y2] = toScreen(ex + ux * dir * 16 + nx * off, ey + uy * dir * 16 + ny * off);
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      }
+    }
+  }
+
+  if (s >= ZOOM.RUNWAY_LABELS && f.ref) {
+    const parts = f.ref.split("/");
+    const fontPx = Math.min(34, Math.max(10, 30 * s));
+    ctx.font = `700 ${fontPx}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = pal.runwayMark;
+    const ends: { p: [number, number]; dir: number; label: string | undefined }[] = [
+      { p: a, dir: 1, label: parts[0] },
+      { p: b, dir: -1, label: parts[1] || parts[0] },
+    ];
+    for (const e of ends) {
+      if (!e.label) continue;
+      const anchor: [number, number] = [e.p[0] + ux * e.dir * 30, e.p[1] + uy * e.dir * 30];
+      const [sx, sy] = toScreen(anchor[0], anchor[1]);
+      if (sx < -60 || sy < -60 || sx > W + 60 || sy > H + 60) continue;
+      const tip: [number, number] = [anchor[0] + ux * e.dir * 10, anchor[1] + uy * e.dir * 10];
+      const [tx, ty] = toScreen(tip[0], tip[1]);
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(Math.atan2(ty - sy, tx - sx) + Math.PI / 2);
+      ctx.fillText(e.label.trim(), 0, 0);
+      ctx.restore();
+    }
+  }
+}
+
+const BUILDING_KINDS = new Set(["building", "terminal", "hangar"]);
+const BUILDING_FALLBACK_H: Record<string, number> = { terminal: 16, hangar: 11, building: 8 };
+
+// Capa estatica completa: fondo, landuse, agua, rutas, campo de vuelo,
+// edificios (extruidos en vista inclinada) y arboles. Se renderiza a un
+// canvas offscreen y se reutiliza entre frames (ver loop de dibujo).
+function drawStaticLayer(
+  ctx: CanvasRenderingContext2D,
+  airports: SceneAirport[],
+  trees: { x: number; y: number; r: number; forest: boolean }[],
+  view: ViewState,
+  W: number,
+  H: number,
+  night: boolean
+) {
+  const pal = night ? PALETTES.night : PALETTES.day;
+  const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
+  const s = view.scale;
+
+  // Fondo: textura de pasto
+  const pattern = ctx.createPattern(grassPatternCanvas(night), "repeat");
+  ctx.fillStyle = pattern ?? (night ? "#243528" : "#b7c9a8");
+  ctx.fillRect(0, 0, W, H);
+
+  const byKind = (kinds: string[]) => {
+    const out: GeoFeature[] = [];
+    for (const ap of airports) for (const f of ap.features) if (kinds.includes(f.kind)) out.push(f);
+    return out;
+  };
+  const fillPolys = (features: GeoFeature[], fill: string) => {
+    ctx.fillStyle = fill;
+    for (const f of features) {
+      if (!f.polygon) continue;
+      tracePath(ctx, f.path, toScreen);
+      ctx.closePath();
+      ctx.fill();
+    }
+  };
+
+  // Contexto: pasto, bosque, agua, playas
+  fillPolys(byKind(["grass"]), pal.grass);
+  fillPolys(byKind(["forest"]), pal.forest);
+  fillPolys(byKind(["water"]), pal.water);
+  fillPolys(byKind(["parking"]), pal.parking);
+
+  // Arboles procedurales sobre bosque y pasto
+  if (s >= 0.02) {
+    for (const t of trees) {
+      const [sx, sy] = toScreen(t.x, t.y);
+      if (sx < -8 || sy < -8 || sx > W + 8 || sy > H + 8) continue;
+      ctx.fillStyle = pal.tree;
+      ctx.globalAlpha = t.forest ? 0.85 : 0.5;
+      ctx.beginPath();
+      ctx.arc(sx, sy, Math.max(0.8, t.r * s), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Rutas: banda gris y raya central al acercar
+  for (const f of byKind(["road"])) {
+    const wMeters = f.width && f.width > 0 ? f.width : 10;
+    tracePath(ctx, f.path, toScreen);
+    ctx.strokeStyle = pal.road;
+    ctx.lineWidth = Math.max(1, wMeters * s);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    if (s >= 0.05) {
+      tracePath(ctx, f.path, toScreen);
+      ctx.strokeStyle = pal.roadDash;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([8, 9]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  // Plataformas (poligonos rellenos; lineas como banda)
+  fillPolys(byKind(["apron"]), pal.apron);
+  for (const f of byKind(["apron"])) {
+    if (f.polygon) continue;
+    tracePath(ctx, f.path, toScreen);
+    ctx.strokeStyle = pal.apron;
+    ctx.lineWidth = Math.max(1, (f.width && f.width > 0 ? f.width : 20) * s);
+    ctx.lineCap = "round";
+    ctx.stroke();
+  }
+
+  // Taxiways: banda y centerline amarilla
+  for (const f of byKind(["taxiway"])) {
+    if (f.polygon) {
+      tracePath(ctx, f.path, toScreen);
+      ctx.closePath();
+      ctx.fillStyle = pal.taxiway;
+      ctx.fill();
+      continue;
+    }
+    const wMeters = f.width && f.width > 0 ? f.width : 18;
+    tracePath(ctx, f.path, toScreen);
+    ctx.strokeStyle = pal.taxiway;
+    ctx.lineWidth = Math.max(1, wMeters * s);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    if (s >= ZOOM.TAXI_CENTERLINE) {
+      tracePath(ctx, f.path, toScreen);
+      ctx.strokeStyle = pal.taxiCenter;
+      ctx.lineWidth = Math.max(0.8, 1.1 * s);
+      ctx.stroke();
+    }
+  }
+
+  // Pistas: banda y detalle
+  for (const f of byKind(["runway"])) {
+    if (f.polygon) {
+      tracePath(ctx, f.path, toScreen);
+      ctx.closePath();
+      ctx.fillStyle = pal.runway;
+      ctx.fill();
+    } else {
+      const wMeters = f.width && f.width > 0 ? f.width : 45;
+      tracePath(ctx, f.path, toScreen);
+      ctx.strokeStyle = pal.runway;
+      ctx.lineWidth = Math.max(1.5, wMeters * s);
+      ctx.lineCap = "butt";
+      ctx.stroke();
+    }
+    drawRunwayDetail(ctx, f, toScreen, view, pal, W, H);
+  }
+
+  // Letras de taxiway con zoom alto
+  if (s >= ZOOM.TAXI_LABELS) {
+    ctx.font = "600 9px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const f of byKind(["taxiway"])) {
+      if (!f.ref || f.polygon || f.path.length < 2) continue;
+      const mid = f.path[Math.floor(f.path.length / 2)];
+      const [sx, sy] = toScreen(mid[0], mid[1]);
+      if (sx < -20 || sy < -20 || sx > W + 20 || sy > H + 20) continue;
+      ctx.strokeStyle = night ? "rgba(20,26,20,0.8)" : "rgba(240,240,230,0.8)";
+      ctx.lineWidth = 2.5;
+      ctx.strokeText(f.ref, sx, sy);
+      ctx.fillStyle = pal.taxiLabel;
+      ctx.fillText(f.ref, sx, sy);
+    }
+  }
+
+  // Edificios: extruidos en inclinada (orden pintor por Y), techos en cenital
+  const buildings: { f: GeoFeature; cy: number }[] = [];
+  for (const ap of airports) {
+    for (const f of ap.features) {
+      if (!BUILDING_KINDS.has(f.kind) || !f.polygon || f.path.length < 3) continue;
+      buildings.push({ f, cy: polyCentroid(f.path)[1] });
+    }
+  }
+  buildings.sort((a, b) => b.cy - a.cy); // lejos (norte) primero
+  const extrude = view.tilt && s >= ZOOM.BUILDING_EXTRUDE;
+  for (const { f } of buildings) {
+    const h = f.height && f.height > 0 ? f.height : BUILDING_FALLBACK_H[f.kind] ?? 8;
+    const ground = f.path.map(([x, y]) => toScreen(x, y));
+    if (!extrude) {
+      ctx.beginPath();
+      ground.forEach(([sx, sy], i) => (i === 0 ? ctx.moveTo(sx, sy) : ctx.lineTo(sx, sy)));
+      ctx.closePath();
+      ctx.fillStyle = pal.roof;
+      ctx.fill();
+      ctx.strokeStyle = night ? "rgba(0,0,0,0.4)" : "rgba(61,71,83,0.35)";
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+      continue;
+    }
+    const lift = h * s * 0.9;
+    const roof = ground.map(([sx, sy]) => [sx, sy - lift] as [number, number]);
+    const [ccx, ccy] = polyCentroid(f.path);
+    const [, centSy] = toScreen(ccx, ccy);
+    // Paredes
+    for (let i = 0; i + 1 < ground.length; i++) {
+      const midSy = (ground[i][1] + ground[i + 1][1]) / 2;
+      ctx.beginPath();
+      ctx.moveTo(ground[i][0], ground[i][1]);
+      ctx.lineTo(ground[i + 1][0], ground[i + 1][1]);
+      ctx.lineTo(roof[i + 1][0], roof[i + 1][1]);
+      ctx.lineTo(roof[i][0], roof[i][1]);
+      ctx.closePath();
+      ctx.fillStyle = midSy >= centSy - lift / 2 ? pal.wall : pal.wallDark;
+      ctx.fill();
+    }
+    // Techo
+    ctx.beginPath();
+    roof.forEach(([sx, sy], i) => (i === 0 ? ctx.moveTo(sx, sy) : ctx.lineTo(sx, sy)));
+    ctx.closePath();
+    ctx.fillStyle = pal.roof;
+    ctx.fill();
+    ctx.strokeStyle = night ? "rgba(0,0,0,0.45)" : "rgba(61,71,83,0.4)";
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
+  }
+
+  // Rotulos de aeropuerto en vista amplia (regional)
+  if (s < ZOOM.AIRPORT_NAME_LABELS) {
+    ctx.font = "700 30px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = pal.airportName;
+    for (const ap of airports) {
+      if (!ap.cfg) continue;
+      const [sx, sy] = toScreen(ap.offset[0], ap.offset[1] - 2600);
+      ctx.fillText(ap.cfg.iata, sx, sy);
+    }
+  }
+}
+
+// Silueta de avion vista desde arriba, en fracciones [largo, envergadura]:
+// la nariz es +0.5 de largo y las puntas de ala +-0.5 de envergadura.
+const SILHOUETTE: [number, number][] = [
+  [0.5, 0.0], [0.45, 0.03], [0.34, 0.05], [0.14, 0.058],
+  [0.08, 0.5], [-0.04, 0.5], [-0.08, 0.062],
+  [-0.32, 0.052], [-0.38, 0.2], [-0.485, 0.2], [-0.5, 0.1], [-0.5, 0.0],
+  [-0.5, -0.1], [-0.485, -0.2], [-0.38, -0.2],
+  [-0.32, -0.052], [-0.08, -0.062], [-0.04, -0.5], [0.08, -0.5],
+  [0.14, -0.058], [0.34, -0.05], [0.45, -0.03],
+];
+// Estabilizador horizontal + deriva, en el color de la aerolinea.
+const TAIL_SHAPE: [number, number][] = [
+  [-0.37, 0.19], [-0.49, 0.19], [-0.5, 0.03], [-0.5, -0.03], [-0.49, -0.19], [-0.37, -0.19], [-0.43, 0.0],
+];
+
+// Dibuja un avion a escala real (largo/envergadura de aircraftTypes) en el
+// plano del suelo, con sombra desplazada (mas lejos y suave si esta en el
+// aire), fuselaje claro y cola/motores en el color de la aerolinea.
+function drawAircraft(
+  ctx: CanvasRenderingContext2D,
+  toScreen: ToScreen,
+  x: number,
+  y: number,
+  a: SourcedAircraft,
+  view: ViewState,
+  opts: { selected: boolean; night: boolean }
+) {
+  const size = aircraftSize(a.type, a.category);
+  const L = size.length;
+  const S = size.span;
+  // Tamano minimo en pantalla para que se distinga a zoom amplio.
+  const boost = Math.max(1, 11 / Math.max(1, L * view.scale));
+  const Ld = L * boost;
+  const Sd = S * boost;
+  const th = ((a.track ?? 0) * Math.PI) / 180;
+  const fx = Math.sin(th), fy = Math.cos(th); // adelante (x este, y norte)
+  const rx = Math.cos(th), ry = -Math.sin(th); // derecha (estribor)
+  const pt = (along: number, across: number): [number, number] =>
+    toScreen(x + fx * along + rx * across, y + fy * along + ry * across);
+  const trace = (shape: [number, number][], offX = 0, offY = 0) => {
+    ctx.beginPath();
+    shape.forEach(([al, ac], i) => {
+      const [sx, sy] = pt(al * Ld, ac * Sd);
+      if (i === 0) ctx.moveTo(sx + offX, sy + offY); else ctx.lineTo(sx + offX, sy + offY);
+    });
+    ctx.closePath();
+  };
+
+  const airline = airlineForCallsign(a.callsign);
+  const accent = opts.selected ? "#ffd54a" : airline?.color ?? "#8a94a0";
+  const altFt = a.ground ? 0 : a.altFt ?? 0;
+  const shX = a.ground ? 4 : 9 + Math.min(26, altFt / 350);
+  const shY = a.ground ? 3 : 7 + Math.min(18, altFt / 500);
+
+  // Sombra
+  trace(SILHOUETTE, shX, shY);
+  ctx.fillStyle = opts.night ? "rgba(0,0,0,0.35)" : "rgba(25,35,25,0.25)";
+  ctx.fill();
+
+  // Cola en color de aerolinea (debajo del fuselaje blanco se ve el borde)
+  trace(TAIL_SHAPE);
+  ctx.fillStyle = accent;
+  ctx.fill();
+
+  // Fuselaje y alas
+  trace(SILHOUETTE);
+  ctx.globalAlpha = a.ground ? 0.8 : 1;
+  ctx.fillStyle = opts.night ? "#d8d8d2" : "#f7f7f3";
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = opts.selected ? 2 : 1.1;
+  ctx.strokeStyle = opts.selected ? "#b8860b" : "#1d2733";
+  ctx.stroke();
+
+  // Motores en color de aerolinea (2 o 4 segun el tipo)
+  const engines = a.type && FOUR_ENGINE.has(a.type.toUpperCase()) ? [-0.36, -0.19, 0.19, 0.36] : [-0.21, 0.21];
+  ctx.fillStyle = accent;
+  for (const ac of engines) {
+    const [sx, sy] = pt(0.0 * Ld, ac * Sd);
+    ctx.beginPath();
+    ctx.arc(sx, sy, Math.max(1.1, Sd * view.scale * 0.022 * boost), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Anillo de seleccion sobre el plano del suelo
+  if (opts.selected) {
+    const [sx, sy] = toScreen(x, y);
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, Math.max(Ld, Sd) * view.scale * 0.62, Math.max(Ld, Sd) * view.scale * 0.62 * (view.tilt ? TILT_FACTOR : 1), 0, 0, Math.PI * 2);
+    ctx.strokeStyle = "#ffd54a";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
+}
+
+interface Car {
+  path: [number, number][];
+  cum: number[];
+  len: number;
+  dist: number;
+  speed: number;
+  dir: 1 | -1;
+  light: boolean;
+}
+
+function carPosition(car: Car): { x: number; y: number; ang: number } {
+  const d = Math.min(car.len - 0.01, Math.max(0, car.dist));
+  let i = 0;
+  while (i < car.cum.length - 1 && car.cum[i + 1] < d) i++;
+  const segLen = Math.max(0.001, car.cum[i + 1] - car.cum[i]);
+  const k = (d - car.cum[i]) / segLen;
+  const [x1, y1] = car.path[i];
+  const [x2, y2] = car.path[i + 1];
+  return { x: x1 + (x2 - x1) * k, y: y1 + (y2 - y1) * k, ang: Math.atan2(y2 - y1, x2 - x1) };
+}
+
 export default function App() {
   const tvMode = new URLSearchParams(location.search).get("tv") === "1";
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [airports, setAirports] = useState<AirportConfig[]>([]);
-  const [icao, setIcao] = useState("KIAD");
-  const [geometry, setGeometry] = useState<Geometry | null>(null);
-  const [live, setLive] = useState<LiveData | null>(null);
+  const [scene, setScene] = useState<string>("KIAD");
+  const [focus, setFocus] = useState<string>("KIAD");
+  const [geoMap, setGeoMap] = useState<Record<string, Geometry>>({});
+  const [nasrMap, setNasrMap] = useState<Record<string, NasrData | null>>({});
+  const [liveMap, setLiveMap] = useState<Record<string, LiveData>>({});
   const [search, setSearch] = useState("");
   const [selectedHex, setSelectedHex] = useState<string | null>(null);
   const [follow, setFollow] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
-  const [nasr, setNasr] = useState<NasrData | null>(null);
   const [mode, setMode] = useState<"auto" | "dia" | "noche">("auto");
-  const [nightTick, setNightTick] = useState(0);
+  const [tilt, setTilt] = useState(true);
+  const [tick, setTick] = useState(0);
   const [taxiRoute, setTaxiRoute] = useState<TaxiRouteData | null>(null);
 
-  const viewRef = useRef({ cx: 0, cy: 0, scale: 0.09 }); // centro en metros, px por metro
+  const viewRef = useRef<ViewState>({ cx: 0, cy: 0, scale: 0.09, tilt: true });
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const tracksRef = useRef<Map<string, Track>>(new Map());
-  const liveRef = useRef<LiveData | null>(null);
   const selectedRef = useRef<string | null>(null);
   const followRef = useRef(false);
   const tvRef = useRef<{ hex: string | null; since: number }>({ hex: null, since: 0 });
   const nightRef = useRef(false);
   const routeRef = useRef<TaxiRouteData | null>(null);
   const lightsRef = useRef<{ x: number; y: number; c: string; r: number }[]>([]);
-  liveRef.current = live;
+  const searchRef = useRef("");
+  const tiltRef = useRef(true);
+  const focusRef = useRef("KIAD");
+  const sceneRef = useRef("KIAD");
+  const liveMapRef = useRef<Record<string, LiveData>>({});
+  const lastInteractRef = useRef(0);
+  const fittedForRef = useRef<string | null>(null);
+  const carsRef = useRef<Car[]>([]);
+  const carsKeyRef = useRef("");
+  const staticRef = useRef<{
+    canvas: HTMLCanvasElement;
+    key: string;
+    view: ViewState;
+  } | null>(null);
+  const vignetteRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
+
   selectedRef.current = selectedHex;
   followRef.current = follow;
   routeRef.current = taxiRoute;
+  searchRef.current = search;
+  tiltRef.current = tilt;
+  focusRef.current = focus;
+  sceneRef.current = scene;
+  liveMapRef.current = liveMap;
+  viewRef.current.tilt = tilt;
 
-  const cfgNow = airports.find((a) => a.icao === icao);
-  const night = mode === "noche" ? true : mode === "dia" ? false : cfgNow ? isNightAtAirport(cfgNow) : false;
+  const sceneIcaos = scene === REGIONAL ? REGIONAL_ICAOS : [scene];
+  const frameIcao = scene === REGIONAL ? "KIAD" : scene;
+  const frameCfg = airports.find((a) => a.icao === frameIcao) ?? null;
+  const focusCfg = airports.find((a) => a.icao === focus) ?? null;
+  const focusLive = liveMap[focus] ?? null;
+  const night = mode === "noche" ? true : mode === "dia" ? false : focusCfg ? isNightAtAirport(focusCfg) : false;
   nightRef.current = night;
-  void nightTick;
+  void tick;
 
-  // Reloj para reevaluar el modo automatico dia/noche cada minuto
+  // Reloj: reevalua modo automatico y la hora local del panel
   useEffect(() => {
-    const id = setInterval(() => setNightTick((t) => t + 1), 60000);
+    const id = setInterval(() => setTick((t) => t + 1), 20000);
     return () => clearInterval(id);
   }, []);
 
-  // Datos NASR (luces de pista) del aeropuerto elegido
-  useEffect(() => {
-    setNasr(null);
-    fetch(`/geometry/${icao}-nasr.json`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then(setNasr)
-      .catch(() => setNasr(null));
-  }, [icao]);
-
-  // Carga de aeropuertos y geometria
   useEffect(() => {
     fetch("/api/airports").then((r) => r.json()).then(setAirports).catch(() => {});
   }, []);
 
+  // Carga geometria y NASR de los aeropuertos de la escena, a demanda
   useEffect(() => {
-    setGeometry(null);
-    setSelectedHex(null);
-    tracksRef.current.clear();
-    fetch(`/api/geometry/${icao}`)
-      .then((r) => r.json())
-      .then((g) => {
-        setGeometry(g);
-        // Encuadre inicial segun la extension de la geometria
-        let max = 1000;
-        for (const f of g.features) for (const [x, y] of f.path) max = Math.max(max, Math.abs(x), Math.abs(y));
-        const minSide = Math.min(window.innerWidth, window.innerHeight);
-        viewRef.current = { cx: 0, cy: 0, scale: minSide / (2.3 * max) };
-      })
-      .catch(() => {});
-  }, [icao]);
+    for (const icao of sceneIcaos) {
+      if (!geoMap[icao]) {
+        fetch(`/api/geometry/${icao}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((g) => { if (g) setGeoMap((m) => ({ ...m, [icao]: g })); })
+          .catch(() => {});
+      }
+      if (!(icao in nasrMap)) {
+        fetch(`/geometry/${icao}-nasr.json`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((n) => setNasrMap((m) => ({ ...m, [icao]: n })))
+          .catch(() => setNasrMap((m) => ({ ...m, [icao]: null })));
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene, geoMap, nasrMap]);
 
-  // Poll de datos en vivo cada 5 s
+  // Aeropuertos de la escena con features ya trasladadas al marco comun
+  const sceneAirports = useMemo<SceneAirport[]>(() => {
+    if (!frameCfg) return [];
+    return sceneIcaos.map((icao) => {
+      const cfg = airports.find((a) => a.icao === icao) ?? null;
+      const geo = geoMap[icao];
+      const offset: [number, number] = cfg ? airportOffset(frameCfg, cfg) : [0, 0];
+      const isFrame = Math.abs(offset[0]) < 0.05 && Math.abs(offset[1]) < 0.05;
+      const features = !geo
+        ? []
+        : isFrame
+          ? geo.features
+          : geo.features.map((f) => ({
+              ...f,
+              path: f.path.map(([x, y]) => [x + offset[0], y + offset[1]] as [number, number]),
+            }));
+      return { icao, cfg, features, offset };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [airports, geoMap, scene, frameCfg]);
+  const sceneAirportsRef = useRef<SceneAirport[]>([]);
+  sceneAirportsRef.current = sceneAirports;
+
+  // Encuadre inicial al cambiar de escena (cuando ya cargo la geometria)
+  useEffect(() => {
+    if (fittedForRef.current === scene) return;
+    const ready = sceneIcaos.every((i) => geoMap[i]);
+    if (!ready || !sceneAirports.length) return;
+    const FIT_KINDS = new Set(["runway", "taxiway", "apron", "terminal", "building", "parking_position", "hangar"]);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const ap of sceneAirports) {
+      for (const f of ap.features) {
+        if (!FIT_KINDS.has(f.kind)) continue;
+        for (const [x, y] of f.path) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (!Number.isFinite(minX)) return;
+    const bw = Math.max(500, (maxX - minX) * 1.1);
+    const bh = Math.max(500, (maxY - minY) * 1.1);
+    const W = window.innerWidth, H = window.innerHeight;
+    const tf = tiltRef.current ? TILT_FACTOR : 1;
+    const scale = Math.min(2.5, Math.max(0.012, Math.min(W / bw, H / (bh * tf))));
+    viewRef.current = {
+      cx: (minX + maxX) / 2,
+      cy: (minY + maxY) / 2,
+      scale,
+      tilt: tiltRef.current,
+    };
+    fittedForRef.current = scene;
+    lastInteractRef.current = 0;
+    staticRef.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene, geoMap, sceneAirports]);
+
+  // Al cambiar de escena: limpiar seleccion y tracks
+  useEffect(() => {
+    setSelectedHex(null);
+    setFollow(false);
+    setTaxiRoute(null);
+    tracksRef.current.clear();
+    tvRef.current = { hex: null, since: 0 };
+  }, [scene]);
+
+  // Poll de datos en vivo de los aeropuertos de la escena cada 5 s.
+  // En regional se fusionan cliente-side deduplicando por hex (mergeAircraft).
   useEffect(() => {
     let alive = true;
-    const load = () => {
-      fetch(`/api/live/${icao}`)
-        .then((r) => r.json())
-        .then((d: LiveData) => {
-          if (!alive) return;
-          setLive(d);
-          const now = performance.now();
-          const map = tracksRef.current;
-          const seen = new Set<string>();
-          for (const a of d.aircraft) {
-            seen.add(a.hex);
-            const pos = project(a.lat, a.lon, d.airport.lat, d.airport.lon);
-            const t = map.get(a.hex);
-            if (t) {
-              t.prev = t.curr;
-              t.prevAt = t.currAt;
-              t.curr = pos;
-              t.currAt = now;
-              t.data = a;
-            } else {
-              map.set(a.hex, { prev: pos, curr: pos, prevAt: now, currAt: now, data: a });
-            }
-          }
-          for (const hex of [...map.keys()]) if (!seen.has(hex)) map.delete(hex);
-        })
-        .catch(() => {});
+    const load = async () => {
+      const origin = frameCfg ?? focusCfg;
+      if (!origin) return;
+      const results = await Promise.allSettled(
+        sceneIcaos.map((icao) =>
+          fetch(`/api/live/${icao}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error("live")))) as Promise<LiveData>
+        )
+      );
+      if (!alive) return;
+      const lists: { icao: string; aircraft: LiveAircraft[] }[] = [];
+      const newMap: Record<string, LiveData> = { ...liveMapRef.current };
+      results.forEach((res, i) => {
+        if (res.status === "fulfilled") {
+          newMap[sceneIcaos[i]] = res.value;
+          lists.push({ icao: sceneIcaos[i], aircraft: res.value.aircraft });
+        }
+      });
+      if (!lists.length) return;
+      setLiveMap(newMap);
+      const merged = mergeAircraft(lists);
+      const now = performance.now();
+      const map = tracksRef.current;
+      const seen = new Set<string>();
+      for (const a of merged) {
+        seen.add(a.hex);
+        const pos = projectLatLon(a.lat, a.lon, origin.lat, origin.lon);
+        const t = map.get(a.hex);
+        if (t) {
+          t.prev = t.curr;
+          t.prevAt = t.currAt;
+          t.curr = pos;
+          t.currAt = now;
+          t.data = a;
+        } else {
+          map.set(a.hex, { prev: pos, curr: pos, prevAt: now, currAt: now, data: a });
+        }
+      }
+      for (const hex of [...map.keys()]) if (!seen.has(hex)) map.delete(hex);
     };
     load();
     const id = setInterval(load, 5000);
     return () => { alive = false; clearInterval(id); };
-  }, [icao]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene, frameCfg?.icao, airports.length]);
 
-  const selected = useMemo(
-    () => live?.aircraft.find((a) => a.hex === selectedHex) ?? null,
-    [live, selectedHex]
-  );
+  const selected = useMemo<SourcedAircraft | null>(() => {
+    if (!selectedHex) return null;
+    for (const icao of sceneIcaos) {
+      const a = liveMap[icao]?.aircraft.find((x) => x.hex === selectedHex);
+      if (a) return { ...a, srcIcao: icao };
+    }
+    return null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveMap, selectedHex, scene]);
+
+  // Aeropuerto de contexto del avion seleccionado: el de su fuente si esta
+  // cerca, si no el mas cercano de la escena.
+  const ctxIcaoFor = (a: SourcedAircraft): string => {
+    const pos = projectLatLon(a.lat, a.lon, frameCfg?.lat ?? a.lat, frameCfg?.lon ?? a.lon);
+    let best = a.srcIcao;
+    let bestD = Infinity;
+    for (const ap of sceneAirports) {
+      const d = Math.hypot(pos[0] - ap.offset[0], pos[1] - ap.offset[1]);
+      if (d < bestD) { bestD = d; best = ap.icao; }
+    }
+    return best;
+  };
 
   // Ruta de rodaje predicha del avion seleccionado (solo en tierra).
-  // Regla: si esta en un stand o en movimiento va a la pista de despegue (dep);
-  // si esta detenido fuera de stand, va a la zona de terminales (arr).
-  const departingKey = live?.atis?.departing.join(",") ?? "";
+  const selectedCtxIcao = selected ? ctxIcaoFor(selected) : null;
+  const departingKey = (selectedCtxIcao ? liveMap[selectedCtxIcao]?.atis?.departing.join(",") : "") ?? "";
   useEffect(() => {
-    if (!selected || !selected.ground) {
+    if (!selected || !selected.ground || !selectedCtxIcao) {
       setTaxiRoute(null);
       return;
     }
     const to = selected.stand || (selected.speedKt ?? 0) > 2 ? "dep" : "arr";
     let alive = true;
-    fetch(`/api/taxi-route/${icao}?fromLat=${selected.lat}&fromLon=${selected.lon}&to=${to}`)
+    fetch(`/api/taxi-route/${selectedCtxIcao}?fromLat=${selected.lat}&fromLon=${selected.lon}&to=${to}`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (alive) setTaxiRoute(d); })
+      .then((d: TaxiRouteData | null) => {
+        if (!alive) return;
+        if (!d) { setTaxiRoute(null); return; }
+        const ap = sceneAirportsRef.current.find((x) => x.icao === selectedCtxIcao);
+        const off = ap?.offset ?? [0, 0];
+        setTaxiRoute({
+          ...d,
+          points: d.points.map(([x, y]) => [x + off[0], y + off[1]] as [number, number]),
+        });
+      })
       .catch(() => { if (alive) setTaxiRoute(null); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [icao, selected?.hex, selected?.ground, selected?.stand, departingKey]);
+  }, [selected?.hex, selected?.ground, selected?.stand, selectedCtxIcao, departingKey]);
 
-  // Luces de pista precalculadas (borde cada 60 m, centerline cada 15 m si
-  // NASR dice que la pista lo tiene). Solo se dibujan de noche.
+  // Luces de pista precalculadas por aeropuerto de la escena (borde cada
+  // 60 m, centerline cada 15 m si NASR dice que la pista lo tiene).
   const lights = useMemo(() => {
-    if (!geometry || !nasr) return [] as { x: number; y: number; c: string; r: number }[];
     const pts: { x: number; y: number; c: string; r: number }[] = [];
-    const nasrByRef = new Map<string, NasrData["runways"][number]>();
-    for (const r of nasr.runways) {
-      nasrByRef.set(r.id.toUpperCase(), r);
-      nasrByRef.set(r.id.split("/").reverse().join("/").toUpperCase(), r);
-    }
-    for (const f of geometry.features) {
-      if (f.kind !== "runway" || f.path.length < 2) continue;
-      const nr = f.ref ? nasrByRef.get(f.ref.toUpperCase()) : undefined;
-      const a = f.path[0];
-      const b = f.path[f.path.length - 1];
-      const dx = b[0] - a[0], dy = b[1] - a[1];
-      const len = Math.hypot(dx, dy);
-      if (len < 100) continue;
-      const ux = dx / len, uy = dy / len;
-      const nx = -uy, ny = ux;
-      const halfW = (f.width && f.width > 0 ? f.width : 45) / 2 + 3;
-      if (nr?.edgeLights) {
-        for (let d = 0; d <= len; d += 60) {
-          for (const s of [-1, 1]) {
-            pts.push({ x: a[0] + ux * d + nx * halfW * s, y: a[1] + uy * d + ny * halfW * s, c: "#ffd98a", r: 7 });
+    for (const ap of sceneAirports) {
+      const nasr = nasrMap[ap.icao];
+      if (!nasr) continue;
+      const geo = geoMap[ap.icao];
+      if (!geo) continue;
+      const nasrByRef = new Map<string, NasrData["runways"][number]>();
+      for (const r of nasr.runways) {
+        nasrByRef.set(r.id.toUpperCase(), r);
+        nasrByRef.set(r.id.split("/").reverse().join("/").toUpperCase(), r);
+      }
+      for (const f of geo.features) {
+        if (f.kind !== "runway" || f.path.length < 2) continue;
+        const nr = f.ref ? nasrByRef.get(f.ref.toUpperCase()) : undefined;
+        const a = f.path[0];
+        const b = f.path[f.path.length - 1];
+        const dx = b[0] - a[0], dy = b[1] - a[1];
+        const len = Math.hypot(dx, dy);
+        if (len < 100) continue;
+        const ux = dx / len, uy = dy / len;
+        const nx = -uy, ny = ux;
+        const halfW = (f.width && f.width > 0 ? f.width : 45) / 2 + 3;
+        if (nr?.edgeLights) {
+          for (let d = 0; d <= len; d += 60) {
+            for (const s of [-1, 1]) {
+              pts.push({ x: a[0] + ux * d + nx * halfW * s + ap.offset[0], y: a[1] + uy * d + ny * halfW * s + ap.offset[1], c: "#ffd98a", r: 7 });
+            }
           }
         }
-      }
-      if (nr?.ends.some((e) => e.centerline)) {
-        for (let d = 7; d < len; d += 15) {
-          pts.push({ x: a[0] + ux * d, y: a[1] + uy * d, c: "#ffffff", r: 5 });
+        if (nr?.ends.some((e) => e.centerline)) {
+          for (let d = 7; d < len; d += 15) {
+            pts.push({ x: a[0] + ux * d + ap.offset[0], y: a[1] + uy * d + ap.offset[1], c: "#ffffff", r: 5 });
+          }
         }
       }
     }
     return pts;
-  }, [geometry, nasr]);
+  }, [sceneAirports, nasrMap, geoMap]);
   lightsRef.current = lights;
+
+  // Arboles procedurales: puntos deterministas dentro de poligonos de bosque
+  // y pasto (semilla por centroide, sin parpadeo entre cargas).
+  const trees = useMemo(() => {
+    const out: { x: number; y: number; r: number; forest: boolean }[] = [];
+    for (const ap of sceneAirports) {
+      for (const f of ap.features) {
+        if (f.kind !== "forest" && f.kind !== "grass") continue;
+        if (!f.polygon || f.path.length < 3) continue;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const [x, y] of f.path) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+        const area = (maxX - minX) * (maxY - minY);
+        const forest = f.kind === "forest";
+        const want = Math.min(forest ? 90 : 30, Math.floor(area / (forest ? 12000 : 45000)));
+        if (want <= 0) continue;
+        const [cx, cy] = polyCentroid(f.path);
+        const rnd = mulberry32(hash2(cx, cy));
+        let placed = 0;
+        for (let tries = 0; tries < want * 6 && placed < want; tries++) {
+          const x = minX + rnd() * (maxX - minX);
+          const y = minY + rnd() * (maxY - minY);
+          if (!pointInPolygon(x, y, f.path)) continue;
+          out.push({ x, y, r: 2.5 + rnd() * 3.5, forest });
+          placed++;
+        }
+        if (out.length > 2600) return out;
+      }
+    }
+    return out;
+  }, [sceneAirports]);
+  const treesRef = useRef<typeof trees>([]);
+  treesRef.current = trees;
+
+  // Autos animados sobre las rutas mas largas de la escena
+  useEffect(() => {
+    const key = scene + ":" + sceneAirports.map((a) => a.features.length).join(",");
+    if (carsKeyRef.current === key) return;
+    carsKeyRef.current = key;
+    const roads: { path: [number, number][]; cum: number[]; len: number }[] = [];
+    for (const ap of sceneAirports) {
+      for (const f of ap.features) {
+        if (f.kind !== "road" || f.path.length < 2) continue;
+        const cum = [0];
+        for (let i = 1; i < f.path.length; i++) {
+          cum.push(cum[i - 1] + Math.hypot(f.path[i][0] - f.path[i - 1][0], f.path[i][1] - f.path[i - 1][1]));
+        }
+        const len = cum[cum.length - 1];
+        if (len > 700) roads.push({ path: f.path, cum, len });
+      }
+    }
+    roads.sort((a, b) => b.len - a.len);
+    const top = roads.slice(0, 14);
+    const rnd = mulberry32(hash2(top.length, scene.length * 31));
+    const cars: Car[] = [];
+    for (let i = 0; i < 40 && top.length; i++) {
+      const road = top[i % top.length];
+      cars.push({
+        path: road.path, cum: road.cum, len: road.len,
+        dist: rnd() * road.len,
+        speed: 9 + rnd() * 13,
+        dir: i % 2 === 0 ? 1 : -1,
+        light: i % 3 !== 0,
+      });
+    }
+    carsRef.current = cars;
+  }, [scene, sceneAirports]);
 
   // Loop de dibujo
   useEffect(() => {
@@ -273,21 +1002,36 @@ export default function App() {
     if (!canvas) return;
     const ctx = canvas.getContext("2d")!;
     let raf = 0;
+    let lastFrame = performance.now();
+
+    const renderStatic = (view: ViewState, W: number, H: number, dpr: number, key: string) => {
+      const off = document.createElement("canvas");
+      off.width = Math.max(1, Math.round(W * dpr));
+      off.height = Math.max(1, Math.round(H * dpr));
+      const octx = off.getContext("2d")!;
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawStaticLayer(octx, sceneAirportsRef.current, treesRef.current, view, W, H, nightRef.current);
+      staticRef.current = { canvas: off, key, view: { ...view } };
+      return off;
+    };
 
     const draw = () => {
       raf = requestAnimationFrame(draw);
+      const nowMs = performance.now();
+      const dt = Math.min(0.1, (nowMs - lastFrame) / 1000);
+      lastFrame = nowMs;
       const dpr = window.devicePixelRatio || 1;
       const W = window.innerWidth, H = window.innerHeight;
       if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
         canvas.width = W * dpr; canvas.height = H * dpr;
+        staticRef.current = null;
+        vignetteRef.current = null;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const isNight = nightRef.current;
-      ctx.fillStyle = isNight ? "#243528" : "#b7c9a8";
-      ctx.fillRect(0, 0, W, H);
-
       const view = viewRef.current;
-      const now = performance.now();
+      const tiltF = view.tilt ? TILT_FACTOR : 1;
+      const now = nowMs;
 
       // Modo TV / seguir: centrar en el avion elegido
       let followHex: string | null = null;
@@ -311,75 +1055,58 @@ export default function App() {
         }
       }
 
-      const toScreen = (x: number, y: number): [number, number] => [
-        W / 2 + (x - view.cx) * view.scale,
-        H / 2 - (y - view.cy) * view.scale,
-      ];
+      const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
 
-      // Geometria
-      if (geometry) {
-        const NIGHT_STYLE: Record<string, { fill?: string; stroke?: string; width?: number }> = {
-          apron: { fill: "#4c4c45" },
-          terminal: { fill: "#5d594f", stroke: "#2c2c28" },
-          hangar: { fill: "#52504a", stroke: "#2c2c28" },
-          runway: { stroke: "#33373b", width: 45 },
-          taxiway: { stroke: "#40464a", width: 18 },
-          parking_position: { stroke: "#7e2d26", width: 2 },
-        };
-        const styleSet = isNight ? NIGHT_STYLE : KIND_STYLE;
-        const order = ["apron", "taxiway", "runway", "terminal", "hangar", "parking_position"];
-        const sorted = [...geometry.features].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
-        for (const f of sorted) {
-          const st = styleSet[f.kind] || { stroke: "#999" };
-          ctx.beginPath();
-          f.path.forEach(([x, y], i) => {
-            const [sx, sy] = toScreen(x, y);
-            if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-          });
-          if (f.polygon) {
-            ctx.closePath();
-            if (st.fill) { ctx.fillStyle = st.fill; ctx.fill(); }
-            if (st.stroke) { ctx.strokeStyle = st.stroke; ctx.lineWidth = 1; ctx.stroke(); }
-          } else {
-            const wMeters = f.width && f.width > 0 ? f.width : st.width ?? 10;
-            ctx.strokeStyle = st.stroke || "#999";
-            ctx.lineWidth = Math.max(1, wMeters * view.scale);
-            ctx.lineCap = "round";
-            ctx.lineJoin = "round";
-            ctx.stroke();
-            if (f.kind === "runway" && f.ref && view.scale > 0.05) {
-              // Numero de pista en ambos extremos
-              ctx.fillStyle = "#fff";
-              ctx.font = `600 ${Math.max(9, 30 * view.scale)}px system-ui, sans-serif`;
-              ctx.textAlign = "center";
-              ctx.textBaseline = "middle";
-              const parts = f.ref.split("/");
-              const ends: [number, [number, number]][] = [[0, [f.path[0][0], f.path[0][1]]], [1, f.path[f.path.length - 1]]];
-              ends.forEach(([idx, p], j) => {
-                const label = parts[j] || parts[0];
-                if (!label) return;
-                const [sx, sy] = toScreen(p[0], p[1]);
-                ctx.fillText(label, sx, sy);
-              });
-            }
+      // Capa estatica con cache: se re-renderiza solo cuando cambia la
+      // escena/modo o cuando la vista se asienta tras un zoom; durante el
+      // pan se reutiliza tal cual (traslacion exacta) y durante el zoom se
+      // reutiliza escalada hasta que la vista se asienta.
+      const geoKey = sceneAirportsRef.current.map((a) => `${a.icao}:${a.features.length}`).join("/");
+      const staticKey = [sceneRef.current, isNight, view.tilt, W, H, dpr, geoKey].join("|");
+      try {
+        const cache = staticRef.current;
+        const settled = nowMs - lastInteractRef.current > 160;
+        let blit: { tx: number; ty: number; ratio: number } | null = null;
+        if (cache && cache.key === staticKey) {
+          const ratio = view.scale / cache.view.scale;
+          const dxPx = (cache.view.cx - view.cx) * view.scale;
+          const dyPx = -(cache.view.cy - view.cy) * view.scale * tiltF;
+          const tooFar = Math.abs(dxPx) > W * 0.45 || Math.abs(dyPx) > H * 0.45;
+          if (!tooFar && !(ratio !== 1 && settled)) {
+            blit = {
+              ratio,
+              tx: W / 2 - (W / 2) * ratio + dxPx,
+              ty: H / 2 - (H / 2) * ratio + dyPx,
+            };
           }
         }
+        if (blit && cache) {
+          ctx.save();
+          ctx.translate(blit.tx, blit.ty);
+          ctx.scale(blit.ratio, blit.ratio);
+          ctx.drawImage(cache.canvas, 0, 0, W, H);
+          ctx.restore();
+        } else {
+          const off = renderStatic(view, W, H, dpr, staticKey);
+          ctx.drawImage(off, 0, 0, W, H);
+        }
+      } catch {
+        ctx.fillStyle = isNight ? "#243528" : "#b7c9a8";
+        ctx.fillRect(0, 0, W, H);
       }
 
-      // De noche: brillo verde de centerline de taxiways y luces de pista NASR
-      if (isNight && geometry) {
+      // De noche: brillo verde de centerline de taxiways y luces NASR
+      if (isNight) {
         ctx.save();
         ctx.strokeStyle = "rgba(64, 255, 170, 0.20)";
         ctx.lineWidth = 2;
         ctx.lineCap = "round";
-        for (const f of geometry.features) {
-          if (f.kind !== "taxiway" || f.polygon) continue;
-          ctx.beginPath();
-          f.path.forEach(([x, y], i) => {
-            const [sx, sy] = toScreen(x, y);
-            if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-          });
-          ctx.stroke();
+        for (const ap of sceneAirportsRef.current) {
+          for (const f of ap.features) {
+            if (f.kind !== "taxiway" || f.polygon) continue;
+            tracePath(ctx, f.path, toScreen);
+            ctx.stroke();
+          }
         }
         for (const p of lightsRef.current) {
           const [sx, sy] = toScreen(p.x, p.y);
@@ -394,25 +1121,56 @@ export default function App() {
         ctx.restore();
       }
 
-      // Stands: ocupados con marcador lleno, libres como puntos tenues
-      const standsList = liveRef.current?.stands?.list ?? [];
-      if (standsList.length && view.scale > 0.05) {
-        for (const s of standsList) {
-          const [sx, sy] = toScreen(s.x, s.y);
-          if (sx < -10 || sy < -10 || sx > W + 10 || sy > H + 10) continue;
-          if (s.occupied) {
-            ctx.fillStyle = "#e67e22";
-            ctx.strokeStyle = "#1d2733";
-            ctx.lineWidth = 1;
-            ctx.beginPath(); ctx.arc(sx, sy, Math.max(3, 9 * view.scale), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-          } else {
-            ctx.fillStyle = isNight ? "rgba(255,255,255,0.20)" : "rgba(29,39,51,0.20)";
-            ctx.beginPath(); ctx.arc(sx, sy, Math.max(1.5, 5 * view.scale), 0, Math.PI * 2); ctx.fill();
+      // Vineta de nubes suave en los bordes (tenue de noche)
+      {
+        const vkey = [W, H, isNight].join("|");
+        if (!vignetteRef.current || vignetteRef.current.key !== vkey) {
+          const vc = document.createElement("canvas");
+          vc.width = Math.max(1, Math.round(W * dpr));
+          vc.height = Math.max(1, Math.round(H * dpr));
+          const vctx = vc.getContext("2d")!;
+          vctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          const grad = vctx.createRadialGradient(
+            W / 2, H / 2, Math.min(W, H) * 0.42,
+            W / 2, H / 2, Math.max(W, H) * 0.74
+          );
+          grad.addColorStop(0, "rgba(255,255,255,0)");
+          grad.addColorStop(1, isNight ? "rgba(255,255,255,0.07)" : "rgba(255,255,255,0.34)");
+          vctx.fillStyle = grad;
+          vctx.fillRect(0, 0, W, H);
+          vignetteRef.current = { canvas: vc, key: vkey };
+        }
+        ctx.drawImage(vignetteRef.current.canvas, 0, 0, W, H);
+      }
+
+      // Stands de todos los aeropuertos de la escena (con su offset)
+      if (view.scale > ZOOM.STAND_DOTS) {
+        for (const ap of sceneAirportsRef.current) {
+          const standsList = liveMapRef.current[ap.icao]?.stands?.list ?? [];
+          for (const sd of standsList) {
+            const [sx, sy] = toScreen(sd.x + ap.offset[0], sd.y + ap.offset[1]);
+            if (sx < -10 || sy < -10 || sx > W + 10 || sy > H + 10) continue;
+            if (sd.occupied) {
+              ctx.fillStyle = "#e67e22";
+              ctx.strokeStyle = "#1d2733";
+              ctx.lineWidth = 1;
+              ctx.beginPath(); ctx.arc(sx, sy, Math.max(3, 9 * view.scale), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            } else {
+              ctx.fillStyle = isNight ? "rgba(255,255,255,0.20)" : "rgba(29,39,51,0.20)";
+              ctx.beginPath(); ctx.arc(sx, sy, Math.max(1.5, 5 * view.scale), 0, Math.PI * 2); ctx.fill();
+            }
+            if (view.scale > ZOOM.STAND_LABELS && sd.ref) {
+              ctx.font = "600 8.5px system-ui, sans-serif";
+              ctx.textAlign = "center";
+              ctx.textBaseline = "bottom";
+              ctx.fillStyle = isNight ? "rgba(255,255,255,0.65)" : "rgba(29,39,51,0.6)";
+              ctx.fillText(sd.ref, sx, sy - Math.max(3, 9 * view.scale) - 1);
+            }
           }
         }
       }
 
-      // Ruta de rodaje predicha del avion seleccionado (punteada, es estimacion)
+      // Ruta de rodaje predicha del avion seleccionado (punteada)
       const route = routeRef.current;
       if (route && selectedRef.current) {
         ctx.save();
@@ -428,8 +1186,32 @@ export default function App() {
         ctx.restore();
       }
 
-      // Aviones interpolados
-      const q = search.trim().toUpperCase();
+      // Autos animados sobre las rutas (sutiles, no en modo TV)
+      if (!tvMode && view.scale >= ZOOM.CARS_MIN) {
+        for (const car of carsRef.current) {
+          car.dist += car.speed * car.dir * dt;
+          if (car.dist > car.len) car.dist = 0;
+          if (car.dist < 0) car.dist = car.len;
+          const pos = carPosition(car);
+          const [sx, sy] = toScreen(pos.x, pos.y);
+          if (sx < -6 || sy < -6 || sx > W + 6 || sy > H + 6) continue;
+          const p2 = carPosition({ ...car, dist: Math.min(car.len - 0.01, Math.max(0, car.dist + car.dir * 4)) });
+          const [tx2, ty2] = toScreen(p2.x, p2.y);
+          const ang = Math.atan2(ty2 - sy, tx2 - sx);
+          const carLen = Math.max(2.6, 4.6 * view.scale);
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.rotate(ang);
+          ctx.fillStyle = car.light
+            ? (isNight ? "#cfd4d8" : "#eef0ee")
+            : (isNight ? "#22262a" : "#3a3f45");
+          ctx.fillRect(-carLen / 2, -carLen / 4, carLen, carLen / 2);
+          ctx.restore();
+        }
+      }
+
+      // Aviones interpolados con silueta a escala real
+      const q = searchRef.current.trim().toUpperCase();
       for (const t of tracksRef.current.values()) {
         const a = t.data;
         if (q && !(a.callsign || "").toUpperCase().includes(q) && !(a.reg || "").toUpperCase().includes(q) && !(a.type || "").toUpperCase().includes(q)) continue;
@@ -437,39 +1219,36 @@ export default function App() {
         const x = t.prev[0] + (t.curr[0] - t.prev[0]) * k;
         const y = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
         const [sx, sy] = toScreen(x, y);
-        if (sx < -60 || sy < -60 || sx > W + 60 || sy > H + 60) continue;
-        const base = a.category === "A5" || a.category === "A4" ? 15 : a.category === "A3" ? 12 : 9;
-        const size = Math.max(6, base * Math.min(1.6, Math.max(0.55, view.scale * 2.2))) * (a.ground ? 0.75 : 1);
-        ctx.save();
-        ctx.translate(sx, sy);
-        ctx.rotate(((a.track ?? 0) * Math.PI) / 180);
-        ctx.globalAlpha = a.ground ? 0.65 : 1;
-        drawPlane(ctx, size);
-        const airline = airlineForCallsign(a.callsign);
-        ctx.fillStyle = selectedRef.current === a.hex ? "#ffd54a" : airline?.color ?? "#ffffff";
-        ctx.fill();
-        ctx.lineWidth = 1.2;
-        ctx.strokeStyle = "#1d2733";
-        ctx.stroke();
-        ctx.restore();
-        if (view.scale > 0.045 || selectedRef.current === a.hex) {
+        if (sx < -70 || sy < -70 || sx > W + 70 || sy > H + 70) continue;
+        const isSel = selectedRef.current === a.hex;
+        try {
+          drawAircraft(ctx, toScreen, x, y, a, view, { selected: isSel, night: isNight });
+        } catch {
+          // Un tipo raro no tiene que tumbar el loop de dibujo.
+          ctx.fillStyle = "#fff";
+          ctx.beginPath(); ctx.arc(sx, sy, 4, 0, Math.PI * 2); ctx.fill();
+        }
+        if (view.scale > ZOOM.AIRCRAFT_LABELS || isSel) {
+          const size = aircraftSize(a.type, a.category);
+          const off = Math.max(size.length, size.span) * view.scale * 0.55 + 6;
           ctx.font = "600 10px system-ui, sans-serif";
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
           const label = a.callsign || a.reg || a.hex;
-          ctx.fillStyle = "rgba(255,255,255,0.75)";
+          ctx.fillStyle = isNight ? "rgba(20,26,22,0.78)" : "rgba(255,255,255,0.78)";
           const w = ctx.measureText(label).width;
-          ctx.fillRect(sx + size + 3, sy - 7, w + 4, 14);
-          ctx.fillStyle = "#1d2733";
-          ctx.fillText(label, sx + size + 5, sy);
+          ctx.fillRect(sx + off, sy - 7, w + 4, 14);
+          ctx.fillStyle = isNight ? "#e8ece8" : "#1d2733";
+          ctx.fillText(label, sx + off + 2, sy);
         }
       }
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [geometry, search, tvMode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tvMode]);
 
-  // Interaccion: pan, zoom, click para seleccionar
+  // Interaccion: pan, zoom hacia el cursor, click para seleccionar
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -485,9 +1264,11 @@ export default function App() {
       if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
       if (d.moved) {
         const v = viewRef.current;
+        const tiltF = v.tilt ? TILT_FACTOR : 1;
         v.cx -= dx / v.scale;
-        v.cy += dy / v.scale;
+        v.cy += dy / (v.scale * tiltF);
         d.x = e.clientX; d.y = e.clientY;
+        lastInteractRef.current = performance.now();
         if (followRef.current) setFollow(false);
       }
     };
@@ -496,24 +1277,54 @@ export default function App() {
       const d = dragRef.current;
       dragRef.current = null;
       if (!d || d.moved) return;
-      // Hit test: avion mas cercano a 22 px
       const v = viewRef.current;
+      const W = window.innerWidth, H = window.innerHeight;
+      // Hit test: avion mas cercano a 24 px
       let best: string | null = null;
       let bestDist = 24;
       for (const t of tracksRef.current.values()) {
-        const sx = window.innerWidth / 2 + (t.curr[0] - v.cx) * v.scale;
-        const sy = window.innerHeight / 2 - (t.curr[1] - v.cy) * v.scale;
+        const [sx, sy] = worldToScreen(t.curr[0], t.curr[1], v, W, H);
         const dist = Math.hypot(sx - e.clientX, sy - e.clientY);
         if (dist < bestDist) { bestDist = dist; best = t.data.hex; }
       }
       setSelectedHex(best);
       if (!best) setFollow(false);
+      // En regional, el click tambien define el aeropuerto de enfoque:
+      // el del avion elegido o el mas cercano al punto clickeado.
+      if (sceneRef.current === REGIONAL) {
+        const [wx, wy] = screenToWorld(e.clientX, e.clientY, v, W, H);
+        let bestAp: string | null = null;
+        let bestApD = Infinity;
+        for (const ap of sceneAirportsRef.current) {
+          const dd = Math.hypot(wx - ap.offset[0], wy - ap.offset[1]);
+          if (dd < bestApD) { bestApD = dd; bestAp = ap.icao; }
+        }
+        if (best) {
+          const t = tracksRef.current.get(best);
+          if (t) {
+            let bd = Infinity;
+            for (const ap of sceneAirportsRef.current) {
+              const dd = Math.hypot(t.curr[0] - ap.offset[0], t.curr[1] - ap.offset[1]);
+              if (dd < bd) { bd = dd; bestAp = ap.icao; }
+            }
+          }
+        }
+        if (bestAp && bestApD < 12000) setFocus(bestAp);
+        else if (bestAp && best) setFocus(bestAp);
+      }
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const v = viewRef.current;
+      const W = window.innerWidth, H = window.innerHeight;
+      const [wx, wy] = screenToWorld(e.clientX, e.clientY, v, W, H);
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      v.scale = Math.min(2.5, Math.max(0.02, v.scale * factor));
+      const newScale = Math.min(2.5, Math.max(0.012, v.scale * factor));
+      const tiltF = v.tilt ? TILT_FACTOR : 1;
+      v.scale = newScale;
+      v.cx = wx - (e.clientX - W / 2) / newScale;
+      v.cy = wy + (e.clientY - H / 2) / (newScale * tiltF);
+      lastInteractRef.current = performance.now();
     };
     canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("pointermove", onMove);
@@ -527,8 +1338,15 @@ export default function App() {
     };
   }, []);
 
-  const airborne = live?.aircraft.filter((a) => !a.ground).length ?? 0;
-  const onGround = (live?.aircraft.length ?? 0) - airborne;
+  const focusAirborne = focusLive?.aircraft.filter((a) => !a.ground).length ?? 0;
+  const focusGround = (focusLive?.aircraft.length ?? 0) - focusAirborne;
+  const focusNasr = focus ? nasrMap[focus] : null;
+  const selectedCtxCfg = selectedCtxIcao ? airports.find((a) => a.icao === selectedCtxIcao) : null;
+
+  const onSceneChange = (v: string) => {
+    setScene(v);
+    if (v !== REGIONAL) setFocus(v);
+  };
 
   return (
     <>
@@ -536,63 +1354,85 @@ export default function App() {
       {!tvMode && (
         <div className="panel">
           <h1>Aeropuertitos</h1>
-          <select value={icao} onChange={(e) => setIcao(e.target.value)} aria-label="Aeropuerto">
+          {focusCfg && <p className="sub" style={{ margin: "0 0 6px" }}>Hora local en {focusCfg.iata}: <b>{localTime(focusCfg)}</b></p>}
+          <select value={scene} onChange={(e) => onSceneChange(e.target.value)} aria-label="Escena">
             {airports.map((a) => (
               <option key={a.icao} value={a.icao}>
                 {a.iata} · {a.name}
               </option>
             ))}
+            <option value={REGIONAL}>Regional · IAD + DCA</option>
           </select>
+          {scene === REGIONAL && (
+            <>
+              <h2>Enfoque del panel</h2>
+              <div className="seg">
+                {REGIONAL_ICAOS.map((icao) => {
+                  const cfg = airports.find((a) => a.icao === icao);
+                  return (
+                    <button key={icao} className={focus === icao ? "on" : ""} onClick={() => setFocus(icao)}>
+                      {cfg?.iata ?? icao}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="sub">El panel sigue al aeropuerto de enfoque; un click en el mapa o en un avión también lo cambia.</p>
+            </>
+          )}
 
-          <h2>Detalle del aeropuerto</h2>
-          <div className="row"><span>Aterrizan</span><b>{live?.atis?.landing.join(", ") || "sin datos"}</b></div>
-          <div className="row"><span>Despegan</span><b>{live?.atis?.departing.join(", ") || "sin datos"}</b></div>
-          <div className="row"><span>En el aire</span><b>{airborne}</b></div>
-          <div className="row"><span>En tierra</span><b>{onGround}</b></div>
-          <div className="row"><span>Puertas ocupadas</span><b>{live?.stands ? `${live.stands.occupied} de ${live.stands.total}` : "sin datos"}</b></div>
+          <h2>Detalle del aeropuerto{focusCfg ? ` · ${focusCfg.iata}` : ""}</h2>
+          <div className="row"><span>Aterrizan</span><b>{focusLive?.atis?.landing.join(", ") || "sin datos"}</b></div>
+          <div className="row"><span>Despegan</span><b>{focusLive?.atis?.departing.join(", ") || "sin datos"}</b></div>
+          <div className="row"><span>En el aire</span><b>{focusAirborne}</b></div>
+          <div className="row"><span>En tierra</span><b>{focusGround}</b></div>
+          <div className="row"><span>Puertas ocupadas</span><b>{focusLive?.stands ? `${focusLive.stands.occupied} de ${focusLive.stands.total}` : "sin datos"}</b></div>
 
           <h2>Modo visual</h2>
+          <div className="seg" style={{ marginBottom: 6 }}>
+            <button className={tilt ? "on" : ""} onClick={() => setTilt(true)}>Inclinada</button>
+            <button className={!tilt ? "on" : ""} onClick={() => setTilt(false)}>Cenital</button>
+          </div>
           <select value={mode} onChange={(e) => setMode(e.target.value as "auto" | "dia" | "noche")} aria-label="Modo dia/noche">
-            <option value="auto">Automático ({night ? "noche" : "día"} en {icao.replace(/^K/, "")})</option>
+            <option value="auto">Automático ({night ? "noche" : "día"} en {focusCfg?.iata ?? ""})</option>
             <option value="dia">Día</option>
             <option value="noche">Noche</option>
           </select>
-          {night && nasr && <p className="sub">Luces de pista según FAA NASR: borde {nasr.runways[0]?.edgeLights ?? ""} y centerline donde la pista lo tiene.</p>}
+          {night && focusNasr && <p className="sub">Luces de pista según FAA NASR: borde {focusNasr.runways[0]?.edgeLights ?? ""} y centerline donde la pista lo tiene.</p>}
 
           <h2>Buscar</h2>
           <input type="text" placeholder="Callsign, matrícula o tipo..." value={search} onChange={(e) => setSearch(e.target.value)} />
 
-          <h2>ATIS {live?.atis?.code ? `· Info ${live.atis.code}` : ""}</h2>
-          {live?.atis ? (
+          <h2>ATIS {focusLive?.atis?.code ? `· Info ${focusLive.atis.code}` : ""}</h2>
+          {focusLive?.atis ? (
             <>
               <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                <span className="atis-code">{live.atis.code ?? "?"}</span>
+                <span className="atis-code">{focusLive.atis.code ?? "?"}</span>
                 <span className="sub">
-                  {live.atis.time ? `${live.atis.time}Z` : ""}
-                  <br />Actualizado {fmtAge(live.feeds.atis?.ageSec)}
+                  {focusLive.atis.time ? `${focusLive.atis.time}Z` : ""}
+                  <br />Actualizado {fmtAge(focusLive.feeds.atis?.ageSec)}
                 </span>
               </div>
-              <p className="atis-text">{live.atis.text}</p>
+              <p className="atis-text">{focusLive.atis.text}</p>
             </>
           ) : (
             <p className="sub">Sin ATIS todavía.</p>
           )}
 
           <h2>METAR</h2>
-          {live?.metar ? (
+          {focusLive?.metar ? (
             <>
-              <div className="row"><span>Viento</span><b>{live.metar.windDir ?? "VRB"}° a {live.metar.windKt ?? "?"} kt{live.metar.gustKt ? `, ráfagas ${live.metar.gustKt} kt` : ""}</b></div>
-              <div className="row"><span>Visibilidad</span><b>{live.metar.visibility ?? "?"} SM</b></div>
-              <div className="row"><span>Temperatura</span><b>{live.metar.tempC ?? "?"} °C</b></div>
-              <div className="row"><span>Categoría</span><b>{live.metar.flightCategory ?? "?"}</b></div>
+              <div className="row"><span>Viento</span><b>{focusLive.metar.windDir ?? "VRB"}° a {focusLive.metar.windKt ?? "?"} kt{focusLive.metar.gustKt ? `, ráfagas ${focusLive.metar.gustKt} kt` : ""}</b></div>
+              <div className="row"><span>Visibilidad</span><b>{focusLive.metar.visibility ?? "?"} SM</b></div>
+              <div className="row"><span>Temperatura</span><b>{focusLive.metar.tempC ?? "?"} °C</b></div>
+              <div className="row"><span>Categoría</span><b>{focusLive.metar.flightCategory ?? "?"}</b></div>
             </>
           ) : (
             <p className="sub">Sin METAR todavía.</p>
           )}
 
           <h2>Fuentes en vivo</h2>
-          {live &&
-            Object.entries(live.feeds).map(([name, f]) => (
+          {focusLive &&
+            Object.entries(focusLive.feeds).map(([name, f]) => (
               <div className="row" key={name}>
                 <span>{name}</span>
                 <b className={f.ok ? "feed-ok" : "feed-bad"}>{f.ok ? fmtAge(f.ageSec) : "con error"}</b>
@@ -602,6 +1442,9 @@ export default function App() {
           {selected && (
             <div className="detail">
               <h3>{selected.callsign || selected.reg || selected.hex}</h3>
+              {scene === REGIONAL && selectedCtxCfg && (
+                <div className="row"><span>Aeropuerto</span><b>{selectedCtxCfg.iata} · {selectedCtxCfg.name}</b></div>
+              )}
               {airlineForCallsign(selected.callsign) && (
                 <div className="row">
                   <span>Aerolínea</span>
@@ -642,8 +1485,8 @@ export default function App() {
           </p>
           {showAbout && (
             <div className="sub">
-              <p>Mapa: © OpenStreetMap contributors (ODbL). Aviones: adsb.fi (uso personal, no comercial) con respaldo de adsb.lol. ATIS: atis.info. Datos de pistas: FAA NASR. METAR: aviationweather.gov.</p>
-              <p>Proyecto interno de fan, sin afiliación con IAD, MWAA, adsb.fi, atis.info ni ninguna de las fuentes. Sin login, para uso en la red local.</p>
+              <p>Mapa: © OpenStreetMap contributors (ODbL). Aviones: adsb.fi (uso personal, no comercial) con respaldo de adsb.lol. ATIS: atis.info. Datos de pistas y luces: FAA NASR. METAR: aviationweather.gov.</p>
+              <p>Proyecto interno de fan, sin afiliación con IAD, DCA, MWAA, adsb.fi, atis.info ni ninguna de las fuentes. Sin login, para uso en la red local.</p>
             </div>
           )}
         </div>

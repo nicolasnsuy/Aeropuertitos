@@ -21,6 +21,15 @@ export const AIRPORTS: AirportConfig[] = [
     adsbRadiusNm: 25,
     timezone: "America/New_York",
   },
+  {
+    icao: "KDCA",
+    iata: "DCA",
+    name: "Washington National",
+    lat: 38.8512,
+    lon: -77.0402,
+    adsbRadiusNm: 25,
+    timezone: "America/New_York",
+  },
 ];
 
 export function getAirport(icao: string): AirportConfig | undefined {

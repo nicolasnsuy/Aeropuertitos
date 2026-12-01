@@ -22,6 +22,8 @@ canvas.map.dragging { cursor: grabbing; }
   padding: 5px 10px; cursor: pointer;
 }
 .panel button.on { background: #1d2733; color: #fff; border-color: #1d2733; }
+.panel .seg { display: flex; gap: 6px; }
+.panel .seg button { flex: 1; }
 .panel .detail { border-top: 1px solid #e3e8eb; margin-top: 12px; padding-top: 8px; }
 .panel .detail h3 { margin: 0 0 4px; font-size: 15px; }
 .feed-ok { color: #2e7d32; }

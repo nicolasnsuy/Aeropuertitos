@@ -1,0 +1,111 @@
+{
+ "icao": "KDCA",
+ "iata": "DCA",
+ "source": "FAA NASR 28-day subscription, APT_CSV effective 2026-12-24 (https://nfdc.faa.gov/webContent/28DaySub/extra/24_Dec_2026_APT_CSV.zip)",
+ "effectiveDate": "2026-12-24",
+ "generatedAt": "2026-11-30T23:52:37.852Z",
+ "runways": [
+  {
+   "id": "01/19",
+   "lengthFt": 7169,
+   "widthFt": 150,
+   "edgeLights": "HIRL",
+   "ends": [
+    {
+     "end": "01",
+     "centerline": true,
+     "tdz": true,
+     "edgeLightsEnd": null,
+     "als": "ALSF2",
+     "reil": null,
+     "vgsi": "P4R",
+     "ils": "ILS/DME"
+    },
+    {
+     "end": "19",
+     "centerline": true,
+     "tdz": false,
+     "edgeLightsEnd": null,
+     "als": "MALSF",
+     "reil": null,
+     "vgsi": "P4L",
+     "ils": null
+    }
+   ]
+  },
+  {
+   "id": "04/22",
+   "lengthFt": 5000,
+   "widthFt": 150,
+   "edgeLights": "MIRL",
+   "ends": [
+    {
+     "end": "04",
+     "centerline": false,
+     "tdz": false,
+     "edgeLightsEnd": true,
+     "als": null,
+     "reil": null,
+     "vgsi": "P4L",
+     "ils": null
+    },
+    {
+     "end": "22",
+     "centerline": false,
+     "tdz": false,
+     "edgeLightsEnd": true,
+     "als": null,
+     "reil": null,
+     "vgsi": "P4L",
+     "ils": null
+    }
+   ]
+  },
+  {
+   "id": "15/33",
+   "lengthFt": 5204,
+   "widthFt": 150,
+   "edgeLights": "MIRL",
+   "ends": [
+    {
+     "end": "15",
+     "centerline": false,
+     "tdz": false,
+     "edgeLightsEnd": true,
+     "als": null,
+     "reil": null,
+     "vgsi": "P4L",
+     "ils": null
+    },
+    {
+     "end": "33",
+     "centerline": false,
+     "tdz": false,
+     "edgeLightsEnd": true,
+     "als": null,
+     "reil": null,
+     "vgsi": "P4L",
+     "ils": null
+    }
+   ]
+  },
+  {
+   "id": "19X",
+   "lengthFt": null,
+   "widthFt": null,
+   "edgeLights": null,
+   "ends": [
+    {
+     "end": "19X",
+     "centerline": false,
+     "tdz": false,
+     "edgeLightsEnd": null,
+     "als": null,
+     "reil": null,
+     "vgsi": null,
+     "ils": "LDA/DME"
+    }
+   ]
+  }
+ ]
+}
