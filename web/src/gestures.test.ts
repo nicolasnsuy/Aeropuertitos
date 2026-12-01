@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   GestureTracker,
   isTap,
+  pairAngleDeg,
   pinchView,
+  twistDeltaDeg,
   zoomAtPoint,
   DOUBLE_TAP_ZOOM_FACTOR,
 } from "./gestures";
@@ -179,5 +181,48 @@ describe("constantes", () => {
   it("el doble tap acerca un paso razonable", () => {
     expect(DOUBLE_TAP_ZOOM_FACTOR).toBeGreaterThan(1);
     expect(DOUBLE_TAP_ZOOM_FACTOR).toBeLessThan(2);
+  });
+});
+
+describe("twist de dos dedos (Fase 9)", () => {
+  it("pairAngleDeg mide el angulo en pantalla (horario positivo)", () => {
+    expect(pairAngleDeg({ x: 0, y: 0 }, { x: 10, y: 0 })).toBeCloseTo(0);
+    // Hacia abajo en pantalla = +90 (horario visto en pantalla).
+    expect(pairAngleDeg({ x: 0, y: 0 }, { x: 0, y: 10 })).toBeCloseTo(90);
+    expect(pairAngleDeg({ x: 0, y: 0 }, { x: -10, y: 0 })).toBeCloseTo(180);
+    expect(pairAngleDeg({ x: 0, y: 0 }, { x: 0, y: -10 })).toBeCloseTo(-90);
+  });
+  it("twistDeltaDeg toma el camino corto y cruza el borde sin saltar", () => {
+    expect(twistDeltaDeg(10, 40)).toBe(30);
+    expect(twistDeltaDeg(40, 10)).toBe(-30);
+    expect(twistDeltaDeg(170, -170)).toBe(20);
+    expect(twistDeltaDeg(-170, 170)).toBe(-20);
+    expect(twistDeltaDeg(0, 180)).toBe(180);
+  });
+  it("la pinza separa distancia (zoom) de angulo (twist): girar sin acercar no cambia la distancia", () => {
+    // Dos dedos horizontales; el segundo gira 45 grados alrededor del
+    // primero manteniendo la distancia: la pinza reporta la misma
+    // distancia y un twist de +45.
+    const g = new GestureTracker();
+    g.down(1, 100, 100, 0);
+    g.down(2, 300, 100, 10);
+    const d = 200;
+    const m = g.move(2, 100 + d * Math.SQRT1_2, 100 + d * Math.SQRT1_2);
+    expect(m?.type).toBe("pinch");
+    if (m?.type === "pinch") {
+      expect(m.nextDist).toBeCloseTo(m.prevDist, 6);
+      expect(twistDeltaDeg(m.prevAngleDeg, m.nextAngleDeg)).toBeCloseTo(45, 6);
+    }
+  });
+  it("una pinza pura (sin giro) reporta twist cero", () => {
+    const g = new GestureTracker();
+    g.down(1, 100, 100, 0);
+    g.down(2, 300, 100, 10);
+    const m = g.move(2, 380, 100);
+    expect(m?.type).toBe("pinch");
+    if (m?.type === "pinch") {
+      expect(twistDeltaDeg(m.prevAngleDeg, m.nextAngleDeg)).toBeCloseTo(0, 9);
+      expect(m.nextDist).toBeGreaterThan(m.prevDist);
+    }
   });
 });

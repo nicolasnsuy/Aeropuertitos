@@ -278,8 +278,32 @@ A escala real los aviones se leían chicos (el ejemplo exagera el tamaño para l
 - **Baja**: sin sets de servicio ni camionetas; los lounges circulan pero la cabina queda a altura de viaje (sin subir ni bajar).
 - Toda la capa de vehículos es defensiva: un error la apaga y el render de aviones sigue (en WebGL queda deshabilitada hasta cambiar de aeropuerto; en 2D, hasta recargar).
 
+## Fase 9 (hecha): cámara libre en la vista WebGL
+
+La vista inclinada 3D dejó de ser una foto fija norte arriba: la cámara orbita alrededor del centro de la vista. El estado (acimut e inclinación) y su matemática son puros y testeados (`web/src/gl/cameraOrbit.ts`); App lo guarda en un ref de sesión y el renderer lo lee por frame vía el bridge. El motor 2D (cenital, Regional, TV y la inclinada 2D de fallback) no lo mira: sigue norte arriba, intacto.
+
+### Estado de órbita
+
+- **Acimut**: grados, 0 = norte arriba, rango (-180, 180]. Positivo gira el contenido en sentido horario en pantalla (el norte se inclina a la derecha).
+- **Inclinación**: el factor ES el seno de la elevación de la cámara (la compresión vertical en pantalla), entre **0,30** (rasante, ~17,5°) y **0,85** (casi cenital, ~58°). El default es **0,55**, el de siempre: con la órbita en default, la vista GL es píxel-idéntica a la de las fases anteriores (hay un test que lo asegura contra `worldToScreen`).
+- **No se persiste**: es estado de sesión. Cambiar de escena (IAD/DCA/Regional) o alternar Inclinada/Cenital restablece la orientación clásica. Entrar al 2D siempre muestra el mapa norte arriba; la órbita simplemente no aplica ahí.
+
+### Controles
+
+- **Escritorio**: **Alt + arrastrar** gira (horizontal) e inclina (vertical). También **arrastrar con botón derecho** (el menú contextual sobre el mapa queda suprimido para que no interrumpa el gesto). Rueda = zoom y arrastre común = pan, como siempre, pero con la proyección de la cámara: girado, el mapa acompaña al cursor en la dirección que se ve.
+- **Celular**: **twist de dos dedos** (girar los dedos sobre la pantalla) rota el acimut. La pinza queda separada por componentes: cambio de distancia = zoom, cambio de ángulo = giro, movimiento del punto medio = pan. La inclinación en el celular va por los botones ▲▼ del cluster (no hay tercer gesto compitiendo con la pinza).
+- **Cluster en pantalla** (esquina inferior derecha, solo con WebGL activo): brújula cuyo disco gira con el acimut (la N marca dónde quedó el norte) y que **restablece la orientación** al tocarla, botones de giro ⟲ ⟳ de a 15° y de inclinación ▲ ▼.
+- **Teclado**: **R** restablece, **Q / E** giran de a 15°. El panel muestra la pista de controles cuando WebGL está activo.
+- Seguir un avión no rota la cámara: la órbita del usuario se respeta y el seguimiento solo mueve el centro.
+
+### Qué se adaptó adentro
+
+- **Cámara**: la ortográfica se ubica sobre la esfera alrededor del centro (offset con acimut y elevación); el frustum no cambia. El sol queda fijo al mundo: las sombras rotan con la escena, y la clave de actualización del shadow map incluye la órbita (girar refresca sombras como un cambio de vista).
+- **Tiles de suelo**: la huella visible ya no es el rectángulo alineado de pantalla: se proyectan las **cuatro esquinas de pantalla al suelo** con la proyección de órbita y se usa la caja envolvente del rombo resultante (`groundFootprintRect`, testeado: en default coincide con la huella clásica; a 45° crece como debe). Las texturas de los tiles son geometría de mundo: girar no las invalida ni regenera la base, solo cambia el conjunto visible.
+- **Pan y zoom anclado** con WebGL usan la inversa de la proyección de órbita (`panDeltaOrbit` / `zoomAtPointOrbit`), para que el punto bajo el cursor o los dedos no se mueva al zoomear girado. Anclas de aviones, picking por raycast y puentes/lounges/vehículos son 3D o proyecciones de la cámara: funcionan igual con cualquier órbita.
+- **Defensivo**: el renderer sanea la órbita en cada frame (`sanitizeOrbit`); cualquier valor fuera de rango o error en la lectura cae al default (0°, 0,55), nunca a una vista rota.
+
 ## Ideas siguientes
 
-- Fase 9: cámara libre en la vista WebGL (rotar e inclinar, twist de dos dedos en el celular, arrastre con modificador en escritorio, botón de reset a la vista clásica).
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).
-- Escena Regional también en WebGL.
+- Escena Regional también en WebGL (hoy es 2D; la cámara libre es solo de la vista de un aeropuerto).

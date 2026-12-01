@@ -20,13 +20,25 @@
 // con worldToScreen del motor 2D y el estado de vista (centro + escala)
 // se comparte entre ambos motores.
 //
+// Fase 9: la camara es LIBRE dentro de esta vista: el bridge entrega el
+// estado de orbita (acimut y factor de inclinacion, cameraOrbit.ts) y la
+// camara se ubica sobre la esfera alrededor del centro de la vista. Con
+// la orbita en default (acimut 0, factor 0,55) la posicion y el encuadre
+// son exactamente los de las fases anteriores.
+//
 // Ejes three: X = este, Y = arriba, Z = sur (el norte local es -Z).
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { GeoFeature, StandInfo } from "../types";
 import type { PrecompBuilding } from "../buildings";
-import { TILT_FACTOR, screenToWorld, type ViewState } from "../view";
+import type { ViewState } from "../view";
+import {
+  DEFAULT_ORBIT,
+  groundFootprintRect,
+  sanitizeOrbit,
+  type OrbitState,
+} from "./cameraOrbit";
 import { prefixForCallsign, resolveLivery } from "../liveries";
 import { groundExtent, texturePlan, type GroundExtent } from "./groundTexture";
 import {
@@ -120,10 +132,13 @@ export interface GlBridge {
   // (1,0 / 1,35 / 1,7). Solo escala lo dibujado: modelos, puerta del
   // jet bridge, umbrales de LOD y anillo de seleccion.
   getAircraftSizeFactor(): number;
+  // Fase 9: estado de orbita de la camara libre (acimut e inclinacion).
+  // App lo guarda en un ref de sesion; el renderer lo lee por frame y
+  // lo sanea (sanitizeOrbit): un valor roto cae al default, nunca a una
+  // vista rota.
+  getOrbit(): OrbitState;
 }
 
-const SIN_ELEV = TILT_FACTOR; // sin(elevacion) = 0,55 -> compresion vertical
-const COS_ELEV = Math.sqrt(1 - SIN_ELEV * SIN_ELEV);
 const CAM_DIST = 9000;
 const MAX_ALT_Y_M = 900; // tope visual de altitud (los sobrevuelos no se van del cuadro)
 const SHADOW_OFF_AIRCRAFT_OVER = 100; // con mas aviones que esto, sin sombras de aviones
@@ -240,6 +255,9 @@ export class GlRenderer {
   private serviceLayer: ServiceLayer | null = null;
   private vansLayer: VansLayer | null = null;
   private vehiclesError = false;
+  // Fase 9: orbita saneada vigente para el frame (se lee del bridge en
+  // cada frame; ver readOrbit). Arranca en default.
+  private orbit: OrbitState = { ...DEFAULT_ORBIT };
 
   constructor(canvas: HTMLCanvasElement, bridge: GlBridge) {
     this.bridge = bridge;
@@ -635,7 +653,7 @@ export class GlRenderer {
   // repartirlo en frames evita tirones al hacer zoom). Debajo siempre
   // queda la textura base, asi que un tile que todavia no llego no se
   // nota como hueco, solo como zona menos nitida por unos frames.
-  private updateTiles(view: ViewState, W: number, H: number): void {
+  private updateTiles(view: ViewState, footprint: GroundExtent): void {
     if (this.tileError) return;
     try {
       const cap = this.bridge.getQuality().groundTileCap;
@@ -651,19 +669,16 @@ export class GlRenderer {
         this.tileQueue = [];
         return;
       }
-      // Huella visible sobre el suelo: las esquinas de pantalla llevadas
-      // a mundo con la proyeccion compartida (la camara GL la reproduce
-      // exacta, ver updateCamera).
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (const [sx, sy] of [[0, 0], [W, 0], [0, H], [W, H]] as const) {
-        const [wx, wy] = screenToWorld(sx, sy, view, W, H);
-        if (wx < minX) minX = wx;
-        if (wx > maxX) maxX = wx;
-        if (wy < minY) minY = wy;
-        if (wy > maxY) maxY = wy;
-      }
+      // Huella visible sobre el suelo: la calcula frame() con la
+      // proyeccion de orbita (cameraOrbit.groundFootprintRect). Fase 9:
+      // con acimut libre la huella real es un ROMBO (las esquinas de
+      // pantalla proyectadas al suelo); usar la caja alineada clasica
+      // dejaria las esquinas de la pantalla sin tiles al girar. La caja
+      // envolvente del rombo es conservadora (puede pedir un anillo de
+      // tiles de mas, nunca de menos) y en default coincide con la
+      // huella de siempre.
       const grid = this.tileGridRange;
-      const needed = visibleTileKeys({ minX, maxX, minY, maxY }).filter((k) => {
+      const needed = visibleTileKeys(footprint).filter((k) => {
         const p = parseTileKey(k);
         return (
           p !== null &&
@@ -1050,9 +1065,15 @@ export class GlRenderer {
     this.applyQuality();
     this.rebuildIfNeeded();
     const view = this.bridge.getView();
-    this.updateCamera(view, W, H);
-    this.updateSun(view);
-    this.updateTiles(view, W, H);
+    // Fase 9: orbita del frame y huella de suelo REAL bajo la camara
+    // (con acimut es un rombo; su caja envolvente alimenta los tiles y
+    // la cobertura de sombras). En default la huella es el rectangulo
+    // alineado de siempre.
+    this.orbit = this.readOrbit();
+    const footprint = groundFootprintRect(view, this.orbit, W, H);
+    this.updateCamera(view, W, H, this.orbit);
+    this.updateSun(view, footprint);
+    this.updateTiles(view, footprint);
 
     const snapshot = this.bridge.getAircraft();
     const byHex = this.byHex;
@@ -1080,6 +1101,10 @@ export class GlRenderer {
       const key = [
         Math.round(view.cx), Math.round(view.cy), Math.round(view.scale * 1000),
         this.night, snapshot.length, posSum, bridgeAnim, this.fullCount,
+        // Fase 9: girar o inclinar la camara cambia que sombras caen en
+        // pantalla: la orbita entra en la clave (cuantizada para no
+        // re-renderizar por ruido sub-pixel del gesto).
+        Math.round(this.orbit.azimuthDeg * 2), Math.round(this.orbit.tiltFactor * 200),
       ].join("|");
       if (key !== this.shadowKey) {
         this.shadowKey = key;
@@ -1090,7 +1115,18 @@ export class GlRenderer {
     this.renderer.render(this.scene, this.camera);
   }
 
-  private updateCamera(view: ViewState, W: number, H: number): void {
+  // Fase 9: lee la orbita del bridge y la sanea. Cualquier error o
+  // valor fuera de rango cae al default (acimut 0, factor 0,55): la
+  // camara libre nunca puede dejar la vista en un estado roto.
+  private readOrbit(): OrbitState {
+    try {
+      return sanitizeOrbit(this.bridge.getOrbit());
+    } catch {
+      return { ...DEFAULT_ORBIT };
+    }
+  }
+
+  private updateCamera(view: ViewState, W: number, H: number, orbit: OrbitState): void {
     const halfW = W / 2 / view.scale;
     const halfH = H / 2 / view.scale;
     const cam = this.camera;
@@ -1100,13 +1136,30 @@ export class GlRenderer {
     cam.bottom = -halfH;
     const tx = view.cx;
     const tz = -view.cy;
-    cam.position.set(tx, CAM_DIST * SIN_ELEV, tz + CAM_DIST * COS_ELEV);
+    // Posicion sobre la esfera alrededor del centro: el factor es el
+    // seno de la elevacion y el acimut rota el desplazamiento horizontal
+    // (en default: camara al sur y arriba, mirando al norte, como
+    // siempre). La direccion del sol NO depende de esto: las sombras
+    // quedan fijas al mundo y rotan con la escena, como debe ser.
+    const sinEl = orbit.tiltFactor;
+    const cosEl = Math.sqrt(Math.max(0, 1 - sinEl * sinEl));
+    const az = (orbit.azimuthDeg * Math.PI) / 180;
+    cam.position.set(
+      tx + CAM_DIST * cosEl * Math.sin(az),
+      CAM_DIST * sinEl,
+      tz + CAM_DIST * cosEl * Math.cos(az)
+    );
     cam.lookAt(tx, 0, tz);
     cam.updateProjectionMatrix();
   }
 
-  private updateSun(view: ViewState): void {
-    const cover = Math.min(4500, Math.max(800, window.innerWidth / view.scale));
+  private updateSun(view: ViewState, footprint: GroundExtent): void {
+    // Cobertura del mapa de sombras: el lado de la huella visible real
+    // (con orbita la huella crece en diagonal; sin orbita coincide con
+    // el ancho de pantalla en metros de siempre, salvo retrato, donde
+    // ahora tambien cubre el alto).
+    const fpSide = Math.max(footprint.maxX - footprint.minX, footprint.maxY - footprint.minY);
+    const cover = Math.min(6000, Math.max(800, fpSide));
     const sc = this.sun.shadow.camera;
     sc.left = -cover / 2;
     sc.right = cover / 2;

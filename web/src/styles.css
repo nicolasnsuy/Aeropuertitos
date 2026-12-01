@@ -109,6 +109,42 @@ a { color: #1565c0; }
 .livery-card.seen .livery-meta { color: #2e7d32; }
 .collection-note { color: #5a6a76; font-size: 12px; margin-top: 12px; }
 
+/* Fase 9: controles de la camara libre WebGL (brujula con reset, giro
+   de a pasos e inclinacion). Flotan abajo a la derecha, sobre el mapa,
+   solo mientras el renderer 3D esta activo. La brujula muestra el
+   acimut: su disco gira con la camara (la N marca donde quedo el norte
+   en pantalla) y un toque la restablece a la vista clasica. */
+.orbit-tools {
+  position: fixed; z-index: 3;
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  display: flex; gap: 8px; align-items: flex-end;
+}
+.orbit-col { display: flex; flex-direction: column; gap: 8px; }
+.orbit-col button {
+  width: 40px; height: 40px; border-radius: 50%; border: 1px solid #c8d0d6;
+  background: rgb(255 255 255 / 0.94); box-shadow: 0 2px 10px rgb(0 0 0 / 0.25);
+  font: 17px/1 system-ui, sans-serif; color: #1d2733; cursor: pointer; padding: 0;
+}
+.orbit-col button:active { background: #1d2733; color: #fff; }
+.orbit-compass {
+  width: 52px; height: 52px; border-radius: 50%; border: 1px solid #c8d0d6;
+  background: rgb(255 255 255 / 0.94); box-shadow: 0 2px 10px rgb(0 0 0 / 0.25);
+  cursor: pointer; padding: 0; position: relative; flex: none;
+}
+.orbit-compass:active { background: #e8edf0; }
+.orbit-dial {
+  position: absolute; inset: 0; display: block; pointer-events: none;
+}
+.orbit-n {
+  position: absolute; top: 3px; left: 50%; transform: translateX(-50%);
+  font: 700 13px/1 system-ui, sans-serif; color: #b3261e;
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .orbit-col button { width: 44px; height: 44px; }
+  .orbit-compass { width: 56px; height: 56px; }
+}
+
 /* Fase 7: asa de la hoja inferior (solo visible en movil) */
 .sheet-handle { display: none; }
 

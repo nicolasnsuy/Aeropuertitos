@@ -70,8 +70,23 @@ import {
   DOUBLE_TAP_ZOOM_FACTOR,
   GestureTracker,
   pinchView,
+  twistDeltaDeg,
   zoomAtPoint,
 } from "./gestures";
+import {
+  DEFAULT_ORBIT,
+  ORBIT_TILT_STEP,
+  applyAzimuthDelta,
+  applyTiltDelta,
+  isDefaultOrbit,
+  orbitFromDrag,
+  panDeltaOrbit,
+  resetOrbit,
+  rotateOrbitStep,
+  sanitizeOrbit,
+  zoomAtPointOrbit,
+  type OrbitState,
+} from "./gl/cameraOrbit";
 import {
   buildSelectedInfo,
   sameSelectedInfo,
@@ -823,6 +838,31 @@ export default function App() {
     staticRef.current = null;
     vignetteRef.current = null;
   }, [tilt, scene, motor]);
+  // Fase 9: orbita de la camara libre WebGL (acimut e inclinacion). Es
+  // estado de SESION: vive en un ref (el renderer GL lo lee por frame
+  // via el bridge) y una copia en estado React solo para pintar la
+  // brujula, sincronizada con throttle durante los gestos y al instante
+  // en acciones discretas (botones, teclas, reset). NO se persiste:
+  // cambiar de escena o de vista (inclinada/cenital) vuelve al default
+  // (norte arriba, factor 0,55), que es la vista clasica de siempre. El
+  // motor 2D ignora la orbita por completo.
+  const orbitRef = useRef<OrbitState>({ ...DEFAULT_ORBIT });
+  const [orbitUi, setOrbitUi] = useState<OrbitState>({ ...DEFAULT_ORBIT });
+  const orbitSyncRef = useRef(0);
+  const applyOrbit = useCallback((next: OrbitState, forceSync = false) => {
+    const clean = sanitizeOrbit(next);
+    orbitRef.current = clean;
+    const now = performance.now();
+    if (forceSync || now - orbitSyncRef.current > 120) {
+      orbitSyncRef.current = now;
+      setOrbitUi((prev) =>
+        prev.azimuthDeg === clean.azimuthDeg && prev.tiltFactor === clean.tiltFactor ? prev : clean
+      );
+    }
+  }, []);
+  const resetOrbitView = useCallback(() => {
+    applyOrbit(resetOrbit(), true);
+  }, [applyOrbit]);
   // Fase 6: el snapshot para el renderer GL reutiliza el array y los
   // objetos por hex (pool). Antes se creaban un array y un objeto nuevos
   // por avion en CADA frame: basura constante para el GC de la Pi.
@@ -887,6 +927,9 @@ export default function App() {
       // Fase 6: calidad vigente y medidor de FPS para el renderer GL.
       getQuality: () => qualityRef.current,
       getAircraftSizeFactor: () => aircraftSizeFactorRef.current,
+      // Fase 9: la orbita vive en App (ref de sesion); el renderer la
+      // sanea al leerla, asi que aca alcanza con entregarla tal cual.
+      getOrbit: () => orbitRef.current,
       onFrame: () => frameTickRef.current(),
       pick: null,
       // La textura de suelo GL es ESTE mismo render 2D de la capa de
@@ -1908,16 +1951,25 @@ export default function App() {
       lastInteractRef.current = performance.now();
       if (followRef.current) setFollow(false);
     };
-    const applyView = (nv: ViewState) => {
+    const applyView = (nv: { cx: number; cy: number; scale: number }) => {
       const v = viewRef.current;
       v.cx = nv.cx;
       v.cy = nv.cy;
       v.scale = nv.scale;
     };
+    // Fase 9: puntero que esta arrastrando la ORBITA (Alt + arrastrar o
+    // boton derecho) con WebGL activo. Vive en la clausura del efecto:
+    // un solo puntero de orbita a la vez, y su tap al soltar se ignora.
+    let orbitPointerId: number | null = null;
     const onDown = (e: PointerEvent) => {
       tracker.down(e.pointerId, e.clientX, e.clientY, performance.now());
       if (tracker.activeCount === 1) {
         panPendingRef.current = { dx: 0, dy: 0, moved: false };
+      }
+      // Arranque de orbita: solo con el renderer WebGL activo (en 2D
+      // estos mismos gestos conservan su significado: pan y click).
+      if (tracker.activeCount === 1 && glActiveRef.current && (e.altKey || e.button === 2)) {
+        orbitPointerId = e.pointerId;
       }
       canvas.classList.add("dragging");
       try {
@@ -1932,38 +1984,81 @@ export default function App() {
       if (!g) return;
       const v = viewRef.current;
       if (g.type === "pan") {
+        // Fase 9: el puntero de orbita gira e inclina la camara con los
+        // deltas crudos del evento; no panea ni acumula para el tap.
+        if (orbitPointerId === e.pointerId) {
+          panPendingRef.current.moved = true;
+          applyOrbit(orbitFromDrag(orbitRef.current, g.dx, g.dy));
+          markInteracted();
+          return;
+        }
         const p = panPendingRef.current;
         p.dx += g.dx;
         p.dy += g.dy;
         if (!p.moved && Math.abs(p.dx) + Math.abs(p.dy) > 3) p.moved = true;
         if (p.moved) {
-          const tiltF = v.tilt ? TILT_FACTOR : 1;
-          v.cx -= p.dx / v.scale;
-          v.cy += p.dy / (v.scale * tiltF);
+          if (glActiveRef.current) {
+            // Con WebGL el pan sigue la proyeccion real de la camara:
+            // con la orbita en default es la misma cuenta de siempre;
+            // girada, el mapa acompana al dedo en la direccion vista.
+            const d = panDeltaOrbit(p.dx, p.dy, v, orbitRef.current);
+            v.cx -= d.dx;
+            v.cy -= d.dy;
+          } else {
+            const tiltF = v.tilt ? TILT_FACTOR : 1;
+            v.cx -= p.dx / v.scale;
+            v.cy += p.dy / (v.scale * tiltF);
+          }
           p.dx = 0;
           p.dy = 0;
           markInteracted();
         }
       } else {
         panPendingRef.current.moved = true;
-        applyView(
-          pinchView(v, g.prevMid, g.prevDist, g.nextMid, g.nextDist, window.innerWidth, window.innerHeight)
-        );
+        if (glActiveRef.current) {
+          // Pinza con WebGL, gestos separados (Fase 9): el cambio de
+          // DISTANCIA zoomea anclado en el punto medio (proyeccion de
+          // orbita), el movimiento del punto medio panea, y el cambio
+          // de ANGULO entre los dedos (twist) gira el acimut. En 2D la
+          // pinza es la de siempre y el twist se ignora.
+          const W = window.innerWidth, H = window.innerHeight;
+          const factor = g.prevDist > 0 ? g.nextDist / g.prevDist : 1;
+          const zoomed = zoomAtPointOrbit(v, orbitRef.current, g.prevMid.x, g.prevMid.y, factor, W, H);
+          const d = panDeltaOrbit(g.nextMid.x - g.prevMid.x, g.nextMid.y - g.prevMid.y, zoomed, orbitRef.current);
+          applyView({ cx: zoomed.cx - d.dx, cy: zoomed.cy - d.dy, scale: zoomed.scale });
+          const twist = twistDeltaDeg(g.prevAngleDeg, g.nextAngleDeg);
+          if (twist !== 0) applyOrbit(applyAzimuthDelta(orbitRef.current, twist));
+        } else {
+          applyView(
+            pinchView(v, g.prevMid, g.prevDist, g.nextMid, g.nextDist, window.innerWidth, window.innerHeight)
+          );
+        }
         markInteracted();
       }
     };
     const onCancel = (e: PointerEvent) => {
+      if (orbitPointerId === e.pointerId) orbitPointerId = null;
       tracker.cancel(e.pointerId);
       if (tracker.activeCount === 0) canvas.classList.remove("dragging");
     };
     const onUp = (e: PointerEvent) => {
+      const wasOrbitPointer = orbitPointerId === e.pointerId;
+      if (wasOrbitPointer) orbitPointerId = null;
       const tap = tracker.up(e.pointerId, performance.now());
       if (tracker.activeCount === 0) canvas.classList.remove("dragging");
       if (!tap) return;
+      // Un click con Alt o con boton derecho no selecciona: era orbita.
+      if (wasOrbitPointer) return;
       if (tap.doubleTap) {
-        applyView(
-          zoomAtPoint(viewRef.current, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
-        );
+        if (glActiveRef.current) {
+          applyView(
+            zoomAtPointOrbit(viewRef.current, orbitRef.current, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
+          );
+        } else {
+          applyView(
+            zoomAtPoint(viewRef.current, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
+          );
+        }
         lastInteractRef.current = performance.now();
         return;
       }
@@ -2033,8 +2128,18 @@ export default function App() {
       e.preventDefault();
       const v = viewRef.current;
       const W = window.innerWidth, H = window.innerHeight;
-      const [wx, wy] = screenToWorld(e.clientX, e.clientY, v, W, H);
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      if (glActiveRef.current) {
+        // Zoom anclado con la proyeccion de la camara libre (con la
+        // orbita en default coincide con la cuenta clasica de abajo).
+        const nv = zoomAtPointOrbit(v, orbitRef.current, e.clientX, e.clientY, factor, W, H);
+        v.cx = nv.cx;
+        v.cy = nv.cy;
+        v.scale = nv.scale;
+        lastInteractRef.current = performance.now();
+        return;
+      }
+      const [wx, wy] = screenToWorld(e.clientX, e.clientY, v, W, H);
       const newScale = Math.min(2.5, Math.max(0.012, v.scale * factor));
       const tiltF = v.tilt ? TILT_FACTOR : 1;
       v.scale = newScale;
@@ -2047,6 +2152,11 @@ export default function App() {
     canvas.addEventListener("pointerup", onUp);
     canvas.addEventListener("pointercancel", onCancel);
     canvas.addEventListener("wheel", onWheel, { passive: false });
+    // Fase 9: el menu contextual sobre el mapa se suprime siempre: el
+    // arrastre con boton derecho es gesto de orbita y un menu que se
+    // abre a mitad de gesto lo arruina. Solo afecta al canvas del mapa.
+    const onContextMenu = (e: Event) => e.preventDefault();
+    canvas.addEventListener("contextmenu", onContextMenu);
     // Guardas especificas de Safari iOS (Fase 7): gesturestart y
     // gesturechange son los eventos propietarios con los que Safari
     // hace zoom de pagina ante una pinza; cancelarlos sobre el mapa
@@ -2067,6 +2177,7 @@ export default function App() {
       canvas.removeEventListener("pointerup", onUp);
       canvas.removeEventListener("pointercancel", onCancel);
       canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("contextmenu", onContextMenu);
       canvas.removeEventListener("gesturestart", stopGesture);
       canvas.removeEventListener("gesturechange", stopGesture);
       document.removeEventListener("touchmove", onDocTouchMove);
@@ -2089,11 +2200,20 @@ export default function App() {
         }
       } else if (e.key === "m" || e.key === "M") {
         setMenuHidden((h) => toggleMenuHidden(h));
+      } else if (glActiveRef.current && (e.key === "r" || e.key === "R")) {
+        // Fase 9: R restablece la orientacion de la camara libre
+        // (acimut 0, inclinacion clasica). Solo con WebGL activo: en
+        // 2D la orbita no existe y la tecla no hace nada.
+        resetOrbitView();
+      } else if (glActiveRef.current && (e.key === "q" || e.key === "Q")) {
+        applyOrbit(rotateOrbitStep(orbitRef.current, -1), true);
+      } else if (glActiveRef.current && (e.key === "e" || e.key === "E")) {
+        applyOrbit(rotateOrbitStep(orbitRef.current, 1), true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showCollection]);
+  }, [showCollection, applyOrbit, resetOrbitView]);
 
   const ALL_LIVERIES = useMemo(() => allLiveries(), []);
   const seenCount = ALL_LIVERIES.filter((l) => collection[l.id]).length;
@@ -2106,21 +2226,28 @@ export default function App() {
 
   const onSceneChange = (v: string) => {
     setScene(v);
+    // Fase 9: la orbita es de la vista, no del usuario: cambiar de
+    // escena vuelve a la orientacion clasica.
+    resetOrbitView();
     if (v !== REGIONAL) setFocus(v);
+  };
+
+  // Fase 9: alternar inclinada/cenital tambien restablece la orbita
+  // (la cenital es 2D norte arriba; al volver a la inclinada se arranca
+  // de la vista clasica y se gira de nuevo si se quiere).
+  const onTiltChange = (t: boolean) => {
+    setTilt(t);
+    resetOrbitView();
   };
 
   // Fase 7: botones flotantes + / - (visibles en pantallas tactiles,
   // ver CSS): zoom de un paso anclado en el centro de la pantalla, la
   // misma cuenta que el doble tap pero sin depender del gesto.
   const zoomStep = (factor: number) => {
-    const nv = zoomAtPoint(
-      viewRef.current,
-      window.innerWidth / 2,
-      window.innerHeight / 2,
-      factor,
-      window.innerWidth,
-      window.innerHeight
-    );
+    const W = window.innerWidth, H = window.innerHeight;
+    const nv = glActiveRef.current
+      ? zoomAtPointOrbit(viewRef.current, orbitRef.current, W / 2, H / 2, factor, W, H)
+      : zoomAtPoint(viewRef.current, W / 2, H / 2, factor, W, H);
     const v = viewRef.current;
     v.cx = nv.cx;
     v.cy = nv.cy;
@@ -2152,8 +2279,8 @@ export default function App() {
             <option value={REGIONAL}>Regional · IAD + DCA</option>
           </select>
           <div className="seg">
-            <button className={tilt ? "on" : ""} onClick={() => setTilt(true)}>Inclinada</button>
-            <button className={!tilt ? "on" : ""} onClick={() => setTilt(false)}>Cenital</button>
+            <button className={tilt ? "on" : ""} onClick={() => onTiltChange(true)}>Inclinada</button>
+            <button className={!tilt ? "on" : ""} onClick={() => onTiltChange(false)}>Cenital</button>
           </div>
         </div>
       )}
@@ -2161,6 +2288,31 @@ export default function App() {
         <div className="zoom-btns" role="group" aria-label="Zoom del mapa">
           <button onClick={() => zoomStep(1.35)} aria-label="Acercar">+</button>
           <button onClick={() => zoomStep(1 / 1.35)} aria-label="Alejar">−</button>
+        </div>
+      )}
+      {!tvMode && glEnabled && glStatus === "ready" && (
+        <div className="orbit-tools" role="group" aria-label="Cámara 3D">
+          <div className="orbit-col">
+            <button onClick={() => applyOrbit(applyTiltDelta(orbitRef.current, ORBIT_TILT_STEP), true)} aria-label="Cámara más cenital" title="Cámara más cenital">▲</button>
+            <button onClick={() => applyOrbit(applyTiltDelta(orbitRef.current, -ORBIT_TILT_STEP), true)} aria-label="Cámara más rasante" title="Cámara más rasante">▼</button>
+          </div>
+          <div className="orbit-col">
+            <button onClick={() => applyOrbit(rotateOrbitStep(orbitRef.current, -1), true)} aria-label="Girar la cámara a la izquierda (Q)" title="Girar a la izquierda (Q)">⟲</button>
+            <button onClick={() => applyOrbit(rotateOrbitStep(orbitRef.current, 1), true)} aria-label="Girar la cámara a la derecha (E)" title="Girar a la derecha (E)">⟳</button>
+          </div>
+          <button
+            className="orbit-compass"
+            onClick={resetOrbitView}
+            aria-label="Restablecer orientación de la cámara (R)"
+            title="Restablecer orientación (R)"
+          >
+            <span
+              className="orbit-dial"
+              style={{ transform: `rotate(${orbitUi.azimuthDeg}deg)` }}
+            >
+              <span className="orbit-n">N</span>
+            </span>
+          </button>
         </div>
       )}
       {!tvMode && !menuHidden && (
@@ -2206,11 +2358,17 @@ export default function App() {
 
           <h2>Modo visual</h2>
           <div className="seg" style={{ marginBottom: 6 }}>
-            <button className={tilt ? "on" : ""} onClick={() => setTilt(true)}>Inclinada</button>
-            <button className={!tilt ? "on" : ""} onClick={() => setTilt(false)}>Cenital</button>
+            <button className={tilt ? "on" : ""} onClick={() => onTiltChange(true)}>Inclinada</button>
+            <button className={!tilt ? "on" : ""} onClick={() => onTiltChange(false)}>Cenital</button>
           </div>
           {tilt && scene !== REGIONAL && glStatus === "ready" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>Inclinada en 3D (WebGL): modelos por tipo, liveries con textura y jet bridges por puerta.</p>
+          )}
+          {tilt && scene !== REGIONAL && glStatus === "ready" && (
+            <p className="sub" style={{ margin: "0 0 6px" }}>
+              Cámara libre: Alt + arrastrar (o botón derecho) gira e inclina; en el celular, girá dos dedos sobre el mapa.
+              La brújula o la tecla R vuelven a la vista clásica{isDefaultOrbit(orbitUi) ? "" : ` (ahora: ${Math.round(orbitUi.azimuthDeg)}°)`}.
+            </p>
           )}
           {tilt && scene !== REGIONAL && glStatus === "failed" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>WebGL no disponible en este navegador: inclinada en 2D clásico.</p>

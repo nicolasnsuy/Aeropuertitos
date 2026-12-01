@@ -48,6 +48,26 @@ export function distance(a: Pt, b: Pt): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
+// Angulo del vector a -> b en coordenadas de pantalla (y hacia abajo),
+// en grados. Es la referencia del TWIST de dos dedos (Fase 9): al girar
+// los dedos sobre la pantalla, este angulo gira con ellos, en sentido
+// horario positivo (como se ve en pantalla).
+export function pairAngleDeg(a: Pt, b: Pt): number {
+  return (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+}
+
+// Delta firmado mas corto entre dos angulos de pinza, en (-180, 180]:
+// girar cruzando el borde 180/-180 no debe producir un salto de 360.
+// Positivo = giro horario en pantalla; la camara libre de la Fase 9 lo
+// suma tal cual al acimut (con acimut positivo el contenido tambien
+// gira horario en pantalla: el norte se inclina a la derecha).
+export function twistDeltaDeg(prevAngleDeg: number, nextAngleDeg: number): number {
+  let d = (nextAngleDeg - prevAngleDeg) % 360;
+  if (d > 180) d -= 360;
+  if (d <= -180) d += 360;
+  return d;
+}
+
 // Zoom anclado en un punto de pantalla: el punto de mundo bajo (sx, sy)
 // queda exactamente en (sx, sy) tras el cambio de escala. Es la misma
 // cuenta que hacia el handler de rueda, extraida para reusarla en la
@@ -102,6 +122,13 @@ export type GestureMove =
       nextMid: Pt;
       prevDist: number;
       nextDist: number;
+      // Fase 9: angulo de la pareja de punteros antes y despues del
+      // movimiento (ver pairAngleDeg). La separacion de gestos queda:
+      // cambio de distancia = zoom, cambio de angulo = twist (orbita),
+      // movimiento del punto medio = pan. App decide que hacer con el
+      // twist segun el renderer activo (en 2D se ignora).
+      prevAngleDeg: number;
+      nextAngleDeg: number;
     };
 
 export interface TapResult {
@@ -158,6 +185,8 @@ export class GestureTracker {
         nextMid: midpoint(next, o),
         prevDist: distance(prev, o),
         nextDist: distance(next, o),
+        prevAngleDeg: pairAngleDeg(o, prev),
+        nextAngleDeg: pairAngleDeg(o, next),
       };
     }
     return null;
