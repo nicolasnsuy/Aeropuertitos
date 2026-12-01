@@ -362,6 +362,58 @@ La Regional inclinada (IAD + DCA en un mismo mapa) pasa al motor WebGL con la mi
 
 El render regional en pantalla, su frame rate en la Pi y el comportamiento de memoria de GPU con las dos placas no se pueden verificar sin navegador ni Docker: la confirmación es de Nico al redesplegar en Coolify. Si la Regional WebGL rindiera mal en la Pi, el selector Motor en "Clásico 2D" la devuelve al motor de siempre sin tocar nada más, y la Calidad Automática puede bajar el escalón sola.
 
+## Fase 10.1 (hecha): correcciones visuales de las capturas de Nico
+
+Nico redesplegó la Fase 10 y mandó capturas nocturnas del iPad (Calidad Media, Motor 3D WebGL) más una de DCA con aviones estacionados. Cinco defectos, con causa y arreglo:
+
+### 1. Las luces del aeródromo eran bloques cuadrados que saturaban a blanco
+
+Causa: los `THREE.Points` de la Fase 10 no tenían textura de sprite: cada punto se dibujaba como un cuadrado pleno, con blending aditivo y tamaño en píxeles fijo por calidad. Al alejar, cientos de cuadrados se sumaban y todo leía blanco (el verde de rodaje incluido).
+
+Arreglo (`gl/renderer.ts` + `airfieldLights.ts`):
+
+- Sprite procedural único y compartido: degradado radial de 64 px (núcleo 1,0 → 0,9 a 0,28 → 0,30 a 0,62 → 0), blending **normal** (no aditivo) y opacidad 0,92: cada luz es un punto luminoso redondo con halo suave, y los solapes no explotan a blanco. El azul de rodaje lee azul y el verde lee verde.
+- Tamaño con disciplina: tamaño en metros del mundo por categoría (`LIGHT_SIZE_WORLD_M`: pista 2,6; aproximación 2,8; TDZ 2,0; PAPI 2,4; rodaje 1,8; destellador 3,6) convertido a píxeles por la escala efectiva y **clampado entre `LIGHT_MIN_PX` 3 y `LIGHT_MAX_PX` 13** (destelladores hasta `FLASHER_MAX_PX` 16), por el pixelRatio del renderer. Función pura testeada: `lightPointSizePx`.
+- Declutter por zoom (puro y testeado): un `THREE.Points` por categoría con fundido suave por escala efectiva (`LIGHT_FADE_RANGES` en `airfieldLights.ts`): pista y aproximación siempre (definen el aeropuerto de lejos); TDZ aparece entre 0,05 y 0,10; PAPI entre 0,04 y 0,085; el rodaje (borde azul y eje verde) recién entre 0,10 y 0,20. El motor 2D aplica la misma regla a sus puntos (`lightDotOpacity`). Los destelladores del conejo siguen animados sobre el mismo sprite.
+
+### 2. La terminal era un bloque con ruido marrón; el resto, cajas grises planas
+
+Causa real del ruido: la textura procedural de "puntitos" de la Fase 3 (`makeSpeckleTexture`, fondo marrón oscuro con ventanitas de 5×4 px) estaba asignada como **mapa difuso** del material de muros. Sobre la terminal (la extrusión más grande) multiplicaba el color y, repetida cada 9 m sobre UVs en metros, las ventanitas quedaban de ~0,35 m: estática marrón.
+
+Arreglo: la textura de puntitos se eliminó del difuso. Los muros quedan en color limpio con **variación por edificio** determinista (hash de tipo+ref+centroide, `buildingTint` en `buildings.ts`: luminancia de pared 0,92–1,05 con deriva cálida ±0,03; techo = pared × [0,78, 0,80, 0,84], más oscuro y más frío), cocinada como colores de vértice en la misma malla fusionada de siempre. De noche, una **textura de fachada emisiva** compartida (ventanas de 32 px sobre un azulejo de 12 m, ~45 % encendidas, cálidas con algo de frío) se suma solo vía `emissiveMap` con intensidad `NIGHT_FACADE_EMISSIVE` 0,85 (de día, 0). El enfoque de malla fusionada y el fallback de edificios de la Regional no cambian.
+
+### 3. Paleta nocturna: el estanque azul de día, el pasto saturado y las "losas blancas"
+
+Causa: el entorno de iluminación (RoomEnvironment vía PMREM) se aplicaba a plena fuerza también de noche; los materiales sin `envMapIntensity` propio (suelo, tiles, edificios, vehículos) quedaban brillantes y azulados a cualquier hora.
+
+Arreglo: `scene.environmentIntensity` baja a `NIGHT_ENV_INTENSITY` 0,25 de noche (1 de día): el agua, el pasto, los tiles y los edificios se apagan juntos y la paleta nocturna del WebGL se acerca a la del motor 2D. Sin tocar los colores de día.
+
+Las losas blancas de las capturas **eran las mobile lounges** (tamaño ~15 m, posiciones de plataforma, sin alas ni cola): compartían el material blanco casi pleno con el entorno a pleno. Ahora: cuerpo `#d6d8d2` con envMapIntensity 0,5, techo más oscuro `#9ea29c` (0,4), franja de acento azul `#3f5a78` bajo la banda de ventanas (estilo people-mover de IAD) y sombra de contacto suave bajo la cabina. No era un avión: la ruta de texturas de livery es procedural por canvas y no tiene camino de fallo a blanco.
+
+### 4. Los aviones estacionados se metían en la terminal (captura de DCA)
+
+Causa: el modelo se anclaba por su centroide sobre la posición ADS-B, que sale de la antena GPS (proa): el morro sobresalía ~medio avión dibujado (con el factor 1,35/1,7, peor).
+
+Arreglo (`parkedAnchor.ts`, puro y testeado): el ancla pasa a ser el **tren de morro** (0,36·L desde el centro; 0,14·L detrás de la punta). Si el avión en tierra está casado con un stand (ocupación de la Fase 2), el tren de morro se apoya **exacto** en el punto del stand y el avión crece hacia atrás: el morro sobresale del punto solo los 0,14·L físicos. Sin stand, el punto reportado se trata como el tren. El rumbo sigue siendo el ADS-B (la geometría no trae orientación de stand). Todo lo derivado (jet bridges, sets de servicio, anillo de selección, anclas de la ficha, picking, regla de "visto" de la colección) usa la posición renderizada, así que hereda el ancla sin cambios. El motor 2D aplica la misma transformación al dibujar los tracks. En el aire no cambia nada.
+
+### 5. Los tres aviones de la captura eran blancos, sin livery ni ventanillas
+
+Causa: **las dos hipótesis a la vez**. (a) Hueco de operadores: el callsign de un regional emite con el prefijo del operador, y ENY, GJS, AWI, PDT, ASH y UCA no estaban en la tabla: caían a la generica. Otros (RPA, EDV, JIA, SKW) sí tenían spec, pero (b) la legibilidad: la banda lateral es un plano fino y la mayoría de las specs llevan el techo casi blanco, así que de arriba el avión leía blanco aunque la textura lateral trajera ventanillas y títulos.
+
+Arreglo:
+
+- Mapa operador → marca en `liveries.ts` (`OPERATOR_BRANDS`): ENY/AWI/PDT heredan la spec de American (vuelan como American Eagle), GJS/ASH/UCA la de United (United Express). La identidad queda en el operador (la colección los cuenta como tarjetas propias con los colores de la marca).
+- La generica PLAIN deja de ser blanca pelada: cola pizarra `#5f7080`/`#8a94a0` y cheatline `#54626e`.
+- **Liveries fieles a la marca real** (dirección de Nico: "sabemos los colores y diseño de cada avión por aerolínea"): cada spec declara ahora panza cuando el diseño real la diferencia, color de motores y winglets, texto de títulos tal como va pintado ("United", "American", "jetBlue", "Southwest", "FRONTIER"...) y su tamaño (billboard o clásico), y el diseño de cola como **motivo procedural** del registro `TAIL_MOTIFS` en `gl/liveryTexture.ts`: rutinas propias parametrizadas por la paleta de cada spec (homenajes geométricos dibujados por código, sin copiar arte de nadie). Motivo completo: United y Copa (globo), Delta y Endeavor (widget), American y PSA (franjas de bandera), Southwest (franjas y corazón), jetBlue (mosaico, con variante por matrícula como la flota real), Alaska (rostro nativo abstracto), Frontier (campo con silueta; sigue variando por matrícula), Spirit (bandas negras sobre amarillo, spec nueva NKS), British Airways (cinta), Lufthansa y JAL (grullas), Air France (franja), KLM (corona), Aer Lingus (trébol), SWISS (cruz), Air Canada (arce), Turkish (media luna), Korean (taegeuk), Emirates (bandera), Ethiopian (tres bandas), Icelandair (aurora) y Qatar (oryx). Dos tonos o limpio donde el diseño real es mínimo: ANA, SkyWest, Republic, Widerøe, Avianca, Aeroméxico, Iberia, Virgin y SAS; EVA y Cathay conservan sus olas. Un motivo desconocido cae a dos tonos en el render y **falla en el test** de completitud de specs. El LOD SIMPLE lleva los mismos colores planos (cola + fuselaje + panza), así que ningún avión sale blanco salvo que la livery real lo sea, y aun así conserva banda de ventanillas y color de cola. Las especiales por matrícula siguen funcionando encima.
+
+### Constantes de ajuste rápido
+
+Luces: `LIGHT_MIN_PX` 3, `LIGHT_MAX_PX` 13, `FLASHER_MAX_PX` 16, `LIGHT_SIZE_WORLD_M` y `LIGHT_FADE_RANGES` en `airfieldLights.ts`; sprite con paradas 1 / 0,9@0,28 / 0,30@0,62 / 0. Noche: `NIGHT_ENV_INTENSITY` 0,25 y `NIGHT_FACADE_EMISSIVE` 0,85 en `gl/renderer.ts`; azulejo de fachada de 12 m. Edificios: `buildingTint` (pared 0,92–1,05, deriva ±0,03; techo ×[0,78, 0,80, 0,84]). Estacionados: `NOSE_GEAR_FROM_NOSE_FRAC` 0,14 y `NOSE_GEAR_FROM_CENTER_FRAC` 0,36 en `parkedAnchor.ts`.
+
+### No verificable desde el entorno de desarrollo
+
+Esta fase es visual por definición y nada de lo visual se puede verificar sin navegador: ni el sprite en pantalla, ni el declutter al hacer zoom, ni la fachada nocturna, ni las liveries nuevas, ni que los estacionados queden fuera de la terminal. La confirmación es de Nico con capturas nuevas tras redesplegar en Coolify; las constantes de arriba son los diales para la siguiente ronda de ajuste.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

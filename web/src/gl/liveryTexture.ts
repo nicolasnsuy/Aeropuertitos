@@ -18,7 +18,7 @@
 //    para las dos resoluciones y el FULL sale mas nitido.
 //  - El techo del fuselaje va con color plano fuselageTop (material).
 import * as THREE from "three";
-import type { Livery } from "../liveries";
+import type { Livery, LiverySpec, TailMotif } from "../liveries";
 import type { CockpitStyle } from "./modelParams";
 import type { Lod } from "./lod";
 
@@ -40,7 +40,9 @@ export interface LiveryTextureOpts {
 // 8.1 suma el LOD y la firma del perfil (puertas/pisos/cabina): un
 // A320 y un B789 de la misma aerolinea ya no comparten textura.
 export function liveryTextureKey(livery: Livery, opts: LiveryTextureOpts): string {
-  const regMatters = livery.special || livery.prefix === "FFT";
+  // Fase 10.1: jetBlue tambien varia por matricula (el mosaico de
+  // cola cambia de variante por avion, como en la flota real).
+  const regMatters = livery.special || livery.prefix === "FFT" || livery.prefix === "JBU";
   return [
     livery.id,
     regMatters ? (opts.reg ?? "").toUpperCase() : "",
@@ -217,12 +219,15 @@ export function makeSideCanvas(
   const [c, ctx] = makeCanvas(W, H);
   ctx.scale(W / 1024, H / 256);
   // Fondo: lado del fuselaje con degradado hacia el techo (arriba) y la
-  // panza (abajo), para sugerir el cilindro en la banda plana.
+  // panza (abajo), para sugerir el cilindro en la banda plana. La
+  // panza usa su color propio cuando el diseno real la diferencia
+  // (Fase 10.1: BA y jetBlue la llevan azul, KLM tambien); si no, la
+  // sombra clasica de la cara lateral.
   const grad = ctx.createLinearGradient(0, 0, 0, 256);
   grad.addColorStop(0, spec.fuselageTop);
   grad.addColorStop(0.35, spec.fuselageSide);
   grad.addColorStop(0.85, spec.fuselageSide);
-  grad.addColorStop(1, shade(spec.fuselageSide, 0.82));
+  grad.addColorStop(1, spec.belly ?? shade(spec.fuselageSide, 0.82));
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 256);
   // Corona iluminada y panza en sombra (sombreado de paneles, Fase 8.1)
@@ -314,17 +319,29 @@ export function makeSideCanvas(
     ctx.stroke();
   }
 
-  // Titulos de la aerolinea al frente (en cargo, grandes y centrados)
-  ctx.fillStyle = spec.titles;
-  ctx.textBaseline = "alphabetic";
-  if (opts.cargo) {
-    ctx.font = "700 92px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(livery.airline.toUpperCase(), 512, 150);
-  } else {
-    ctx.font = "700 56px system-ui, sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText(livery.airline, 148, 66);
+  // Titulos de la aerolinea al frente, con el texto TAL COMO va
+  // pintado en el avion real (spec.titlesText: "United", "jetBlue",
+  // "Southwest"...) y el tamano de la marca (billboard = gigantes
+  // estilo Spirit/Frontier/Southwest; classic = contenidos). Sin
+  // texto declarado (la generica) no se pinta nada. En cargo, el
+  // mismo texto en mayusculas, grande y centrado.
+  const titlesText = spec.titlesText;
+  if (titlesText) {
+    ctx.fillStyle = spec.titles;
+    ctx.textBaseline = "alphabetic";
+    if (opts.cargo) {
+      ctx.font = "700 92px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(titlesText.toUpperCase(), 512, 150);
+    } else if (spec.titlesSize === "billboard") {
+      ctx.font = "700 88px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(titlesText, 140, 84);
+    } else {
+      ctx.font = "700 54px system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(titlesText, 148, 64);
+    }
   }
 
   // Matricula atras, abajo, junto a la puerta trasera
@@ -343,94 +360,526 @@ export function makeSideCanvas(
   ctx.fillRect(958, 186, 42, 10);
   return c;
 }
+// Textura de la deriva vertical. FULL la genera a 1024x1024 (Fase
+// 8.1); el dibujo vive en espacio 512x512. El borde de ataque va a
+// la izquierda.
+//
+// Fase 10.1: el dibujo es por MOTIVO (spec.tailMotif): cada marca con
+// su diseno real como rutina procedural parametrizada por la paleta
+// del spec (primario/secundario/acento). Son homenajes geometricos
+// dibujados por codigo propio desde los colores y la idea de cada
+// diseno (el globo de United, el widget de Delta, el mosaico de
+// jetBlue...), no copias de arte de nadie. El registro es cerrado:
+// un motivo desconocido cae a "two-tone" en tailMotifFor, y un test
+// garantiza que toda spec de la tabla declara un motivo del registro.
+type MotifCtx = CanvasRenderingContext2D;
+type MotifFn = (ctx: MotifCtx, spec: LiverySpec, seed: number) => void;
 
-// Textura de la deriva vertical: patron de cola de la Fase 4. FULL la
-// genera a 1024x1024 (Fase 8.1); el dibujo vive en espacio 512x512.
-// El borde de ataque va a la izquierda.
-export function makeTailCanvas(livery: Livery, lod: Lod = "simple"): HTMLCanvasElement {
+function motifSeed(key: string): number {
+  let h = 2166136261;
+  const s = key.toUpperCase();
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function motifRnd(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function fillBase(ctx: MotifCtx, color: string): void {
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 512, 512);
+}
+
+// Banda fluida (bezier) de (x0,y0) a (x1,y1) con grosor variable: el
+// trazo comun de varias colas (cintas, franjas, auroras).
+function flowBand(
+  ctx: MotifCtx, color: string,
+  yBase: number, yEnd: number, thickness: number, alpha = 1
+): void {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(0, yBase);
+  ctx.bezierCurveTo(170, yBase - 60, 340, yEnd + 40, 512, yEnd);
+  ctx.lineTo(512, yEnd + thickness);
+  ctx.bezierCurveTo(340, yEnd + 40 + thickness, 170, yBase - 60 + thickness, 0, yBase + thickness);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+export const TAIL_MOTIFS: Record<TailMotif, MotifFn> = {
+  plain: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+  },
+
+  "two-tone": (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.beginPath();
+    ctx.moveTo(0, 360);
+    ctx.lineTo(512, 250);
+    ctx.lineTo(512, 512);
+    ctx.lineTo(0, 512);
+    ctx.closePath();
+    ctx.fill();
+  },
+
+  "stripe-band": (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.beginPath();
+    ctx.moveTo(0, 330);
+    ctx.lineTo(512, 210);
+    ctx.lineTo(512, 330);
+    ctx.lineTo(0, 450);
+    ctx.closePath();
+    ctx.fill();
+  },
+
+  waves: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      const y0 = 300 + i * 70;
+      ctx.moveTo(0, y0);
+      ctx.bezierCurveTo(150, y0 - 70, 330, y0 + 70, 512, y0 - 20);
+      ctx.lineTo(512, 512);
+      ctx.lineTo(0, 512);
+      ctx.closePath();
+      ctx.globalAlpha = 0.55 - i * 0.13;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  },
+
+  globe: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.strokeStyle = spec.tailSecondary;
+    ctx.lineWidth = 13;
+    ctx.beginPath();
+    ctx.arc(256, 250, 150, 0, Math.PI * 2);
+    ctx.stroke();
+    for (const rx of [58, 108]) {
+      ctx.beginPath();
+      ctx.ellipse(256, 250, rx, 150, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(106, 250);
+    ctx.lineTo(406, 250);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(130, 160);
+    ctx.lineTo(382, 160);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(130, 340);
+    ctx.lineTo(382, 340);
+    ctx.stroke();
+  },
+
+  // American: cola clara con las franjas de la bandera fluyendo
+  // (roja y azul, curvas hacia el borde de salida).
+  "flag-stripes": (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    flowBand(ctx, spec.tailAccent ?? "#004b8d", 400, 210, 64);
+    flowBand(ctx, spec.tailSecondary, 300, 130, 64);
+    flowBand(ctx, "#f4f4f0", 350, 170, 30, 0.9);
+  },
+
+  // Delta: el widget, triangulo rojo sobre triangulo azul claro,
+  // sobre el azul oscuro de la marca.
+  widget: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailAccent ?? spec.tailSecondary;
+    ctx.beginPath();
+    ctx.moveTo(256, 190);
+    ctx.lineTo(420, 430);
+    ctx.lineTo(92, 430);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.beginPath();
+    ctx.moveTo(256, 96);
+    ctx.lineTo(372, 268);
+    ctx.lineTo(140, 268);
+    ctx.closePath();
+    ctx.fill();
+  },
+
+  // jetBlue: mosaico de cuadrados en la paleta de la marca; la
+  // semilla (matricula) cambia la variante, como en la flota real.
+  mosaic: (ctx, spec, seed) => {
+    fillBase(ctx, spec.tailPrimary);
+    const palette = [
+      spec.tailSecondary,
+      spec.tailAccent ?? "#7ac74f",
+      "#8fd0f5",
+      "#f58220",
+      "#ffd200",
+    ];
+    const rnd = motifRnd(seed);
+    const cell = 512 / 6;
+    for (let gy = 0; gy < 6; gy++) {
+      for (let gx = 0; gx < 6; gx++) {
+        const r = rnd();
+        if (r < 0.34) continue; // queda el azul de base
+        ctx.fillStyle = palette[Math.floor(rnd() * palette.length)];
+        ctx.globalAlpha = 0.75 + rnd() * 0.25;
+        ctx.fillRect(gx * cell + 3, gy * cell + 3, cell - 6, cell - 6);
+      }
+    }
+    ctx.globalAlpha = 1;
+  },
+
+  // Southwest: azul canon con las franjas amarilla/naranja/roja
+  // fluyendo y el corazon tricolor en el centro.
+  "heart-stripes": (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    flowBand(ctx, spec.tailSecondary, 430, 250, 52);
+    flowBand(ctx, "#f26522", 380, 205, 48);
+    flowBand(ctx, spec.tailAccent ?? "#d5152e", 330, 160, 46);
+    // Corazon: dos arcos y una punta, relleno por franjas.
+    const heart = new Path2D();
+    heart.moveTo(256, 300);
+    heart.bezierCurveTo(120, 190, 150, 70, 256, 120);
+    heart.bezierCurveTo(362, 70, 392, 190, 256, 300);
+    ctx.save();
+    ctx.clip(heart);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.fillRect(110, 60, 300, 82);
+    ctx.fillStyle = "#f26522";
+    ctx.fillRect(110, 142, 300, 82);
+    ctx.fillStyle = spec.tailAccent ?? "#d5152e";
+    ctx.fillRect(110, 224, 300, 90);
+    ctx.restore();
+  },
+
+  // Alaska: homenaje geometrico abstracto al rostro nativo (arcos
+  // concentricos y un ojo), nunca una copia trazada.
+  "native-face": (ctx, spec) => {
+    const g = ctx.createLinearGradient(0, 0, 0, 512);
+    g.addColorStop(0, spec.tailPrimary);
+    g.addColorStop(1, shade(spec.tailPrimary, 0.62));
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.strokeStyle = spec.tailSecondary;
+    ctx.lineWidth = 24;
+    ctx.beginPath();
+    ctx.arc(256, 268, 148, Math.PI * 0.95, Math.PI * 1.95);
+    ctx.stroke();
+    ctx.strokeStyle = spec.tailAccent ?? spec.tailSecondary;
+    ctx.lineWidth = 15;
+    ctx.beginPath();
+    ctx.arc(256, 268, 108, Math.PI * 1.05, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.beginPath();
+    ctx.arc(206, 218, 17, 0, Math.PI * 2);
+    ctx.fill();
+    flowBand(ctx, spec.tailAccent ?? "#7fb069", 452, 400, 60, 0.8);
+  },
+
+  // Frontier: campo de cielo con nubes y una silueta oscura abajo;
+  // el color del campo hereda el corrimiento de tono por matricula
+  // de la Fase 4 (cada avion, su "animal": aca, su campo).
+  "animal-field": (ctx, spec) => {
+    const g = ctx.createLinearGradient(0, 0, 0, 512);
+    g.addColorStop(0, "#eaf4fb");
+    g.addColorStop(0.55, "#bcd8ea");
+    g.addColorStop(1, spec.tailPrimary);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    for (const [x, y, r] of [[120, 130, 52], [330, 90, 66], [430, 170, 44]] as const) {
+      ctx.beginPath();
+      ctx.ellipse(x, y, r, r * 0.42, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = "rgba(18,28,38,0.88)";
+    ctx.beginPath();
+    ctx.moveTo(0, 512);
+    ctx.lineTo(0, 428);
+    ctx.bezierCurveTo(140, 372, 240, 452, 360, 402);
+    ctx.bezierCurveTo(430, 376, 480, 408, 512, 392);
+    ctx.lineTo(512, 512);
+    ctx.closePath();
+    ctx.fill();
+  },
+
+  // Spirit: amarillo pleno con las bandas negras diagonales.
+  "spirit-stripes": (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.save();
+    ctx.translate(256, 256);
+    ctx.rotate(-0.5);
+    ctx.fillRect(-360, 30, 720, 74);
+    ctx.fillRect(-360, 150, 720, 40);
+    ctx.restore();
+    ctx.fillStyle = "rgba(120,120,120,0.55)";
+    ctx.save();
+    ctx.translate(256, 256);
+    ctx.rotate(-0.5);
+    ctx.fillRect(-360, 112, 720, 16);
+    ctx.restore();
+  },
+
+  // British Airways: la cinta Speedmarque, roja y azul fluyendo
+  // sobre blanco.
+  ribbon: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    flowBand(ctx, spec.tailAccent ?? "#075aaa", 372, 218, 66);
+    flowBand(ctx, spec.tailSecondary, 300, 150, 62);
+  },
+
+  // Lufthansa: anillo blanco con la grulla abstracta (arco y trazo).
+  "crane-circle": (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.strokeStyle = spec.tailSecondary;
+    ctx.lineWidth = 17;
+    ctx.beginPath();
+    ctx.arc(256, 256, 152, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 15;
+    ctx.beginPath();
+    ctx.arc(232, 268, 86, Math.PI * 1.15, Math.PI * 1.95);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(196, 306);
+    ctx.quadraticCurveTo(282, 268, 330, 190);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(300, 322);
+    ctx.lineTo(352, 322);
+    ctx.stroke();
+  },
+
+  // JAL: el disco rojo tsurumaru con el arco blanco de la grulla.
+  "crane-disc": (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.beginPath();
+    ctx.arc(256, 256, 148, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = spec.tailPrimary;
+    ctx.lineWidth = 21;
+    ctx.beginPath();
+    ctx.arc(238, 272, 92, Math.PI * 1.1, Math.PI * 2.0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(210, 300);
+    ctx.quadraticCurveTo(300, 262, 344, 196);
+    ctx.stroke();
+  },
+
+  // Air France: blanco con banda azul abajo y franja roja diagonal.
+  "af-stripes": (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.fillRect(0, 428, 512, 84);
+    ctx.fillStyle = spec.tailAccent ?? "#e2001a";
+    ctx.save();
+    ctx.translate(256, 256);
+    ctx.rotate(-0.42);
+    ctx.fillRect(-360, -30, 720, 52);
+    ctx.restore();
+  },
+
+  // KLM: la corona blanca sobre el azul de la marca.
+  crown: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.beginPath();
+    ctx.moveTo(146, 300);
+    ctx.lineTo(146, 196);
+    ctx.lineTo(208, 248);
+    ctx.lineTo(256, 168);
+    ctx.lineTo(304, 248);
+    ctx.lineTo(366, 196);
+    ctx.lineTo(366, 300);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(146, 322, 220, 26);
+    for (const x of [146, 256, 366]) {
+      ctx.beginPath();
+      ctx.arc(x, 182, 15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  },
+
+  // Aer Lingus: el trebol (tres circulos y tallo) en verde claro.
+  shamrock: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    for (const [x, y] of [[256, 178], [196, 268], [316, 268]] as const) {
+      ctx.beginPath();
+      ctx.arc(x, y, 52, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = spec.tailSecondary;
+    ctx.lineWidth = 17;
+    ctx.beginPath();
+    ctx.moveTo(256, 290);
+    ctx.quadraticCurveTo(268, 360, 316, 402);
+    ctx.stroke();
+  },
+
+  // Swiss: la cruz blanca sobre rojo.
+  cross: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.fillRect(216, 116, 80, 280);
+    ctx.fillRect(116, 216, 280, 80);
+  },
+
+  // Air Canada: la hoja de arce roja estilizada sobre negro.
+  maple: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    const cx = 256, cy = 246;
+    const spikes: [number, number][] = [
+      [0, -118], [26, -64], [66, -92], [62, -34], [112, -44], [76, 6],
+      [108, 22], [52, 40], [58, 96], [18, 62], [0, 104], [-18, 62],
+      [-58, 96], [-52, 40], [-108, 22], [-76, 6], [-112, -44], [-62, -34],
+      [-66, -92], [-26, -64],
+    ];
+    ctx.beginPath();
+    spikes.forEach(([dx, dy], i) => {
+      if (i === 0) ctx.moveTo(cx + dx, cy + dy);
+      else ctx.lineTo(cx + dx, cy + dy);
+    });
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(cx - 9, cy + 96, 18, 62);
+  },
+
+  // Turkish: media luna blanca y estrella sobre rojo.
+  crescent: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.beginPath();
+    ctx.arc(238, 256, 128, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = spec.tailPrimary;
+    ctx.beginPath();
+    ctx.arc(282, 256, 104, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.beginPath();
+    ctx.arc(402, 256, 17, 0, Math.PI * 2);
+    ctx.fill();
+  },
+
+  // Korean: el taegeuk (circulo rojo/azul con curva en S).
+  taegeuk: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    const red = spec.tailSecondary;
+    const blue = spec.tailAccent ?? "#0047a0";
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(256, 256, 142, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = blue;
+    ctx.fillRect(114, 114, 284, 284);
+    ctx.fillStyle = red;
+    ctx.fillRect(114, 114, 284, 142);
+    ctx.beginPath();
+    ctx.arc(185, 256, 71, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = blue;
+    ctx.beginPath();
+    ctx.arc(327, 256, 71, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  },
+
+  // Emirates: la bandera (verde/blanco/negro con franja roja al
+  // borde de ataque).
+  "uae-flag": (ctx, spec) => {
+    ctx.fillStyle = spec.tailPrimary;
+    ctx.fillRect(0, 0, 512, 171);
+    ctx.fillStyle = "#f4f4f0";
+    ctx.fillRect(0, 171, 512, 170);
+    ctx.fillStyle = spec.tailAccent ?? "#111111";
+    ctx.fillRect(0, 341, 512, 171);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.fillRect(0, 0, 128, 512);
+  },
+
+  // Ethiopian: las tres bandas de la bandera.
+  "tri-band": (ctx, spec) => {
+    ctx.fillStyle = spec.tailPrimary;
+    ctx.fillRect(0, 0, 512, 171);
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.fillRect(0, 171, 512, 170);
+    ctx.fillStyle = spec.tailAccent ?? spec.tailPrimary;
+    ctx.fillRect(0, 341, 512, 171);
+  },
+
+  // Icelandair: la banda aurora (amarilla a blanca) sobre azul.
+  aurora: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    flowBand(ctx, spec.tailSecondary, 380, 210, 58, 0.95);
+    flowBand(ctx, spec.tailAccent ?? "#ffffff", 322, 168, 30, 0.85);
+  },
+
+  // Qatar: el oryx abstracto (cuernos curvos y cabeza) en blanco
+  // sobre el burdeos de la marca.
+  oryx: (ctx, spec) => {
+    fillBase(ctx, spec.tailPrimary);
+    ctx.strokeStyle = spec.tailSecondary;
+    ctx.lineWidth = 15;
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(256 + s * 26, 300);
+      ctx.quadraticCurveTo(256 + s * 96, 190, 256 + s * 62, 66);
+      ctx.stroke();
+    }
+    ctx.fillStyle = spec.tailSecondary;
+    ctx.beginPath();
+    ctx.moveTo(256, 392);
+    ctx.lineTo(214, 268);
+    ctx.lineTo(298, 268);
+    ctx.closePath();
+    ctx.fill();
+  },
+};
+
+export const TAIL_MOTIF_IDS = Object.keys(TAIL_MOTIFS) as TailMotif[];
+
+// Motivo efectivo de una spec: el declarado si existe en el registro;
+// cualquier id desconocido cae a "two-tone" (el render nunca falla
+// por un motivo; el test de specs es el que grita).
+export function tailMotifFor(spec: LiverySpec): TailMotif {
+  const m = spec.tailMotif as TailMotif;
+  return Object.prototype.hasOwnProperty.call(TAIL_MOTIFS, m) ? m : "two-tone";
+}
+
+export function makeTailCanvas(
+  livery: Livery,
+  lod: Lod = "simple",
+  seedKey?: string | null
+): HTMLCanvasElement {
   const spec = livery.spec;
   const S = lod === "full" ? 1024 : 512;
   const [c, ctx] = makeCanvas(S, S);
   ctx.scale(S / 512, S / 512);
-  ctx.fillStyle = spec.tailPrimary;
-  ctx.fillRect(0, 0, 512, 512);
-  switch (spec.tailPattern) {
-    case "gradient": {
-      const g = ctx.createLinearGradient(0, 512, 512, 0);
-      g.addColorStop(0, spec.tailPrimary);
-      g.addColorStop(1, spec.tailSecondary);
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, 512, 512);
-      break;
-    }
-    case "waves": {
-      ctx.fillStyle = spec.tailSecondary;
-      for (let i = 0; i < 3; i++) {
-        ctx.beginPath();
-        const y0 = 300 + i * 70;
-        ctx.moveTo(0, y0);
-        ctx.bezierCurveTo(150, y0 - 70, 330, y0 + 70, 512, y0 - 20);
-        ctx.lineTo(512, 512);
-        ctx.lineTo(0, 512);
-        ctx.closePath();
-        ctx.globalAlpha = 0.55 - i * 0.13;
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-      break;
-    }
-    case "flag": {
-      // Franjas horizontales tipo bandera (AAL/UAE estilizado)
-      const cols = [spec.tailSecondary, "#f4f4f0", spec.tailPrimary, "#f4f4f0", spec.tailSecondary];
-      cols.forEach((col, i) => {
-        ctx.fillStyle = col;
-        ctx.fillRect(0, (512 / cols.length) * i, 512, 512 / cols.length + 1);
-      });
-      ctx.fillStyle = spec.tailPrimary;
-      ctx.fillRect(0, 0, 190, 150);
-      break;
-    }
-    case "globe-abstract": {
-      // Globo estilizado: circulo y meridianos en el color secundario
-      ctx.strokeStyle = spec.tailSecondary;
-      ctx.lineWidth = 13;
-      ctx.beginPath();
-      ctx.arc(256, 250, 150, 0, Math.PI * 2);
-      ctx.stroke();
-      for (const rx of [58, 108]) {
-        ctx.beginPath();
-        ctx.ellipse(256, 250, rx, 150, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.beginPath();
-      ctx.moveTo(106, 250);
-      ctx.lineTo(406, 250);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(130, 160);
-      ctx.lineTo(382, 160);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(130, 340);
-      ctx.lineTo(382, 340);
-      ctx.stroke();
-      break;
-    }
-    case "cheatline-stripe": {
-      ctx.fillStyle = spec.tailSecondary;
-      ctx.beginPath();
-      ctx.moveTo(0, 330);
-      ctx.lineTo(512, 210);
-      ctx.lineTo(512, 330);
-      ctx.lineTo(0, 450);
-      ctx.closePath();
-      ctx.fill();
-      break;
-    }
-    case "solid":
-    default:
-      break;
-  }
+  const seed = motifSeed(seedKey || livery.reg || livery.id);
+  TAIL_MOTIFS[tailMotifFor(spec)](ctx, spec, seed);
   // Sombra suave en el borde de ataque
   const edge = ctx.createLinearGradient(0, 0, 70, 0);
   edge.addColorStop(0, "rgba(0,0,0,0.25)");
@@ -476,7 +925,9 @@ export class LiveryTextureCache {
     const side = new THREE.CanvasTexture(makeSideCanvas(livery, opts));
     side.colorSpace = THREE.SRGBColorSpace;
     side.anisotropy = full ? 8 : 4;
-    const tail = new THREE.CanvasTexture(makeTailCanvas(livery, opts.lod ?? "simple"));
+    const tail = new THREE.CanvasTexture(
+      makeTailCanvas(livery, opts.lod ?? "simple", opts.reg ?? livery.reg)
+    );
     tail.colorSpace = THREE.SRGBColorSpace;
     tail.anisotropy = full ? 8 : 4;
     const out = { side, tail };

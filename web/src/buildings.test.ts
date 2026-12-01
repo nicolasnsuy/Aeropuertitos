@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   aircraftSortKey,
   altitudeRaisePx,
+  buildingSeedKey,
   buildingSortKey,
+  buildingTint,
   compareSortKeys,
   precomputeBuilding,
   precomputeBuildings,
@@ -76,5 +78,48 @@ describe("orden de oclusion (pintor)", () => {
     expect(altitudeRaisePx(null, false)).toBe(0);
     expect(altitudeRaisePx(2000, false)).toBeCloseTo(18);
     expect(altitudeRaisePx(40000, false)).toBe(48);
+  });
+});
+
+describe("buildingTint / buildingSeedKey (Fase 10.1)", () => {
+  it("misma clave, mismo tono (determinista); claves distintas varian", () => {
+    const a = buildingTint("terminal|A1|100|200");
+    const b = buildingTint("terminal|A1|100|200");
+    expect(a).toEqual(b);
+    const c = buildingTint("hangar|null|-40|900");
+    expect(c.wall).not.toEqual(a.wall);
+  });
+
+  it("los factores viven en una banda estrecha en torno a 1", () => {
+    for (let i = 0; i < 60; i++) {
+      const t = buildingTint(`building|x|${i * 37}|${i * 91}`);
+      for (const v of [...t.wall, ...t.roof]) {
+        expect(v).toBeGreaterThan(0.65);
+        expect(v).toBeLessThan(1.12);
+      }
+      for (const v of t.wall) {
+        expect(v).toBeGreaterThan(0.87);
+        expect(v).toBeLessThan(1.1);
+      }
+    }
+  });
+
+  it("el techo es siempre mas oscuro y mas frio que la pared", () => {
+    for (let i = 0; i < 30; i++) {
+      const t = buildingTint(`terminal|t|${i * 13}|${i * 7}`);
+      const wallLum = (t.wall[0] + t.wall[1] + t.wall[2]) / 3;
+      const roofLum = (t.roof[0] + t.roof[1] + t.roof[2]) / 3;
+      expect(roofLum).toBeLessThan(wallLum);
+      // Mas frio: el canal azul del techo pesa mas contra el rojo
+      // que en la pared.
+      expect(t.roof[2] / t.roof[0]).toBeGreaterThan(t.wall[2] / t.wall[0]);
+    }
+  });
+
+  it("la clave sale del tipo, la ref y el centroide redondeado", () => {
+    const b = precomputeBuilding(buildingAt(120))!;
+    expect(buildingSeedKey(b)).toBe("terminal||0|120");
+    const b2 = precomputeBuilding({ ...buildingAt(120), ref: "A1" })!;
+    expect(buildingSeedKey(b2)).toBe("terminal|A1|0|120");
   });
 });

@@ -15,6 +15,7 @@ export const AIRLINES: Record<string, Airline> = {
   JBU: { name: "JetBlue", color: "#0033a0" },
   ASA: { name: "Alaska", color: "#01426a" },
   FFT: { name: "Frontier", color: "#006847" },
+  NKS: { name: "Spirit", color: "#ffe600" },
   BAW: { name: "British Airways", color: "#075aaa" },
   VIR: { name: "Virgin Atlantic", color: "#cc0000" },
   DLH: { name: "Lufthansa", color: "#05164d" },

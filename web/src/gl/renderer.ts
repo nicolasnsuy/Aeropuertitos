@@ -102,9 +102,21 @@ import {
   standBridgeAnchor,
   type Pt,
 } from "./jetBridge";
+import { parkedAnchorTransform } from "../parkedAnchor";
 import { createLoungeFleet, type LoungeFleet } from "../lounges";
 import { LoungeLayer, ServiceLayer, VansLayer } from "./vehicles";
-import { rabbitIntensity, type AirfieldLight } from "../airfieldLights";
+import {
+  FLASHER_MAX_PX,
+  FLASHER_SIZE_WORLD_M,
+  LIGHT_SIZE_WORLD_M,
+  lightCategoryOf,
+  lightCategoryOpacity,
+  lightPointSizePx,
+  rabbitIntensity,
+  type AirfieldLight,
+  type LightCategory,
+} from "../airfieldLights";
+import { buildingSeedKey, buildingTint } from "../buildings";
 
 export interface GlAircraftState {
   hex: string;
@@ -177,6 +189,13 @@ export interface GlBridge {
   getOrbit(): OrbitState;
 }
 
+// Fase 10.1: calificacion nocturna de la escena. La luz de entorno
+// (PMREM) a 1 de noche dejaba el agua azul de dia, los lounges
+// blancos papel y el pasto saturado: baja a 0,25 (el dia queda en 1).
+export const NIGHT_ENV_INTENSITY = 0.25;
+// Intensidad del emisivo de fachada (ventanas de los edificios) de
+// noche; de dia es 0.
+export const NIGHT_FACADE_EMISSIVE = 0.85;
 const CAM_DIST = 9000;
 const MAX_ALT_Y_M = 900; // tope visual de altitud (los sobrevuelos no se van del cuadro)
 const SHADOW_OFF_AIRCRAFT_OVER = 100; // con mas aviones que esto, sin sombras de aviones
@@ -226,7 +245,9 @@ interface PlateState {
   tileRange: TileRange | null;
   tilesActive: boolean;
   buildingsMesh: THREE.Mesh | null;
-  lightsPoints: THREE.Points | null;
+  // Fase 10.1: los puntos estaticos van separados POR CATEGORIA (cada
+  // una con su Points: tamano y fundido por escala son por categoria).
+  lightPoints: Partial<Record<LightCategory, THREE.Points>>;
   flasherPoints: THREE.Points | null;
   flasherData: { seq: number; total: number }[];
   papiMesh: THREE.Mesh | null;
@@ -297,9 +318,22 @@ export class GlRenderer {
   private tileError = false;
   private tileGeo: THREE.PlaneGeometry | null = null;
   private underMesh: THREE.Mesh;
-  private roofMat = new THREE.MeshStandardMaterial({ color: "#f0ead9", roughness: 0.95 });
-  private wallMat = new THREE.MeshStandardMaterial({ color: "#b3aa97", roughness: 0.95 });
-  private speckleTex: THREE.Texture | null = null;
+  // Fase 10.1: los edificios llevan vertexColors (el tono por edificio
+  // de buildings.buildingTint multiplica estos colores base de paleta)
+  // y las paredes un mapa EMISIVO de fachada (ventanas que se prenden
+  // de noche; de dia la intensidad emisiva es 0 y la pared es el color
+  // solido). Se acabo el speckle como mapa difuso de la Fase 5: su
+  // fondo oscuro multiplicaba la pared y dejaba la terminal como un
+  // bloque marron con ruido de estatica.
+  private roofMat = new THREE.MeshStandardMaterial({ color: "#f0ead9", roughness: 0.95, vertexColors: true });
+  private wallMat = new THREE.MeshStandardMaterial({
+    color: "#b3aa97", roughness: 0.95, vertexColors: true,
+    emissive: "#ffffff", emissiveIntensity: 0,
+  });
+  private facadeTex: THREE.Texture | null = null;
+  // Fase 10.1: sprite redondo compartido de los puntos de luz (ver
+  // makeLightSpriteTexture) y constantes de calificacion nocturna.
+  private lightSpriteTex: THREE.Texture | null = null;
   private ring: THREE.Mesh;
   private aircraft = new Map<string, AircraftNode>();
   private sceneSig = "";
@@ -337,6 +371,12 @@ export class GlRenderer {
   // Fase 9: orbita saneada vigente para el frame (se lee del bridge en
   // cada frame; ver readOrbit). Arranca en default.
   private orbit: OrbitState = { ...DEFAULT_ORBIT };
+  // Fase 10.1: transform DIBUJADA de cada avion en tierra (centro y
+  // rumbo tras el anclaje por tren de morro de parkedAnchor.ts). La
+  // llena updateAircraft y la consumen los puentes (la puerta sale del
+  // centro dibujado) y los sets de servicio: todo cuelga de la misma
+  // posicion que se ve, no del punto crudo del ADS-B.
+  private renderXforms = new Map<string, { x: number; y: number; headingDeg: number }>();
 
   constructor(canvas: HTMLCanvasElement, bridge: GlBridge) {
     this.bridge = bridge;
@@ -490,7 +530,8 @@ export class GlRenderer {
     disposeAircraftCaches();
     this.roofMat.dispose();
     this.wallMat.dispose();
-    this.speckleTex?.dispose();
+    this.facadeTex?.dispose();
+    this.lightSpriteTex?.dispose();
     (this.underMesh.material as THREE.Material).dispose();
     (this.ring.material as THREE.Material).dispose();
     this.renderer.dispose();
@@ -661,7 +702,7 @@ export class GlRenderer {
       tileRange: null,
       tilesActive: false,
       buildingsMesh: null,
-      lightsPoints: null,
+      lightPoints: {},
       flasherPoints: null,
       flasherData: [],
       papiMesh: null,
@@ -691,12 +732,13 @@ export class GlRenderer {
       plate.buildingsMesh.geometry.dispose();
       plate.buildingsMesh = null;
     }
-    if (plate.lightsPoints) {
-      this.scene.remove(plate.lightsPoints);
-      plate.lightsPoints.geometry.dispose();
-      (plate.lightsPoints.material as THREE.Material).dispose();
-      plate.lightsPoints = null;
+    for (const pts of Object.values(plate.lightPoints)) {
+      if (!pts) continue;
+      this.scene.remove(pts);
+      pts.geometry.dispose();
+      (pts.material as THREE.Material).dispose();
     }
+    plate.lightPoints = {};
     if (plate.flasherPoints) {
       this.scene.remove(plate.flasherPoints);
       plate.flasherPoints.geometry.dispose();
@@ -929,6 +971,21 @@ export class GlRenderer {
           bevelEnabled: false,
         });
         geo.rotateX(-Math.PI / 2); // huella a XZ (Z = -Y local), altura a +Y
+        // Fase 10.1: tono por edificio horneado como color de vertice
+        // (multiplica el color solido del material): los vertices con
+        // normal vertical son techo (tapas del extruido), el resto
+        // pared. Determinista por edificio (buildings.buildingTint).
+        const tint = buildingTint(buildingSeedKey(b));
+        const posAttr = geo.getAttribute("position");
+        const norAttr = geo.getAttribute("normal");
+        const colArr = new Float32Array(posAttr.count * 3);
+        for (let i = 0; i < posAttr.count; i++) {
+          const t = Math.abs(norAttr.getY(i)) > 0.5 ? tint.roof : tint.wall;
+          colArr[i * 3] = t[0];
+          colArr[i * 3 + 1] = t[1];
+          colArr[i * 3 + 2] = t[2];
+        }
+        geo.setAttribute("color", new THREE.BufferAttribute(colArr, 3));
         geos.push(geo);
       } catch {
         // un poligono roto no tumba el resto de los edificios
@@ -945,21 +1002,31 @@ export class GlRenderer {
     plate.buildingsMesh = mesh;
   }
 
-  // Luces del aerodromo (Fase 10): la lista sale de airfieldLights.ts
-  // (sistema estandar por cabecera). Tres objetos: puntos estaticos
-  // (borde, centerline, umbrales, TDZ, barras ALS, taxiways), puntos
-  // destelladores ALS con el color animado por frame (el "rabbit") y
-  // las cajas PAPI fusionadas. Todo cuelga sobre los tiles de suelo
-  // (puntos 3D en el mundo, no pintados en la textura), visible solo
-  // de noche.
+  // Luces del aerodromo (Fase 10, estilo corregido en la 10.1): la
+  // lista sale de airfieldLights.ts (sistema estandar por cabecera).
+  // Objetos por placa: un Points POR CATEGORIA (pista, aproximacion,
+  // TDZ, taxiway; el tamano y el fundido por zoom son por categoria,
+  // ver updateLightStyle), los destelladores ALS con el color animado
+  // por frame (el "rabbit") y las cajas PAPI fusionadas. Todo cuelga
+  // sobre los tiles de suelo (puntos 3D en el mundo, no pintados en
+  // la textura), visible solo de noche.
+  //
+  // Fase 10.1: los puntos usan UN sprite radial compartido (nucleo
+  // brillante, caida suave) con blending NORMAL. La version anterior
+  // no tenia sprite (puntos cuadrados) y sumaba en aditivo: al alejar
+  // la vista los puntos se solapaban y saturaban a blanco, ahogando
+  // el campo entero y borrando los colores (el verde de taxiway se
+  // leia blanco). Con sprite + normal, cada luz es un punto redondo
+  // de SU color a cualquier zoom.
   private buildLights(plate: PlateState): void {
     const lights = plate.data.lights;
     if (!lights.length) return;
-    const statics = lights.filter((l) => l.kind !== "flasher" && l.kind !== "papi");
+    if (!this.lightSpriteTex) this.lightSpriteTex = this.makeLightSpriteTexture();
+    const sprite = this.lightSpriteTex;
     const flashers = lights.filter((l) => l.kind === "flasher");
     const papis = lights.filter((l) => l.kind === "papi");
     const c = new THREE.Color();
-    const makePoints = (list: AirfieldLight[], size: number, y: number): THREE.Points => {
+    const makePoints = (list: AirfieldLight[], y: number): THREE.Points => {
       const pos = new Float32Array(list.length * 3);
       const col = new Float32Array(list.length * 3);
       list.forEach((p, i) => {
@@ -975,18 +1042,28 @@ export class GlRenderer {
       geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
       geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
       const mat = new THREE.PointsMaterial({
-        size, sizeAttenuation: false, vertexColors: true,
-        transparent: true, opacity: 0.95,
-        blending: THREE.AdditiveBlending, depthWrite: false,
+        size: 6, sizeAttenuation: false, vertexColors: true,
+        map: sprite, transparent: true, opacity: 0.92,
+        depthWrite: false,
       });
       const points = new THREE.Points(geo, mat);
       points.visible = this.night;
       this.scene.add(points);
       return points;
     };
-    if (statics.length) plate.lightsPoints = makePoints(statics, 6, 1.4);
+    const byCategory = new Map<LightCategory, AirfieldLight[]>();
+    for (const l of lights) {
+      if (l.kind === "flasher" || l.kind === "papi") continue;
+      const cat = lightCategoryOf(l.kind);
+      const arr = byCategory.get(cat);
+      if (arr) arr.push(l);
+      else byCategory.set(cat, [l]);
+    }
+    for (const [cat, list] of byCategory) {
+      plate.lightPoints[cat] = makePoints(list, 1.4);
+    }
     if (flashers.length) {
-      plate.flasherPoints = makePoints(flashers, 8, 2.1);
+      plate.flasherPoints = makePoints(flashers, 2.1);
       plate.flasherData = flashers.map((f) => ({ seq: f.seq ?? 0, total: f.seqTotal ?? 1 }));
     }
     if (papis.length) {
@@ -1010,7 +1087,9 @@ export class GlRenderer {
       if (merged) {
         const mesh = new THREE.Mesh(
           merged,
-          new THREE.MeshBasicMaterial({ vertexColors: true })
+          // Fase 10.1: transparente para el fundido por zoom de la
+          // categoria PAPI (updateLightStyle manda la opacidad).
+          new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true })
         );
         mesh.visible = this.night;
         this.scene.add(mesh);
@@ -1046,51 +1125,130 @@ export class GlRenderer {
     (this.underMesh.material as THREE.MeshStandardMaterial).color.set(night ? "#243528" : "#b7c9a8");
     this.roofMat.color.set(night ? "#6b665b" : "#f0ead9");
     this.wallMat.color.set(night ? "#8a857c" : "#b3aa97");
-    if (night) {
-      if (!this.speckleTex) this.speckleTex = this.makeSpeckleTexture();
-      this.wallMat.map = this.speckleTex;
-    } else {
-      this.wallMat.map = null;
+    // Fase 10.1: la fachada de ventanas es un mapa EMISIVO (negro =
+    // sin emision): de dia la intensidad es 0 y la pared queda en su
+    // color solido con el tono por edificio; de noche las ventanas
+    // prenden sin tocar el difuso. (El speckle de la Fase 5 hacia lo
+    // contrario: era el MAPA difuso, su fondo oscuro #4c483f
+    // multiplicaba la pared y la terminal se veia como un bloque
+    // marron con ruido de estatica.)
+    if (!this.facadeTex) {
+      this.facadeTex = this.makeFacadeTexture();
+      this.wallMat.emissiveMap = this.facadeTex;
     }
+    this.wallMat.emissiveIntensity = night ? NIGHT_FACADE_EMISSIVE : 0;
     this.wallMat.needsUpdate = true;
+    // Fase 10.1: la luz de entorno (RoomEnvironment via PMREM) no
+    // distingue dia y noche: a intensidad plena dejaba todo lavado y
+    // brillante a medianoche (el estanque salia azul de dia, los
+    // lounges blancos papel, el pasto saturado). De noche baja a
+    // NIGHT_ENV_INTENSITY y la escena entera se califica como en el
+    // motor 2D: el agua de la textura de suelo oscurece igual que el
+    // resto porque recibe la misma luz.
+    this.scene.environmentIntensity = night ? NIGHT_ENV_INTENSITY : 1;
     this.hemi.intensity = night ? 0.3 : 1.1;
     this.hemi.color.set(night ? "#8fa8cc" : "#cfe5ff");
     this.sun.intensity = night ? 0.25 : 2.4;
     this.sun.color.set(night ? "#a8c0e8" : "#fff2dd");
     for (const p of this.plates) {
-      if (p.lightsPoints) p.lightsPoints.visible = night;
+      for (const pts of Object.values(p.lightPoints)) {
+        if (pts) pts.visible = night;
+      }
       if (p.flasherPoints) p.flasherPoints.visible = night;
       if (p.papiMesh) p.papiMesh.visible = night;
     }
   }
 
-  // Textura de ventanitas encendidas para las paredes de noche: canvas
-  // procedural chico, repetido cada ~9 m por las UV del extruido.
-  private makeSpeckleTexture(): THREE.CanvasTexture {
+  // Sprite redondo de los puntos de luz (Fase 10.1): gradiente radial
+  // blanco (nucleo pleno, halo que cae a transparente). El color lo
+  // pone el vertex color de cada punto; el sprite solo da la FORMA.
+  // Una sola textura compartida por todos los materiales de puntos.
+  private makeLightSpriteTexture(): THREE.CanvasTexture {
+    const S = 64;
     const c = document.createElement("canvas");
-    c.width = 128;
-    c.height = 128;
+    c.width = S;
+    c.height = S;
     const ctx = c.getContext("2d")!;
-    ctx.fillStyle = "#4c483f";
-    ctx.fillRect(0, 0, 128, 128);
+    const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+    g.addColorStop(0, "rgba(255,255,255,1)");
+    g.addColorStop(0.28, "rgba(255,255,255,0.9)");
+    g.addColorStop(0.62, "rgba(255,255,255,0.30)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, S, S);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  // Textura de fachada para el EMISIVO nocturno de las paredes (Fase
+  // 10.1): grilla de ventanas sobre negro, un tile = 12 m x 12 m (las
+  // UV del extruido vienen en metros; repeat 1/12). Ventana de
+  // ~1,9 m x 1,4 m cada 3 m en X y en Y; ~45% encendidas, calidas con
+  // alguna fria, patron fijo (la textura es compartida: todas las
+  // paredes prenden con el mismo dibujo, alcanza a esta escala).
+  private makeFacadeTexture(): THREE.CanvasTexture {
+    const S = 128;
+    const c = document.createElement("canvas");
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext("2d")!;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, S, S);
     let seed = 4242;
     const rnd = () => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
       return seed / 0x7fffffff;
     };
-    for (let y = 6; y < 122; y += 10) {
-      for (let x = 5; x < 122; x += 11) {
-        if (rnd() > 0.42) continue;
-        ctx.fillStyle = rnd() > 0.25 ? "rgba(255,214,140,0.95)" : "rgba(190,220,255,0.9)";
-        ctx.fillRect(x, y, 5, 4);
+    // 128 px = 12 m: celda de 32 px = 3 m; ventana de 20x15 px.
+    for (let y = 9; y + 15 <= S; y += 32) {
+      for (let x = 6; x + 20 <= S; x += 32) {
+        if (rnd() > 0.45) continue;
+        ctx.fillStyle = rnd() > 0.18 ? "rgba(255,205,130,0.95)" : "rgba(185,215,255,0.9)";
+        ctx.fillRect(x, y, 20, 15);
       }
     }
     const tex = new THREE.CanvasTexture(c);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1 / 9, 1 / 9);
+    tex.repeat.set(1 / 12, 1 / 12);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
+  }
+
+  // Estilo de los puntos de luz por frame (Fase 10.1): tamano y
+  // opacidad por categoria segun la escala vigente. El tamano sale
+  // del diametro de mundo de la categoria por la escala en X (px por
+  // metro), capado a [LIGHT_MIN_PX, LIGHT_MAX_PX] px CSS (por el
+  // pixelRatio del renderer: gl_PointSize trabaja en px de device).
+  // La opacidad es el fundido de declutter contra la escala efectiva
+  // (px por metro en Y, con el factor de inclinacion de la orbita:
+  // la misma effScale que el motor 2D usa para sus puertas). Costo:
+  // unos pocos materiales por placa y frame, sin asignaciones.
+  private updateLightStyle(view: ViewState): void {
+    const effS = view.scale * this.orbit.tiltFactor;
+    const dpr = this.renderer.getPixelRatio();
+    for (const plate of this.plates) {
+      for (const cat of Object.keys(plate.lightPoints) as LightCategory[]) {
+        const pts = plate.lightPoints[cat];
+        if (!pts) continue;
+        const mat = pts.material as THREE.PointsMaterial;
+        const op = lightCategoryOpacity(cat, effS);
+        mat.size = lightPointSizePx(LIGHT_SIZE_WORLD_M[cat], view.scale) * dpr;
+        mat.opacity = 0.92 * op;
+        pts.visible = this.night && op > 0.02;
+      }
+      if (plate.flasherPoints) {
+        const mat = plate.flasherPoints.material as THREE.PointsMaterial;
+        mat.size = lightPointSizePx(FLASHER_SIZE_WORLD_M, view.scale, 3, FLASHER_MAX_PX) * dpr;
+        plate.flasherPoints.visible = this.night;
+      }
+      if (plate.papiMesh) {
+        const op = lightCategoryOpacity("papi", effS);
+        (plate.papiMesh.material as THREE.MeshBasicMaterial).opacity = op;
+        plate.papiMesh.visible = this.night && op > 0.02;
+      }
+    }
   }
 
   // ---------- jet bridges ----------
@@ -1209,9 +1367,12 @@ export class GlRenderer {
       // Fase 8.3: la puerta se calcula sobre el fuselaje DIBUJADO
       // (largo y radio por el factor de tamano), para que la cabina
       // del puente siga encontrando la puerta del modelo escalado.
+      // Fase 10.1: el centro y el rumbo son los DIBUJADOS (anclaje por
+      // tren de morro), no el punto crudo del ADS-B.
       const sizeF = this.bridge.getAircraftSizeFactor();
+      const xf = this.renderXforms.get(ac.hex);
       const door = doorPosition(
-        ac.x, ac.y, ac.headingDeg ?? 0,
+        xf?.x ?? ac.x, xf?.y ?? ac.y, xf?.headingDeg ?? ac.headingDeg ?? 0,
         params.length * sizeF, params.fuselageRadius * sizeF
       );
       // Posicion retraida: tocon corto apuntando al stand
@@ -1298,9 +1459,23 @@ export class GlRenderer {
         if (!this.serviceLayer) this.serviceLayer = new ServiceLayer(this.scene);
         const stands: StandInfo[] = [];
         for (const p of this.plates) stands.push(...p.data.stands);
+        // Fase 10.1: los sets (y el tractor de pushback) se ubican
+        // contra la posicion DIBUJADA del avion (anclaje por tren de
+        // morro), no contra el punto crudo: se pasa una vista del
+        // mapa con x/y/rumbo ya corregidos para los aviones en tierra.
+        const svcByHex = new Map<string, GlAircraftState>();
+        for (const [hex, ac] of byHex) {
+          const xf = this.renderXforms.get(hex);
+          svcByHex.set(
+            hex,
+            xf && ac.ground
+              ? { ...ac, x: xf.x, y: xf.y, headingDeg: xf.headingDeg }
+              : ac
+          );
+        }
         this.serviceLayer.update({
           stands,
-          byHex,
+          byHex: svcByHex,
           viewCx: view.cx,
           viewCy: view.cy,
           cap: quality.serviceCap,
@@ -1350,6 +1525,7 @@ export class GlRenderer {
     byHex.clear();
     for (const a of snapshot) byHex.set(a.hex, a);
     this.updateAircraft(snapshot, dt, nowMs);
+    this.updateLightStyle(view);
     this.updateFlashers(nowMs / 1000);
     this.updateBridges(dt, nowMs, byHex);
     this.updateVehicles(dt, nowMs, byHex, view);
@@ -1500,6 +1676,16 @@ export class GlRenderer {
     let fulls = 0;
     for (const l of lods.values()) if (l === "full") fulls++;
     this.fullCount = fulls;
+    // Fase 10.1: stands por ocupante (el matching de la Fase 2 viaja
+    // en los datos en vivo: cada stand trae el hex de su avion). Es el
+    // punto de parada al que se ancla el tren de morro del estacionado.
+    const standByHex = new Map<string, { x: number; y: number }>();
+    for (const p of this.plates) {
+      for (const s of p.data.stands) {
+        if (s.occupied && s.hex) standByHex.set(s.hex, { x: s.x, y: s.y });
+      }
+    }
+    this.renderXforms.clear();
 
     const tSec = nowMs / 1000;
     for (const ac of snapshot) {
@@ -1567,7 +1753,23 @@ export class GlRenderer {
       node.pitch += (targetPitch - node.pitch) * Math.min(1, dt * 2);
 
       const altY = ac.ground ? 0 : Math.min(MAX_ALT_Y_M, Math.max(0, (ac.altFt ?? 0) * 0.3048));
-      node.outer.position.set(ac.x, altY, -ac.y);
+      // Fase 10.1: en tierra el modelo NO se centra en el punto ADS-B
+      // (el morro terminaba dentro de la terminal): se ancla por el
+      // tren de morro, apoyado en el stand si lo ocupa o en el propio
+      // punto reportado si no (ver parkedAnchor.ts). El rumbo de la
+      // correccion es el suavizado del nodo, el mismo con el que se
+      // dibuja. En el aire, la posicion es la reportada, sin tocar.
+      const xf = parkedAnchorTransform({
+        x: ac.x,
+        y: ac.y,
+        headingDeg: ac.headingDeg == null ? null : node.heading,
+        ground: ac.ground,
+        lengthM: params.length,
+        sizeF,
+        stand: ac.ground ? standByHex.get(ac.hex) ?? null : null,
+      });
+      this.renderXforms.set(ac.hex, { x: xf.x, y: xf.y, headingDeg: node.heading });
+      node.outer.position.set(xf.x, altY, -xf.y);
       node.outer.rotation.y = headingToRotY(node.heading);
       // Banqueo: girar a la derecha (rumbo creciente) inclina el ala
       // derecha (+Z local) hacia abajo = rotacion +X en el grupo interno.
@@ -1601,10 +1803,13 @@ export class GlRenderer {
       return;
     }
     const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
-    // El anillo rodea al modelo DIBUJADO: tambien escala (Fase 8.3).
+    // El anillo rodea al modelo DIBUJADO: tambien escala (Fase 8.3) y
+    // se centra en la posicion DIBUJADA (Fase 10.1: con el anclaje por
+    // tren de morro, el punto crudo del ADS-B ya no es el centro).
     const r = Math.max(params.length, params.span) * 0.72 * this.bridge.getAircraftSizeFactor();
     this.ring.scale.set(r, r, 1);
-    this.ring.position.set(ac.x, 0.4, -ac.y);
+    const xf = this.renderXforms.get(ac.hex);
+    this.ring.position.set(xf?.x ?? ac.x, 0.4, -(xf?.y ?? ac.y));
     this.ring.visible = true;
   }
 

@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  FLASHER_MAX_PX,
+  FLASHER_SIZE_WORLD_M,
   LIGHT_COLORS,
+  LIGHT_MAX_PX,
+  LIGHT_MIN_PX,
   buildAirfieldLights,
   centerlineColorAt,
   centerlineMapColor,
   designatorHeadingDeg,
   edgeLightColor,
+  lightCategoryOf,
+  lightCategoryOpacity,
+  lightDotOpacity,
+  lightPointSizePx,
   matchRunwayEnds,
   rabbitIntensity,
   runwayHeadingDeg,
@@ -200,5 +208,79 @@ describe("buildAirfieldLights (Fase 10)", () => {
     expect(shifted.length).toBe(lights.length);
     expect(shifted[0].x).toBeCloseTo(lights[0].x + 1000);
     expect(shifted[0].y).toBeCloseTo(lights[0].y - 500);
+  });
+});
+
+describe("estilo de puntos: categorias y declutter (Fase 10.1)", () => {
+  it("cada kind cae en su categoria", () => {
+    expect(lightCategoryOf("edge")).toBe("runway");
+    expect(lightCategoryOf("centerline")).toBe("runway");
+    expect(lightCategoryOf("threshold")).toBe("runway");
+    expect(lightCategoryOf("runwayEnd")).toBe("runway");
+    expect(lightCategoryOf("als")).toBe("approach");
+    expect(lightCategoryOf("alsSide")).toBe("approach");
+    expect(lightCategoryOf("flasher")).toBe("approach");
+    expect(lightCategoryOf("tdz")).toBe("tdz");
+    expect(lightCategoryOf("papi")).toBe("papi");
+    expect(lightCategoryOf("twyCenter")).toBe("taxiway");
+    expect(lightCategoryOf("twyEdge")).toBe("taxiway");
+  });
+
+  it("pista y aproximacion se ven a cualquier escala (definen el aeropuerto)", () => {
+    for (const s of [0.01, 0.05, 0.2, 2]) {
+      expect(lightCategoryOpacity("runway", s)).toBe(1);
+      expect(lightCategoryOpacity("approach", s)).toBe(1);
+    }
+  });
+
+  it("el rodaje es el ultimo en aparecer: fundido 0,10 -> 0,20", () => {
+    expect(lightCategoryOpacity("taxiway", 0.05)).toBe(0);
+    expect(lightCategoryOpacity("taxiway", 0.1)).toBe(0);
+    expect(lightCategoryOpacity("taxiway", 0.2)).toBe(1);
+    expect(lightCategoryOpacity("taxiway", 0.5)).toBe(1);
+    const mid = lightCategoryOpacity("taxiway", 0.15);
+    expect(mid).toBeGreaterThan(0);
+    expect(mid).toBeLessThan(1);
+    // Monotono creciente dentro del rango.
+    expect(lightCategoryOpacity("taxiway", 0.13)).toBeLessThan(
+      lightCategoryOpacity("taxiway", 0.17)
+    );
+  });
+
+  it("TDZ y PAPI aparecen antes que el rodaje pero no de lejos", () => {
+    expect(lightCategoryOpacity("tdz", 0.03)).toBe(0);
+    expect(lightCategoryOpacity("tdz", 0.1)).toBe(1);
+    expect(lightCategoryOpacity("papi", 0.02)).toBe(0);
+    expect(lightCategoryOpacity("papi", 0.085)).toBe(1);
+    // A la escala en que el rodaje recien empieza, TDZ ya es pleno.
+    expect(lightCategoryOpacity("tdz", 0.1)).toBe(1);
+    expect(lightCategoryOpacity("taxiway", 0.1)).toBe(0);
+  });
+
+  it("lightDotOpacity es el atajo por kind de la misma regla", () => {
+    expect(lightDotOpacity("twyEdge", 0.05)).toBe(0);
+    expect(lightDotOpacity("edge", 0.05)).toBe(1);
+    expect(lightDotOpacity("als", 0.01)).toBe(1);
+  });
+});
+
+describe("estilo de puntos: tamano con tope (Fase 10.1)", () => {
+  it("crece con la escala pero nunca pasa del maximo ni baja del minimo", () => {
+    expect(lightPointSizePx(2.6, 0.05)).toBe(LIGHT_MIN_PX); // de lejos: piso
+    expect(lightPointSizePx(2.6, 1)).toBe(LIGHT_MIN_PX); // 2,6 px tambien es piso
+    expect(lightPointSizePx(2.6, 2)).toBeCloseTo(5.2, 6); // en el medio: el mundo manda
+    expect(lightPointSizePx(2.6, 3)).toBeCloseTo(7.8, 6);
+    expect(lightPointSizePx(2.6, 20)).toBe(LIGHT_MAX_PX); // de cerca: techo
+    expect(lightPointSizePx(1.8, 20)).toBe(LIGHT_MAX_PX);
+  });
+
+  it("el destellador admite un maximo mayor (16 px)", () => {
+    expect(lightPointSizePx(FLASHER_SIZE_WORLD_M, 20, 3, FLASHER_MAX_PX)).toBe(FLASHER_MAX_PX);
+    expect(FLASHER_MAX_PX).toBeGreaterThan(LIGHT_MAX_PX);
+  });
+
+  it("con datos rotos devuelve el minimo (nunca un tamano invalido)", () => {
+    expect(lightPointSizePx(NaN, 1)).toBe(LIGHT_MIN_PX);
+    expect(lightPointSizePx(2.6, NaN)).toBe(LIGHT_MIN_PX);
   });
 });

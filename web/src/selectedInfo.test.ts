@@ -36,9 +36,11 @@ const specialLivery: Livery = {
   reg: "N500WR",
   exampleType: "B738",
   spec: {
-    fuselageTop: "#304cb2", fuselageSide: "#26398c", tailPrimary: "#d5152e",
-    tailSecondary: "#f9b612", tailPattern: "gradient", cheatline: "#f9b612",
+    fuselageTop: "#304cb2", fuselageSide: "#26398c", belly: null, tailPrimary: "#d5152e",
+    tailSecondary: "#f9b612", tailAccent: null, tailPattern: "gradient", tailMotif: "heart-stripes",
+    cheatline: "#f9b612",
     engine: "#304cb2", winglet: "#d5152e", titles: "#ffffff",
+    titlesText: "Southwest", titlesSize: "billboard",
   },
 };
 

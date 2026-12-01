@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData } from "./types";
 import { airlineForCallsign } from "./airlines";
-import { buildAirfieldLights, type AirfieldLight } from "./airfieldLights";
+import { buildAirfieldLights, lightDotOpacity, type AirfieldLight } from "./airfieldLights";
+import { parkedAnchorTransform } from "./parkedAnchor";
 import {
   TILT_FACTOR,
   airportOffset,
@@ -1640,6 +1641,12 @@ export default function App() {
       if (isNight && effS >= 0.04) {
         ctx.save();
         for (const p of lightsRef.current) {
+          // Fase 10.1: declutter por categoria, el mismo de WebGL
+          // (airfieldLights.lightDotOpacity): de lejos solo quedan
+          // pista y aproximacion; TDZ/PAPI y el rodaje entran al
+          // acercar, con fundido suave en vez de un corte.
+          const catOp = lightDotOpacity(p.kind, effS);
+          if (catOp <= 0.02) continue;
           const [sx, sy] = toScreen(p.x, p.y);
           if (sx < -20 || sy < -20 || sx > W + 20 || sy > H + 20) continue;
           const r = Math.max(1.2, Math.min(3.4, p.r * effS));
@@ -1647,10 +1654,10 @@ export default function App() {
           // Halo solo en luces de pista/aproximacion: las de taxiway
           // son miles y en 2D alcanza con el punto (costo por frame).
           if (p.kind !== "twyCenter" && p.kind !== "twyEdge") {
-            ctx.globalAlpha = 0.18;
+            ctx.globalAlpha = 0.18 * catOp;
             ctx.beginPath(); ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2); ctx.fill();
           }
-          ctx.globalAlpha = p.kind === "flasher" ? 0.35 : 0.9;
+          ctx.globalAlpha = (p.kind === "flasher" ? 0.35 : 0.9) * catOp;
           ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
         }
         ctx.restore();
@@ -1836,12 +1843,41 @@ export default function App() {
       // vez de asignar uno nuevo por frame).
       const anchors = anchorsRef.current;
       anchors.clear();
+      // Fase 10.1: stands por ocupante en el marco de la escena (el
+      // matching de ocupacion de la Fase 2 viaja en el vivo), para el
+      // anclaje de estacionados de parkedAnchor.ts: el mismo que usa
+      // el WebGL, asi un avion estacionado se dibuja en el mismo
+      // lugar en los dos motores.
+      const standSceneByHex = new Map<string, { x: number; y: number }>();
+      for (const ap of sceneAirportsRef.current) {
+        const list = liveMapRef.current[ap.icao]?.stands?.list ?? [];
+        for (const s of list) {
+          if (s.occupied && s.hex) {
+            standSceneByHex.set(s.hex, { x: s.x + ap.offset[0], y: s.y + ap.offset[1] });
+          }
+        }
+      }
       for (const t of tracksRef.current.values()) {
         const a = t.data;
         if (q && !(a.callsign || "").toUpperCase().includes(q) && !(a.reg || "").toUpperCase().includes(q) && !(a.type || "").toUpperCase().includes(q)) continue;
         const k = Math.min(1, Math.max(0, (now - t.prevAt) / Math.max(1, t.currAt - t.prevAt)));
-        const x = t.prev[0] + (t.curr[0] - t.prev[0]) * k;
-        const y = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
+        let x = t.prev[0] + (t.curr[0] - t.prev[0]) * k;
+        let y = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
+        if (a.ground) {
+          // Anclaje por tren de morro (parkedAnchor.ts): la silueta
+          // deja de centrarse en el punto reportado y el morro ya no
+          // se mete en la terminal.
+          const pt = parkedAnchorTransform({
+            x, y,
+            headingDeg: a.track,
+            ground: true,
+            lengthM: aircraftSize(a.type, a.category).length,
+            sizeF: aircraftSizeFactorRef.current,
+            stand: standSceneByHex.get(a.hex) ?? null,
+          });
+          x = pt.x;
+          y = pt.y;
+        }
         const [gx, gy] = toScreen(x, y);
         const raise = view.tilt ? altitudeRaisePx(a.altFt, a.ground) : 0;
         if (gx < -90 || gy - raise < -90 || gx > W + 90 || gy - raise > H + 90) continue;

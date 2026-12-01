@@ -334,13 +334,18 @@ export function shade(hex: string, amt: number): string {
 const GREY_SPEC: LiverySpec = {
   fuselageTop: "#c9ccd0",
   fuselageSide: "#a8adb3",
+  belly: null,
   tailPrimary: "#9aa0a6",
   tailSecondary: "#c3c7cb",
+  tailAccent: null,
   tailPattern: "solid",
+  tailMotif: "plain",
   cheatline: null,
   engine: "#b4b9be",
   winglet: "#9aa0a6",
   titles: "#7c8288",
+  titlesText: "",
+  titlesSize: "classic",
 };
 
 // Miniatura para las tarjetas de la coleccion: el mismo dibujo del mapa, en

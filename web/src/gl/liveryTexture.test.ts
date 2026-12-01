@@ -97,3 +97,22 @@ describe("liveryTextureKey con LOD y perfil (Fase 8.1)", () => {
     expect(liveryTextureKey(ual, a380)).not.toBe(liveryTextureKey(ual, wb));
   });
 });
+
+describe("tailMotifFor (Fase 10.1)", () => {
+  it("un motivo del registro pasa tal cual; uno desconocido cae a two-tone", async () => {
+    const { tailMotifFor, TAIL_MOTIF_IDS } = await import("./liveryTexture");
+    const ual = resolveLivery("UAL123", null);
+    expect(tailMotifFor(ual.spec)).toBe("globe");
+    expect(TAIL_MOTIF_IDS).toContain("globe");
+    const roto = { ...ual.spec, tailMotif: "no-existe" as never };
+    expect(tailMotifFor(roto)).toBe("two-tone");
+  });
+
+  it("jetBlue varia la textura por matricula (mosaico por avion)", () => {
+    const a = resolveLivery("JBU1", "N1001");
+    const b = resolveLivery("JBU2", "N2002");
+    expect(liveryTextureKey(a, { reg: "N1001", cargo: false })).not.toBe(
+      liveryTextureKey(b, { reg: "N2002", cargo: false })
+    );
+  });
+});

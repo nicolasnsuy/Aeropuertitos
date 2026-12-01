@@ -93,6 +93,35 @@ export interface LoungeMesh {
   lightMat: THREE.MeshStandardMaterial;
 }
 
+// Materiales propios del lounge (Fase 10.1): en las capturas del
+// usuario los lounges se leian como losas blancas de papel (blanco
+// casi puro compartido con todos los vehiculos, sin techo diferenciado
+// ni sombra de contacto, y la luz de entorno a plena intensidad de
+// noche los dejaba brillantes). Ahora: cuerpo gris claro con menos
+// reflejo de entorno, TECHO mas oscuro, franja de acento bajo la banda
+// y sombra de contacto suave bajo el vehiculo.
+const LOUNGE_BODY = new THREE.MeshStandardMaterial({ color: "#d6d8d2", roughness: 0.65, envMapIntensity: 0.5 });
+const LOUNGE_ROOF = new THREE.MeshStandardMaterial({ color: "#9ea29c", roughness: 0.85, envMapIntensity: 0.4 });
+const LOUNGE_STRIPE = new THREE.MeshStandardMaterial({ color: "#3f5a78", roughness: 0.6, envMapIntensity: 0.5 });
+
+let loungeShadowTex: THREE.CanvasTexture | null = null;
+function getLoungeShadowTex(): THREE.CanvasTexture {
+  if (loungeShadowTex) return loungeShadowTex;
+  const S = 128;
+  const c = document.createElement("canvas");
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext("2d")!;
+  const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  g.addColorStop(0, "rgba(0,0,0,0.85)");
+  g.addColorStop(0.7, "rgba(0,0,0,0.45)");
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  loungeShadowTex = new THREE.CanvasTexture(c);
+  return loungeShadowTex;
+}
+
 // El lounge clasico: cabina larga de pasajeros (15 m) con banda de
 // ventanillas y frente inclinado, sobre un chasis con ruedas; la cabina
 // sube con la tijera desde 1,2 m (viaje) hasta 5,5 m (atracado). Mira a
@@ -121,16 +150,32 @@ export function buildLoungeMesh(): LoungeMesh {
   const lift = new THREE.Mesh(liftGeo, MAT.grey);
   lift.position.y = 0.95;
   group.add(lift);
-  // Cabina (grupo que sube): piso blanco, banda de ventanillas oscura
-  // y techo blanco; frente inclinado hacia +X.
+  // Sombra de contacto (Fase 10.1): elipse suave bajo el vehiculo,
+  // sobre los tiles de suelo (que van a +0,15 m): ancla el lounge al
+  // piso y deja de flotar como una losa blanca.
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(17.5, 7),
+    new THREE.MeshBasicMaterial({
+      map: getLoungeShadowTex(), transparent: true, opacity: 0.34, depthWrite: false,
+    })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.22;
+  shadow.renderOrder = 1;
+  group.add(shadow);
+  // Cabina (grupo que sube): piso gris claro, banda de ventanillas
+  // oscura con franja de acento debajo y techo mas oscuro; frente
+  // inclinado hacia +X.
   const cabin = new THREE.Group();
-  cabin.add(box(15, 0.85, 4.5, MAT.white, 0, 0.43, 0));
+  cabin.add(box(15, 0.85, 4.5, LOUNGE_BODY, 0, 0.43, 0));
   const band = new THREE.Mesh(new THREE.BoxGeometry(15.06, 1.15, 4.56), bandMat);
   band.position.y = 1.55;
   band.receiveShadow = true;
   cabin.add(band);
-  cabin.add(box(15, 0.8, 4.5, MAT.white, 0, 2.5, 0));
-  const nose = box(1.7, 1.9, 4.3, MAT.white, 7.9, 1.15, 0);
+  const stripe = box(15.04, 0.16, 4.54, LOUNGE_STRIPE, 0, 0.9, 0);
+  cabin.add(stripe);
+  cabin.add(box(15, 0.8, 4.5, LOUNGE_ROOF, 0, 2.5, 0));
+  const nose = box(1.7, 1.9, 4.3, LOUNGE_BODY, 7.9, 1.15, 0);
   nose.rotation.z = -0.42;
   cabin.add(nose);
   const noseGlass = box(1.2, 0.8, 4.0, MAT.glass, 8.35, 1.75, 0);

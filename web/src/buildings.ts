@@ -71,6 +71,62 @@ export function precomputeBuildings(features: GeoFeature[]): PrecompBuilding[] {
   return out;
 }
 
+// ---------- Tono por edificio (Fase 10.1) ----------
+// Correccion visual: en WebGL todos los edificios compartian UN color
+// de pared y UNO de techo (cajas grises planas), y de noche las
+// paredes llevaban como mapa difuso la textura de ventanitas, cuyo
+// fondo oscuro multiplicaba el color y dejaba la terminal como un
+// bloque marron con ruido de estatica. Ahora cada edificio tiene un
+// tono propio DETERMINISTA (hash de su clave): un factor multiplicador
+// por canal, cercano a 1, que el renderer hornea como color de vertice
+// sobre los colores solidos de la paleta. El techo sale del mismo
+// factor, mas oscuro y un poco mas frio que la pared. Sin texturas.
+
+// Clave estable de un edificio para el hash: tipo, ref/nombre y
+// centroide redondeado (la geometria OSM no trae id en GeoFeature).
+export function buildingSeedKey(b: PrecompBuilding): string {
+  const f = b.feature;
+  return `${f.kind}|${f.ref ?? f.name ?? ""}|${Math.round(b.cx)}|${Math.round(b.cy)}`;
+}
+
+// Factores multiplicadores RGB (en torno a 1) de pared y techo para
+// una clave: misma clave, mismo tono, siempre. La pared varia en
+// luminosidad dentro de [0,92; 1,05] con un toque calido/frio de
+// +-0,03 por canal; el techo es la pared por 0,80, corrida a frio.
+export interface BuildingTint {
+  wall: [number, number, number];
+  roof: [number, number, number];
+}
+
+export function buildingTint(seedKey: string): BuildingTint {
+  let h = 2166136261; // FNV-1a, el mismo hash que el resto de la app
+  for (let i = 0; i < seedKey.length; i++) {
+    h ^= seedKey.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  // RNG local determinista (mulberry32) sembrado con el hash.
+  let a = h >>> 0;
+  const rnd = () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const lum = 0.92 + rnd() * 0.13; // 0,92..1,05
+  const warm = (rnd() - 0.5) * 0.06; // -0,03..+0,03
+  const wall: [number, number, number] = [
+    lum + warm,
+    lum,
+    lum - warm,
+  ];
+  const roof: [number, number, number] = [
+    wall[0] * 0.78,
+    wall[1] * 0.8,
+    wall[2] * 0.84,
+  ];
+  return { wall, roof };
+}
+
 // Clave de pintor de un edificio: Y de pantalla de su borde sur de suelo.
 export function buildingSortKey(b: PrecompBuilding, view: ViewState, W: number, H: number): number {
   return worldToScreen(b.cx, b.minY, view, W, H)[1];

@@ -118,6 +118,118 @@ export function centerlineMapColor(distFromAM: number, lengthM: number): string 
   return LIGHT_COLORS.white;
 }
 
+// ---------- Estilo de dibujo de las luces (Fase 10.1) ----------
+// Correccion visual tras las capturas del usuario en la Pi (noche,
+// iPad): los puntos WebGL eran CUADRADOS (PointsMaterial sin sprite),
+// de 6 px fijos con blending aditivo: al alejar la vista se solapaban
+// y saturaban a blanco, y la escena entera se ahogaba en guiones
+// blancos (el centerline verde de taxiway se leia blanco, el borde
+// azul no se leia azul). Las reglas de abajo son la disciplina nueva,
+// compartida por el WebGL (sprite redondo, tamano en metros con tope
+// en px, blending normal) y por el motor 2D (mismas puertas de
+// categoria sobre sus puntos con halo):
+//
+//  - Cada luz tiene una CATEGORIA con un diametro en METROS: el punto
+//    crece con el zoom como un objeto del mundo, pero su tamano en
+//    pantalla se capa a [LIGHT_MIN_PX, LIGHT_MAX_PX] para que siga
+//    siendo un punto a cualquier distancia.
+//  - DECLUTTER por escala efectiva (px por metro en Y, la misma
+//    effScaleOf de App): pista y aproximacion se ven siempre (son lo
+//    que define al aeropuerto de lejos); TDZ y PAPI aparecen al
+//    acercar; el rodaje (borde azul + centerline verde) es el ultimo
+//    en aparecer, porque es la capa mas densa (en IAD son ~3.800 de
+//    los ~7.300 puntos). Los fundidos son suaves (smoothstep entre
+//    los dos extremos del rango) para que nada salte al hacer zoom.
+
+export type LightCategory = "runway" | "approach" | "tdz" | "papi" | "taxiway";
+
+export function lightCategoryOf(kind: AirfieldLightKind): LightCategory {
+  switch (kind) {
+    case "edge":
+    case "centerline":
+    case "threshold":
+    case "runwayEnd":
+      return "runway";
+    case "als":
+    case "alsSide":
+    case "flasher":
+      return "approach";
+    case "tdz":
+      return "tdz";
+    case "papi":
+      return "papi";
+    case "twyCenter":
+    case "twyEdge":
+      return "taxiway";
+  }
+}
+
+// Diametro del punto en metros de mundo, por categoria. Las luminarias
+// reales miden ~0,35 m: esto ya es una exageracion de legibilidad
+// (como los aviones en Grande), pero un orden de magnitud menor que
+// los 6 px fijos anteriores a zoom de aeropuerto completo.
+export const LIGHT_SIZE_WORLD_M: Record<LightCategory, number> = {
+  runway: 2.6,
+  approach: 2.8,
+  tdz: 2.0,
+  papi: 2.4,
+  taxiway: 1.8,
+};
+// El destellador ALS es el protagonista de la aproximacion: un poco
+// mas grande que las barras fijas de su categoria.
+export const FLASHER_SIZE_WORLD_M = 3.6;
+
+// Topes de pantalla (px CSS): el punto nunca baja de 3 px (se sigue
+// viendo de lejos) ni pasa de 13 px (de cerca sigue siendo un punto,
+// no una moneda). El destellador puede llegar a 16 px en su pulso.
+export const LIGHT_MIN_PX = 3;
+export const LIGHT_MAX_PX = 13;
+export const FLASHER_MAX_PX = 16;
+
+// Tamano en pantalla de un punto: diametro de mundo por la escala
+// (px por metro en X), capado. Funcion pura, testeada.
+export function lightPointSizePx(
+  worldM: number,
+  scalePxPerM: number,
+  minPx: number = LIGHT_MIN_PX,
+  maxPx: number = LIGHT_MAX_PX
+): number {
+  if (!Number.isFinite(worldM) || !Number.isFinite(scalePxPerM)) return minPx;
+  return Math.min(maxPx, Math.max(minPx, worldM * scalePxPerM));
+}
+
+// Rangos de fundido por escala efectiva [aparece, pleno]: por debajo
+// del primer valor la categoria es invisible; por encima del segundo,
+// opacidad plena. null = siempre visible (pista y aproximacion).
+export const LIGHT_FADE_RANGES: Record<LightCategory, [number, number] | null> = {
+  runway: null,
+  approach: null,
+  tdz: [0.05, 0.1],
+  papi: [0.04, 0.085],
+  taxiway: [0.1, 0.2],
+};
+
+function smoothstep(x: number): number {
+  const t = Math.min(1, Math.max(0, x));
+  return t * t * (3 - 2 * t);
+}
+
+// Opacidad 0..1 de una categoria a una escala efectiva dada.
+export function lightCategoryOpacity(cat: LightCategory, effScale: number): number {
+  const range = LIGHT_FADE_RANGES[cat];
+  if (!range) return 1;
+  const [lo, hi] = range;
+  if (!Number.isFinite(effScale) || effScale <= lo) return 0;
+  if (effScale >= hi) return 1;
+  return smoothstep((effScale - lo) / (hi - lo));
+}
+
+// Opacidad de UNA luz (atajo por kind, para el motor 2D que itera la
+// lista plana).
+export function lightDotOpacity(kind: AirfieldLightKind, effScale: number): number {
+  return lightCategoryOpacity(lightCategoryOf(kind), effScale);
+}
+
 // Intensidad 0..1 del destellador `seq` (0 = mas cercano al umbral)
 // en el instante tSec: la secuencia corre del extremo lejano HACIA el
 // umbral, un destello por estacion y ciclo. Pura y testeada.
