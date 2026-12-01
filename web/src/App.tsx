@@ -35,6 +35,9 @@ import {
 } from "./buildings";
 import { planStatic } from "./staticCache";
 import { drawAircraftModel, paintLiveryPreview } from "./drawAircraft";
+import GlView from "./gl/GlView";
+import type { GlAircraftState, GlBridge } from "./gl/renderer";
+import { texturePlan, type GroundExtent } from "./gl/groundTexture";
 
 // Umbrales de zoom para detalle y etiquetas: la vista amplia queda limpia
 // y el detalle aparece al acercar. Fases 3-4: TODOS los umbrales se
@@ -602,6 +605,9 @@ export default function App() {
   const [collection, setCollection] = useState<CollectionState>(() => loadCollection());
   const [showCollection, setShowCollection] = useState(false);
   const [onlySpecials, setOnlySpecials] = useState(false);
+  // Fase 5 (WebGL): estado del renderer 3D de la vista inclinada.
+  const [glStatus, setGlStatus] = useState<"unknown" | "ready" | "failed">("unknown");
+  const [glNoteDismissed, setGlNoteDismissed] = useState(false);
 
   const viewRef = useRef<ViewState>({ cx: 0, cy: 0, scale: 0.09, tilt: true });
   const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -645,6 +651,77 @@ export default function App() {
   sceneRef.current = scene;
   liveMapRef.current = liveMap;
   viewRef.current.tilt = tilt;
+
+  // Fase 5 (WebGL): la vista inclinada de un solo aeropuerto la dibuja el
+  // renderer 3D (GlView) cuando esta disponible; cenital, Regional y TV
+  // siguen en el motor 2D. glActiveRef decide por frame quien dibuja y
+  // que anclas se usan para picking y coleccion.
+  const glEnabled = tilt && scene !== REGIONAL && !tvMode;
+  const glActiveRef = useRef(false);
+  glActiveRef.current = glEnabled && glStatus === "ready";
+  const glSnapshotRef = useRef<() => GlAircraftState[]>(() => []);
+  glSnapshotRef.current = () => {
+    const now = performance.now();
+    const out: GlAircraftState[] = [];
+    for (const t of tracksRef.current.values()) {
+      const a = t.data;
+      const k = Math.min(1, Math.max(0, (now - t.prevAt) / Math.max(1, t.currAt - t.prevAt)));
+      out.push({
+        hex: a.hex,
+        callsign: a.callsign,
+        reg: a.reg,
+        type: a.type,
+        category: a.category,
+        x: t.prev[0] + (t.curr[0] - t.prev[0]) * k,
+        y: t.prev[1] + (t.curr[1] - t.prev[1]) * k,
+        headingDeg: a.track,
+        altFt: a.altFt,
+        ground: a.ground,
+        vertRate: a.vertRate,
+        speedKt: a.speedKt,
+      });
+    }
+    return out;
+  };
+  const glBridgeRef = useRef<GlBridge | null>(null);
+  if (!glBridgeRef.current) {
+    glBridgeRef.current = {
+      anchors: new Map<string, [number, number]>(),
+      getView: () => viewRef.current,
+      getNight: () => nightRef.current,
+      getAirportIcao: () => (sceneRef.current === REGIONAL ? null : sceneRef.current),
+      getFeatures: () =>
+        sceneAirportsRef.current.find((a) => a.icao === sceneRef.current)?.features ??
+        sceneAirportsRef.current[0]?.features ??
+        [],
+      getBuildings: () => sceneBuildingsRef.current,
+      getLights: () => lightsRef.current,
+      getStands: () => liveMapRef.current[sceneRef.current]?.stands?.list ?? [],
+      getSelectedHex: () => selectedRef.current,
+      getAircraft: () => glSnapshotRef.current(),
+      // La textura de suelo GL es ESTE mismo render 2D de la capa de
+      // suelo, dibujado sobre la extension del campo de vuelo a la
+      // resolucion del plan de textura (lado largo <= 4096 px).
+      renderGroundCanvas: (night: boolean, extent: GroundExtent) => {
+        const airportsNow = sceneAirportsRef.current;
+        if (!airportsNow.length) return null;
+        const plan = texturePlan(extent);
+        const c = document.createElement("canvas");
+        c.width = plan.widthPx;
+        c.height = plan.heightPx;
+        const g = c.getContext("2d");
+        if (!g) return null;
+        const view: ViewState = {
+          cx: plan.centerX,
+          cy: plan.centerY,
+          scale: plan.ppm,
+          tilt: false,
+        };
+        drawGroundLayer(g, airportsNow, treesRef.current, view, plan.widthPx, plan.heightPx, night, false);
+        return c;
+      },
+    };
+  }
 
   const sceneIcaos = scene === REGIONAL ? REGIONAL_ICAOS : [scene];
   const frameIcao = scene === REGIONAL ? "KIAD" : scene;
@@ -775,18 +852,31 @@ export default function App() {
       const nowMs = performance.now();
       let state = collectionRef.current;
       let changed = false;
-      for (const t of tracksRef.current.values()) {
-        const a = t.data;
-        const [gx, gy] = worldToScreen(t.curr[0], t.curr[1], view, W, H);
-        const raise = view.tilt ? altitudeRaisePx(a.altFt, a.ground) : 0;
-        if (!isSeenCandidate({ effScale: eff, sx: gx, sy: gy - raise, W, H })) continue;
+      const consider = (a: SourcedAircraft, sx: number, sy: number) => {
+        if (!isSeenCandidate({ effScale: eff, sx, sy, W, H })) return;
         const liv = resolveLivery(a.callsign, a.reg);
-        if (liv.id === "PLAIN") continue;
+        if (liv.id === "PLAIN") return;
         const last = seenCountedRef.current.get(liv.id) ?? 0;
-        if (state[liv.id] && nowMs - last < 10 * 60 * 1000) continue;
+        if (state[liv.id] && nowMs - last < 10 * 60 * 1000) return;
         seenCountedRef.current.set(liv.id, nowMs);
         state = markSeen(state, liv.id, a.reg, new Date().toISOString()).state;
         changed = true;
+      };
+      if (glActiveRef.current && glBridgeRef.current) {
+        // Fase 5: en WebGL la posicion en pantalla sale de las anclas
+        // proyectadas por el renderer 3D; la regla (isSeenCandidate) es
+        // la misma de la Fase 4.
+        for (const [hex, [sx, sy]] of glBridgeRef.current.anchors) {
+          const t = tracksRef.current.get(hex);
+          if (t) consider(t.data, sx, sy);
+        }
+      } else {
+        for (const t of tracksRef.current.values()) {
+          const a = t.data;
+          const [gx, gy] = worldToScreen(t.curr[0], t.curr[1], view, W, H);
+          const raise = view.tilt ? altitudeRaisePx(a.altFt, a.ground) : 0;
+          consider(a, gx, gy - raise);
+        }
       }
       if (changed) {
         setCollection(state);
@@ -1067,6 +1157,11 @@ export default function App() {
           view.cy = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
         }
       }
+
+      // Fase 5: con el renderer WebGL activo, este loop solo mantiene el
+      // centrado de seguir/TV sobre viewRef (estado compartido con GL) y
+      // no dibuja el canvas 2D, que queda tapado por el canvas GL.
+      if (glActiveRef.current) return;
 
       const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
       const effS = effScaleOf(view);
@@ -1359,7 +1454,11 @@ export default function App() {
       // posicion de suelo.
       let best: string | null = null;
       let bestDist = 26;
-      for (const [hex, [sx, sy]] of anchorsRef.current) {
+      // En modo WebGL las anclas las escribe el renderer 3D (posicion
+      // proyectada del modelo); en 2D, el pase ordenado de la Fase 4.
+      const anchorMap =
+        glActiveRef.current && glBridgeRef.current ? glBridgeRef.current.anchors : anchorsRef.current;
+      for (const [hex, [sx, sy]] of anchorMap) {
         const dist = Math.hypot(sx - e.clientX, sy - e.clientY);
         if (dist < bestDist) { bestDist = dist; best = hex; }
       }
@@ -1438,6 +1537,15 @@ export default function App() {
   return (
     <>
       <canvas ref={canvasRef} className="map" />
+      {glEnabled && glBridgeRef.current && (
+        <GlView bridge={glBridgeRef.current} onStatus={setGlStatus} />
+      )}
+      {glEnabled && glStatus === "failed" && !glNoteDismissed && (
+        <div className="gl-note">
+          <span>WebGL no disponible, vista clásica</span>
+          <button onClick={() => setGlNoteDismissed(true)} aria-label="Cerrar aviso">×</button>
+        </div>
+      )}
       {!tvMode && (
         <div className="panel">
           <h1>Aeropuertitos</h1>
@@ -1479,6 +1587,12 @@ export default function App() {
             <button className={tilt ? "on" : ""} onClick={() => setTilt(true)}>Inclinada</button>
             <button className={!tilt ? "on" : ""} onClick={() => setTilt(false)}>Cenital</button>
           </div>
+          {tilt && scene !== REGIONAL && glStatus === "ready" && (
+            <p className="sub" style={{ margin: "0 0 6px" }}>Inclinada en 3D (WebGL): modelos por tipo, liveries con textura y jet bridges por puerta.</p>
+          )}
+          {tilt && scene !== REGIONAL && glStatus === "failed" && (
+            <p className="sub" style={{ margin: "0 0 6px" }}>WebGL no disponible en este navegador: inclinada en 2D clásico.</p>
+          )}
           <select value={mode} onChange={(e) => setMode(e.target.value as "auto" | "dia" | "noche")} aria-label="Modo dia/noche">
             <option value="auto">Automático ({night ? "noche" : "día"} en {focusCfg?.iata ?? ""})</option>
             <option value="dia">Día</option>
