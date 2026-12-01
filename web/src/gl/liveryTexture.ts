@@ -61,6 +61,85 @@ export function windowsAcross(lengthM: number, pitchM = 0.76, cap = 90): number 
   return Math.max(8, Math.min(cap, Math.round(usable / Math.max(0.3, pitchM))));
 }
 
+// Patron determinista de ventanillas ENCENDIDAS de noche (Fase 10):
+// misma semilla (matricula; si no hay, la livery), mismo patron,
+// siempre. No es un sorteo ventanilla a ventanilla: las luces de cabina
+// van por grupos (secciones de cabina encendidas o a oscuras), asi que
+// el generador alterna rachas con probabilidad de corte ~0,22 y despues
+// corrige los extremos para que la fraccion encendida quede en una
+// banda realista (nunca todas, nunca ninguna).
+export function litWindowPattern(seed: string, count: number): boolean[] {
+  if (count <= 0) return [];
+  let h = 2166136261; // FNV-1a, igual que phaseForId
+  const s = (seed ?? "").toUpperCase();
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let state = h >>> 0;
+  const next = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  const out: boolean[] = [];
+  let lit = next() > 0.4;
+  for (let i = 0; i < count; i++) {
+    if (next() < 0.22) lit = !lit;
+    out.push(lit);
+  }
+  let litCount = out.reduce((a, b) => a + (b ? 1 : 0), 0);
+  if (count >= 8) {
+    if (litCount > count * 0.85) {
+      for (let i = 0; i < count && litCount > count * 0.7; i += 2) {
+        if (out[i]) { out[i] = false; litCount--; }
+      }
+    }
+    if (litCount < count * 0.2) {
+      for (let i = 0; i < count && litCount < count * 0.4; i += 2) {
+        if (!out[i]) { out[i] = true; litCount++; }
+      }
+    }
+  }
+  return out;
+}
+
+// Canvas emisivo nocturno (Fase 10): negro puro con las ventanillas
+// encendidas en calido, en el MISMO espacio logico 1024x256 de la
+// textura lateral, asi el mapa emisivo cae exactamente sobre las
+// ventanillas diurnas. Resolucion fisica mitad que el FULL diurno: el
+// brillo no necesita mas. Los cargueros quedan negros (sin cabina).
+export function makeNightCanvas(
+  livery: Livery,
+  opts: LiveryTextureOpts & { lengthM: number }
+): HTMLCanvasElement {
+  const [c, ctx] = makeCanvas(1024, 256);
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, 1024, 256);
+  if (opts.cargo) return c;
+  const seed = (opts.reg ?? "").toUpperCase() || livery.id;
+  const n = windowsAcross(opts.lengthM, opts.windowPitchM ?? 0.76, 120);
+  const x0 = 150;
+  const x1 = 868;
+  const drawRow = (pattern: boolean[], winY: number, w: number, hgt: number, r: number) => {
+    for (let i = 0; i < n; i++) {
+      if (!pattern[i]) continue;
+      const x = x0 + ((x1 - x0) * i) / Math.max(1, n - 1);
+      // Halo suave + nucleo calido con variacion leve por ventanilla.
+      ctx.fillStyle = "rgba(255,166,88,0.28)";
+      roundRect(ctx, x - 2, winY - 2, w + 4, hgt + 4, r + 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(255,${178 + ((i * 37) % 22)},110,0.96)`;
+      roundRect(ctx, x, winY, w, hgt, r);
+      ctx.fill();
+    }
+  };
+  drawRow(litWindowPattern(seed, n), 92, 10, 15, 4);
+  if ((opts.deckRows ?? 1) >= 2) {
+    drawRow(litWindowPattern(`${seed}#upper`, n), 92 - 38, 8, 11, 3);
+  }
+  return c;
+}
+
 function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement("canvas");
   c.width = w;
@@ -375,11 +454,19 @@ export interface LiveryTextures {
   tail: THREE.CanvasTexture;
 }
 
+// Tope de la cache de emisivos nocturnos (Fase 10): la clave incluye
+// la matricula, asi que sin tope crecería con cada avion distinto que
+// pasa por la escena. Al superarlo se libera la mas vieja (FIFO); si
+// un material la sigue referenciando, three la vuelve a subir desde el
+// canvas al reusarla.
+export const NIGHT_CACHE_CAP = 48;
+
 // Cache de texturas por clave de livery + LOD: las variantes FULL (2048)
 // solo se generan cuando un avion en FULL las pide; todas se liberan
 // con disposeAll al cambiar de aeropuerto.
 export class LiveryTextureCache {
   private map = new Map<string, LiveryTextures>();
+  private nightMap = new Map<string, THREE.CanvasTexture>();
 
   get(livery: Livery, opts: LiveryTextureOpts & { lengthM: number }): LiveryTextures {
     const key = liveryTextureKey(livery, opts);
@@ -397,8 +484,32 @@ export class LiveryTextureCache {
     return out;
   }
 
+  // Emisivo nocturno por avion (Fase 10): la semilla es la matricula
+  // (o la livery si no hay), asi dos aviones de la misma aerolinea no
+  // comparten patron de ventanillas encendidas.
+  getNight(livery: Livery, opts: LiveryTextureOpts & { lengthM: number }): THREE.CanvasTexture {
+    const seed = (opts.reg ?? "").toUpperCase() || livery.id;
+    const key = `${liveryTextureKey(livery, opts)}|night|${seed}`;
+    const hit = this.nightMap.get(key);
+    if (hit) return hit;
+    const tex = new THREE.CanvasTexture(makeNightCanvas(livery, opts));
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    this.nightMap.set(key, tex);
+    if (this.nightMap.size > NIGHT_CACHE_CAP) {
+      const oldest = this.nightMap.keys().next().value as string;
+      this.nightMap.get(oldest)?.dispose();
+      this.nightMap.delete(oldest);
+    }
+    return tex;
+  }
+
   get size(): number {
     return this.map.size;
+  }
+
+  get nightSize(): number {
+    return this.nightMap.size;
   }
 
   disposeAll(): void {
@@ -407,5 +518,7 @@ export class LiveryTextureCache {
       t.tail.dispose();
     }
     this.map.clear();
+    for (const t of this.nightMap.values()) t.dispose();
+    this.nightMap.clear();
   }
 }

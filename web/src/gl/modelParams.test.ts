@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { geometryKey, modelParams, surfaceFinish } from "./modelParams";
+import { GEOMETRY_SEGMENTS, geometryKey, modelParams, surfaceFinish } from "./modelParams";
 
 describe("modelParams", () => {
   it("widebody de 4 motores: B748 con motores alares", () => {
@@ -155,6 +155,20 @@ describe("perfiles de familia (Fase 8.1)", () => {
     expect(p.profile.id).toBe("genericWide");
     expect(p.winglet).toBeTruthy();
     expect(p.engineRadius).toBeGreaterThan(0);
+  });
+});
+
+describe("GEOMETRY_SEGMENTS (Fase 10)", () => {
+  it("FULL es mas rico que SIMPLE en toda primitiva curva", () => {
+    expect(GEOMETRY_SEGMENTS.full.fuselageRadial).toBeGreaterThan(GEOMETRY_SEGMENTS.simple.fuselageRadial);
+    expect(GEOMETRY_SEGMENTS.full.engineRadial).toBeGreaterThan(GEOMETRY_SEGMENTS.simple.engineRadial);
+    expect(GEOMETRY_SEGMENTS.full.intakeRadial).toBeGreaterThan(GEOMETRY_SEGMENTS.simple.intakeRadial);
+    expect(GEOMETRY_SEGMENTS.full.propRadial).toBeGreaterThan(GEOMETRY_SEGMENTS.simple.propRadial);
+  });
+
+  it("SIMPLE conserva los valores historicos de la Fase 5", () => {
+    expect(GEOMETRY_SEGMENTS.simple.fuselageRadial).toBe(20);
+    expect(GEOMETRY_SEGMENTS.simple.engineRadial).toBe(12);
   });
 });
 

@@ -303,7 +303,33 @@ La vista inclinada 3D dejó de ser una foto fija norte arriba: la cámara orbita
 - **Pan y zoom anclado** con WebGL usan la inversa de la proyección de órbita (`panDeltaOrbit` / `zoomAtPointOrbit`), para que el punto bajo el cursor o los dedos no se mueva al zoomear girado. Anclas de aviones, picking por raycast y puentes/lounges/vehículos son 3D o proyecciones de la cámara: funcionan igual con cualquier órbita.
 - **Defensivo**: el renderer sanea la órbita en cada frame (`sanitizeOrbit`); cualquier valor fuera de rango o error en la lectura cae al default (0°, 0,55), nunca a una vista rota.
 
-## Ideas siguientes
+## Fase 10 (hecha): modelos 3D, segunda vuelta de fidelidad, y luces del aeródromo estándar
 
+Dos frentes: los modelos FULL se acercan más al avión real de cerca, y la iluminación del campo deja el brillo genérico de las Fases 2/5 por el sistema estándar por cabecera. Todo lo nuevo es del LOD FULL y respeta el selector de tamaño de aviones (Real/Grande/Extra): el tren, los detalles y las helices viven dentro del grupo del modelo, así que escalan con él. Si el armado FULL de un avión falla, cae al modelo SIMPLE de siempre (nunca falta el avión). LOD, topes e histéresis no cambian; el motor 2D no se tocó salvo por las luces.
+
+### Modelos (web/src/gl/aircraftModel.ts, reglas puras en web/src/gl/modelDetails.ts)
+
+- **Geometría suave**: el torno del fuselaje FULL sube a 44 segmentos radiales y 19 estaciones de largo (`GEOMETRY_SEGMENTS` en `modelParams.ts`, la única fuente que lee el constructor), las góndolas a 28. El ala lleva **diedro real horneado** (5°, el estabilizador 6°) en vez de la rotación del armado, con **carenado de raíz** que funde el cajón alar con la panza; motores, winglets y luces de punta suben a la altura local del ala. La deriva gana un borde de ataque **curvo** (cuadrática convexa, con la aleta dorsal fundida en curva). Estimación: ~4.500 triángulos por modelo FULL (tope de 25 simultáneos en Alta).
+- **Tren de aterrizaje** (solo FULL): morro con ruedas gemelas, principales de un eje en angostos/regionales y **bogies de dos ejes** en widebody, más los bogies de fuselaje del 747/A380. Regla pura `gearVisible`: visible en tierra o por debajo de **1.500 ft**; arriba se asume retraído (sin dato de altitud, se muestra). Las ruedas tocan el suelo y el fuselaje queda a la altura de siempre. Los radios de rueda por familia y la tabla de tipos con tren de fuselaje viven en `modelDetails.ts` (`MAIN_WHEEL_RADIUS`, `BODY_GEAR_TYPES`): son las perillas de ajuste.
+- **Ventanillas encendidas de noche** (solo FULL): mapa emisivo cálido generado con la textura lateral (`makeNightCanvas` en `liveryTexture.ts`), con patrón determinista por matrícula (`litWindowPattern`: rachas de cabina encendida/apagada, fracción siempre parcial). De día la intensidad es 0 y el avión se ve igual que antes; en Baja no hay emisivo (SIMPLE no lo lleva). Cache de emisivos con tope FIFO de 48.
+- **Turbohélices**: disco con textura de velo y manchas de pala cuando el avión vuela o rueda (> 1 kt), y **palas quietas en cruz** con puntas amarillas cuando está estacionado. Con los datos ADS-B no se distingue "en puerta con motores encendidos" de "frío" (la baliza de la app está siempre activa), así que estacionado = frío: es la regla documentada de `propMode`.
+- **Detalles chicos**: disco del **fan** con aspas radiales y **cono spinner** en cada admisión, **pilón** entre góndola y ala, escape del **APU** en el cono de cola y tres **antenas** sobre la corona. Materiales de banda y fuselaje con acabado más satinado (roughness 0,36 y envMapIntensity 0,55/0,65), sin asignaciones por frame.
+
+### Luces del aeródromo (web/src/airfieldLights.ts, puro y testeado)
+
+La lista se calcula por cabecera desde la geometría OSM y el NASR ya cargado (qué cabecera física es cada designador se resuelve por rumbo), y la consumen los dos motores sin duplicar: puntos 3D sobre los tiles en WebGL, puntos con halo en el 2D. Reemplaza los puntos NASR anteriores y el trazo verde genérico sobre todas las taxiways.
+
+- **Borde de pista** cada 60 m: blanco, **amarillo en los últimos 600 m de cada extremo** (las luminarias reales son bicolor; sin un sentido único en el mapa, la zona de precaución va en ambos).
+- **Umbral verde** a través en cada cabecera y **fin de pista rojo** 4 m adentro, en ambos extremos.
+- **Centerline** cada 15 m (solo si NASR la declara): blanca, **roja alternada** cuando quedan 900-300 m y **roja plena** en los últimos 300 m, reflejado en ambos extremos.
+- **TDZ**: barretas blancas de 3 luces por lado cada 30 m en los primeros 900 m, **solo en las cabeceras con `tdz` en NASR** (en IAD: 01C, 19C, 01L, 19R, 01R y 12; la 19L no tiene).
+- **ALS** por cabecera según el código NASR: barretas blancas hasta 720 m hacia afuera (ALSF cada 30 m; MALSR/MALSF cada 60 m con barras fijas hasta 420 m y destelladores hasta 720 m), barra transversal a 300 m, **filas laterales rojas en los últimos 300 m solo en ALSF-2**, y **destelladores secuenciados** (el "rabbit": función pura `rabbitIntensity`, ciclo de 1 s corriendo hacia el umbral; en WebGL se anima, en Baja quedan fijos, en 2D se dibujan tenues y estáticos). NASR no publica REIL en APT_RWY_END, así que no hay REIL. En IAD deciden NASR: ALSF2 en 19C, 01L, 19R, 01R y 19L; MALSR en 01C y 12; la 30 no tiene ALS. En DCA: ALSF2 en la 01 y MALSF en la 19.
+- **PAPI**: 4 cajas emisivas junto a cada cabecera con VGSI NASR (P4L/P4R en IAD y DCA; un VASI se dibujaría igual, simplificado), a 300 m del umbral del lado del código, con la indicación fija representativa de senda correcta: 2 rojas cercanas y 2 blancas lejanas.
+- **Taxiways**: centerline **verde** cada 30 m y borde **azul** cada 60 m **solo sobre las taxiways con nombre** (ref OSM, las rutas principales). Luces de guardia de pista en puntos de espera: fuera de esta fase (el grafo de taxi vive en el servidor).
+- **Día**: luces apagadas en ambos motores (regla simple: en VMC diurno las luces están apagadas; sin dato de torre, día = apagadas). La textura de suelo diurna no cambia.
+- **Conteos**: IAD **7.304** puntos (borde 440, centerline 872, TDZ 1.080, ALS 754 + 100 laterales rojas, 144 destelladores, 32 PAPI, taxiways 3.770) y DCA **1.535**. En WebGL son dos draw calls de puntos más las cajas PAPI fusionadas; el costo por frame del rabbit es un float por destellador.
+
+## Fase 11 (siguiente): escena Regional en WebGL
+
+- La escena Regional (IAD + DCA en un mismo mapa) pasa al motor WebGL con la misma cámara libre, modelos y luces de la vista individual. Hoy es 2D.
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).
-- Escena Regional también en WebGL (hoy es 2D; la cámara libre es solo de la vista de un aeropuerto).

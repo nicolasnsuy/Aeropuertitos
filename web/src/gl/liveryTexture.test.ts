@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveLivery } from "../liveries";
-import { liveryTextureKey, windowsAcross } from "./liveryTexture";
+import { litWindowPattern, liveryTextureKey, windowsAcross } from "./liveryTexture";
 
 describe("liveryTextureKey", () => {
   it("la livery estandar comparte textura entre matriculas", () => {
@@ -47,6 +47,33 @@ describe("windowsAcross", () => {
   it("el paso del perfil cambia la cuenta (787 mas espaciado que A320)", () => {
     expect(windowsAcross(60, 0.81)).toBeLessThan(windowsAcross(60, 0.76));
     expect(windowsAcross(60, 0.66)).toBeGreaterThan(windowsAcross(60, 0.76));
+  });
+});
+
+describe("litWindowPattern (Fase 10)", () => {
+  it("determinista: misma matricula, mismo patron", () => {
+    expect(litWindowPattern("N12345", 60)).toEqual(litWindowPattern("N12345", 60));
+    expect(litWindowPattern("n12345", 60)).toEqual(litWindowPattern("N12345", 60));
+  });
+
+  it("parcial: ni todas encendidas ni todas apagadas, fraccion realista", () => {
+    for (const seed of ["N12345", "N99999", "N500WR", "D-AIXA", "ual-default"]) {
+      const pat = litWindowPattern(seed, 60);
+      const lit = pat.filter(Boolean).length;
+      expect(lit).toBeGreaterThan(0);
+      expect(lit).toBeLessThan(60);
+      expect(lit / 60).toBeGreaterThanOrEqual(0.15);
+      expect(lit / 60).toBeLessThanOrEqual(0.9);
+    }
+  });
+
+  it("matriculas distintas dan patrones distintos", () => {
+    expect(litWindowPattern("N12345", 60)).not.toEqual(litWindowPattern("N99999", 60));
+  });
+
+  it("casos borde: cero o pocas ventanillas no rompen", () => {
+    expect(litWindowPattern("N1", 0)).toEqual([]);
+    expect(litWindowPattern("N1", 3).length).toBe(3);
   });
 });
 

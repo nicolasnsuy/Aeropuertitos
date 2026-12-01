@@ -13,7 +13,8 @@
 //  - AVIONES: modelos procedurales por tipo (aircraftModel.ts) con
 //    texturas de livery generadas (liveryTexture.ts).
 //  - JET BRIDGES por puerta (jetBridge.ts) cuando un avion esta parado.
-//  - Luces NASR como puntos emisivos de noche.
+//  - Luces del aerodromo estandar por cabecera (airfieldLights.ts)
+//    como puntos 3D de noche, con el rabbit ALS animado y cajas PAPI.
 //
 // Camara ortografica con elevacion asin(0,55): la compresion vertical de
 // la pantalla es exactamente TILT_FACTOR, asi que el encuadre coincide
@@ -63,8 +64,10 @@ import {
   disposeAircraftCaches,
   disposeAircraftLights,
   liveryMaterials,
+  setNightWindows,
   type AircraftLights,
 } from "./aircraftModel";
+import { gearVisible, propMode } from "./modelDetails";
 import { resolveLods, type Lod, type LodItem } from "./lod";
 import {
   beaconIntensity,
@@ -82,6 +85,7 @@ import {
 } from "./jetBridge";
 import { createLoungeFleet, type LoungeFleet } from "../lounges";
 import { LoungeLayer, ServiceLayer, VansLayer } from "./vehicles";
+import { rabbitIntensity, type AirfieldLight } from "../airfieldLights";
 
 export interface GlAircraftState {
   hex: string;
@@ -108,7 +112,7 @@ export interface GlBridge {
   getAirportIcao(): string | null;
   getFeatures(): GeoFeature[];
   getBuildings(): PrecompBuilding[];
-  getLights(): { x: number; y: number; c: string; r: number }[];
+  getLights(): AirfieldLight[];
   getStands(): StandInfo[];
   getSelectedHex(): string | null;
   getAircraft(): GlAircraftState[];
@@ -147,6 +151,10 @@ interface AircraftNode {
   outer: THREE.Group;
   inner: THREE.Group;
   props: THREE.Object3D[];
+  // Fase 10: tren FULL (se muestra/oculta por la regla de altitud) y
+  // palas de helice quietas de los turbohelices FULL.
+  gear: THREE.Group | null;
+  propBlades: THREE.Object3D[];
   paramsKey: string;
   heading: number;
   bank: number;
@@ -222,6 +230,12 @@ export class GlRenderer {
   private wallMat = new THREE.MeshStandardMaterial({ color: "#b3aa97", roughness: 0.95 });
   private speckleTex: THREE.Texture | null = null;
   private lightsPoints: THREE.Points | null = null;
+  // Fase 10: destelladores ALS secuenciados (puntos con color animado
+  // por frame) y cajas PAPI (geometria fusionada con colores por
+  // unidad), separados de los puntos estaticos.
+  private flasherPoints: THREE.Points | null = null;
+  private flasherData: { seq: number; total: number }[] = [];
+  private papiMesh: THREE.Mesh | null = null;
   private ring: THREE.Mesh;
   private aircraft = new Map<string, AircraftNode>();
   private bridges = new Map<string, BridgeNode>();
@@ -513,6 +527,9 @@ export class GlRenderer {
     if (sig === this.sceneSig) return;
     this.sceneSig = sig;
     this.night = night;
+    // Fase 10: ventanillas encendidas de los modelos FULL al caer la
+    // noche (intensidad del emisivo en los materiales de banda).
+    setNightWindows(night);
     // Fase 8.3: la capa de vehiculos es por aeropuerto (los lounges
     // son solo de IAD): se descarta solo cuando cambia el aeropuerto,
     // no con la paleta dia/noche (eso resetearia los tiempos de
@@ -759,38 +776,112 @@ export class GlRenderer {
     void night;
   }
 
-  private buildLights(lights: { x: number; y: number; c: string; r: number }[]): void {
+  // Luces del aerodromo (Fase 10): la lista sale de airfieldLights.ts
+  // (sistema estandar por cabecera). Tres objetos: puntos estaticos
+  // (borde, centerline, umbrales, TDZ, barras ALS, taxiways), puntos
+  // destelladores ALS con el color animado por frame (el "rabbit") y
+  // las cajas PAPI fusionadas. Todo cuelga sobre los tiles de suelo
+  // (puntos 3D en el mundo, no pintados en la textura), visible solo
+  // de noche.
+  private buildLights(lights: AirfieldLight[]): void {
     if (this.lightsPoints) {
       this.scene.remove(this.lightsPoints);
       this.lightsPoints.geometry.dispose();
       (this.lightsPoints.material as THREE.Material).dispose();
       this.lightsPoints = null;
     }
+    if (this.flasherPoints) {
+      this.scene.remove(this.flasherPoints);
+      this.flasherPoints.geometry.dispose();
+      (this.flasherPoints.material as THREE.Material).dispose();
+      this.flasherPoints = null;
+      this.flasherData = [];
+    }
+    if (this.papiMesh) {
+      this.scene.remove(this.papiMesh);
+      this.papiMesh.geometry.dispose();
+      (this.papiMesh.material as THREE.Material).dispose();
+      this.papiMesh = null;
+    }
     if (!lights.length) return;
-    const pos = new Float32Array(lights.length * 3);
-    const col = new Float32Array(lights.length * 3);
+    const statics = lights.filter((l) => l.kind !== "flasher" && l.kind !== "papi");
+    const flashers = lights.filter((l) => l.kind === "flasher");
+    const papis = lights.filter((l) => l.kind === "papi");
     const c = new THREE.Color();
-    lights.forEach((p, i) => {
-      pos[i * 3] = p.x;
-      pos[i * 3 + 1] = 1.4;
-      pos[i * 3 + 2] = -p.y;
-      c.set(p.c);
-      col[i * 3] = c.r;
-      col[i * 3 + 1] = c.g;
-      col[i * 3 + 2] = c.b;
-    });
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
-    const mat = new THREE.PointsMaterial({
-      size: 6, sizeAttenuation: false, vertexColors: true,
-      transparent: true, opacity: 0.95,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    });
-    const points = new THREE.Points(geo, mat);
-    points.visible = this.night;
-    this.scene.add(points);
-    this.lightsPoints = points;
+    const makePoints = (list: AirfieldLight[], size: number, y: number): THREE.Points => {
+      const pos = new Float32Array(list.length * 3);
+      const col = new Float32Array(list.length * 3);
+      list.forEach((p, i) => {
+        pos[i * 3] = p.x;
+        pos[i * 3 + 1] = y;
+        pos[i * 3 + 2] = -p.y;
+        c.set(p.c);
+        col[i * 3] = c.r;
+        col[i * 3 + 1] = c.g;
+        col[i * 3 + 2] = c.b;
+      });
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+      const mat = new THREE.PointsMaterial({
+        size, sizeAttenuation: false, vertexColors: true,
+        transparent: true, opacity: 0.95,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const points = new THREE.Points(geo, mat);
+      points.visible = this.night;
+      this.scene.add(points);
+      return points;
+    };
+    if (statics.length) this.lightsPoints = makePoints(statics, 6, 1.4);
+    if (flashers.length) {
+      this.flasherPoints = makePoints(flashers, 8, 2.1);
+      this.flasherData = flashers.map((f) => ({ seq: f.seq ?? 0, total: f.seqTotal ?? 1 }));
+    }
+    if (papis.length) {
+      const boxes: THREE.BufferGeometry[] = [];
+      for (const p of papis) {
+        const box = new THREE.BoxGeometry(2.4, 1.1, 1.1);
+        c.set(p.c);
+        const n = box.getAttribute("position").count;
+        const colArr = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          colArr[i * 3] = c.r;
+          colArr[i * 3 + 1] = c.g;
+          colArr[i * 3 + 2] = c.b;
+        }
+        box.setAttribute("color", new THREE.BufferAttribute(colArr, 3));
+        box.translate(p.x, 0.9, -p.y);
+        boxes.push(box);
+      }
+      const merged = mergeGeometries(boxes);
+      for (const b of boxes) b.dispose();
+      if (merged) {
+        const mesh = new THREE.Mesh(
+          merged,
+          new THREE.MeshBasicMaterial({ vertexColors: true })
+        );
+        mesh.visible = this.night;
+        this.scene.add(mesh);
+        this.papiMesh = mesh;
+      }
+    }
+  }
+
+  // Destelladores ALS por frame (Fase 10): el color de cada punto es
+  // blanco por su intensidad en la secuencia (rabbitIntensity, pura).
+  // Sin animacion (escalon Baja, que apaga `strobes`) quedan fijos a
+  // intensidad media. Costo: un float por destellador y frame.
+  private updateFlashers(tSec: number): void {
+    if (!this.flasherPoints || !this.night) return;
+    const attr = this.flasherPoints.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const animate = this.bridge.getQuality().strobes;
+    for (let i = 0; i < this.flasherData.length; i++) {
+      const d = this.flasherData[i];
+      const v = animate ? 0.05 + 0.95 * rabbitIntensity(d.seq, d.total, tSec) : 0.8;
+      attr.setXYZ(i, v, v, v);
+    }
+    attr.needsUpdate = true;
   }
 
   private applyPalette(night: boolean): void {
@@ -811,6 +902,8 @@ export class GlRenderer {
     this.sun.intensity = night ? 0.25 : 2.4;
     this.sun.color.set(night ? "#a8c0e8" : "#fff2dd");
     if (this.lightsPoints) this.lightsPoints.visible = night;
+    if (this.flasherPoints) this.flasherPoints.visible = night;
+    if (this.papiMesh) this.papiMesh.visible = night;
   }
 
   // Textura de ventanitas encendidas para las paredes de noche: canvas
@@ -1080,6 +1173,7 @@ export class GlRenderer {
     byHex.clear();
     for (const a of snapshot) byHex.set(a.hex, a);
     this.updateAircraft(snapshot, dt, nowMs);
+    this.updateFlashers(nowMs / 1000);
     this.updateBridges(dt, nowMs, this.bridge.getStands(), byHex);
     this.updateVehicles(dt, nowMs, byHex, view);
     this.updateRing(byHex);
@@ -1244,7 +1338,7 @@ export class GlRenderer {
         outer.add(inner);
         this.scene.add(outer);
         node = {
-          outer, inner, props: built.props, paramsKey: key,
+          outer, inner, props: built.props, gear: built.gear, propBlades: built.propBlades, paramsKey: key,
           heading: ac.headingDeg ?? 0, bank: 0, pitch: 0, lastSeenAt: nowMs,
           lod, phase: phaseForId(ac.hex), lights: built.lights,
           sizeF: 0, // se aplica abajo, junto con el resto del frame
@@ -1291,7 +1385,16 @@ export class GlRenderer {
       // derecha (+Z local) hacia abajo = rotacion +X en el grupo interno.
       node.inner.rotation.x = (node.bank * Math.PI) / 180;
       node.inner.rotation.z = (node.pitch * Math.PI) / 180;
-      for (const prop of node.props) prop.rotation.x += dt * 42;
+      // Fase 10: tren visible en tierra o bajo (< 1.500 ft); arriba se
+      // asume retraido. Turbohelices FULL: disco girando en movimiento
+      // o en el aire, palas quietas en puerta (propMode).
+      if (node.gear) node.gear.visible = gearVisible(ac.ground, ac.altFt);
+      if (node.propBlades.length > 0) {
+        const spinning = propMode(params.propellers, ac.ground, ac.speedKt) === "spin";
+        for (const d of node.props) d.visible = spinning;
+        for (const b of node.propBlades) b.visible = !spinning;
+      }
+      for (const prop of node.props) if (prop.visible) prop.rotation.x += dt * 42;
     }
     for (const [hex, node] of [...this.aircraft]) {
       if (!seen.has(hex)) {

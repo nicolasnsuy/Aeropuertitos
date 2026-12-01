@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, TaxiRouteData } from "./types";
 import { airlineForCallsign } from "./airlines";
+import { buildAirfieldLights, type AirfieldLight } from "./airfieldLights";
 import {
   TILT_FACTOR,
   airportOffset,
@@ -726,7 +727,7 @@ export default function App() {
   const tvRef = useRef<{ hex: string | null; since: number }>({ hex: null, since: 0 });
   const nightRef = useRef(false);
   const routeRef = useRef<TaxiRouteData | null>(null);
-  const lightsRef = useRef<{ x: number; y: number; c: string; r: number }[]>([]);
+  const lightsRef = useRef<AirfieldLight[]>([]);
   const searchRef = useRef("");
   const tiltRef = useRef(true);
   const focusRef = useRef("KIAD");
@@ -1330,44 +1331,17 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.hex, selected?.ground, selected?.stand, selectedCtxIcao, departingKey]);
 
-  // Luces de pista precalculadas por aeropuerto de la escena (borde cada
-  // 60 m, centerline cada 15 m si NASR dice que la pista lo tiene).
+  // Luces del aerodromo precalculadas por aeropuerto de la escena
+  // (Fase 10): el sistema estandar completo por cabecera vive en
+  // airfieldLights.ts (borde con zona amarilla, umbrales, centerline
+  // con zonas rojas, TDZ, ALS con rabbit, PAPI y taxiways con nombre).
+  // La misma lista alimenta el motor 2D y el WebGL.
   const lights = useMemo(() => {
-    const pts: { x: number; y: number; c: string; r: number }[] = [];
+    const pts: AirfieldLight[] = [];
     for (const ap of sceneAirports) {
-      const nasr = nasrMap[ap.icao];
-      if (!nasr) continue;
       const geo = geoMap[ap.icao];
       if (!geo) continue;
-      const nasrByRef = new Map<string, NasrData["runways"][number]>();
-      for (const r of nasr.runways) {
-        nasrByRef.set(r.id.toUpperCase(), r);
-        nasrByRef.set(r.id.split("/").reverse().join("/").toUpperCase(), r);
-      }
-      for (const f of geo.features) {
-        if (f.kind !== "runway" || f.path.length < 2) continue;
-        const nr = f.ref ? nasrByRef.get(f.ref.toUpperCase()) : undefined;
-        const a = f.path[0];
-        const b = f.path[f.path.length - 1];
-        const dx = b[0] - a[0], dy = b[1] - a[1];
-        const len = Math.hypot(dx, dy);
-        if (len < 100) continue;
-        const ux = dx / len, uy = dy / len;
-        const nx = -uy, ny = ux;
-        const halfW = (f.width && f.width > 0 ? f.width : 45) / 2 + 3;
-        if (nr?.edgeLights) {
-          for (let d = 0; d <= len; d += 60) {
-            for (const s of [-1, 1]) {
-              pts.push({ x: a[0] + ux * d + nx * halfW * s + ap.offset[0], y: a[1] + uy * d + ny * halfW * s + ap.offset[1], c: "#ffd98a", r: 7 });
-            }
-          }
-        }
-        if (nr?.ends.some((e) => e.centerline)) {
-          for (let d = 7; d < len; d += 15) {
-            pts.push({ x: a[0] + ux * d + ap.offset[0], y: a[1] + uy * d + ap.offset[1], c: "#ffffff", r: 5 });
-          }
-        }
-      }
+      pts.push(...buildAirfieldLights(geo.features, nasrMap[ap.icao] ?? null, ap.offset));
     }
     return pts;
   }, [sceneAirports, nasrMap, geoMap]);
@@ -1617,36 +1591,27 @@ export default function App() {
         ctx.fillRect(0, 0, W, H);
       }
 
-      // De noche: brillo verde SUTIL de centerline de taxiways y luces
-      // NASR. Fix Fase 4: en la Fase 3 el brillo se trazaba por frame sobre
-      // TODAS las taxiways, sin umbral de zoom y con ancho fijo, y el
-      // smearing del cache lo acumulaba hasta tapar el campo de verde.
-      // Ahora: solo con zoom efectivo suficiente, linea fina con tope en
-      // px y alpha bajo, como el look nocturno aprobado de la Fase 2.
-      if (isNight && effS >= 0.045) {
-        ctx.save();
-        ctx.strokeStyle = "rgba(64, 255, 170, 0.15)";
-        ctx.lineWidth = Math.max(1, Math.min(2.5, 9 * effS));
-        ctx.lineCap = "round";
-        for (const ap of sceneAirportsRef.current) {
-          for (const f of ap.features) {
-            if (f.kind !== "taxiway" || f.polygon) continue;
-            tracePath(ctx, f.path, toScreen);
-            ctx.stroke();
-          }
-        }
-        ctx.restore();
-      }
+      // De noche: las luces del aerodromo de airfieldLights.ts (la
+      // MISMA lista que el WebGL). La Fase 10 retiro el trazo verde
+      // generico sobre todas las taxiways de las Fases 3/4: ahora el
+      // centerline de taxiway son los puntos verdes reglamentarios
+      // sobre las taxiways con nombre, sin doble dibujo. Los
+      // destelladores ALS se dibujan estaticos y tenues (el rabbit
+      // animado es solo del WebGL).
       if (isNight && effS >= 0.04) {
         ctx.save();
         for (const p of lightsRef.current) {
           const [sx, sy] = toScreen(p.x, p.y);
           if (sx < -20 || sy < -20 || sx > W + 20 || sy > H + 20) continue;
           const r = Math.max(1.2, Math.min(3.4, p.r * effS));
-          ctx.globalAlpha = 0.18;
           ctx.fillStyle = p.c;
-          ctx.beginPath(); ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2); ctx.fill();
-          ctx.globalAlpha = 0.9;
+          // Halo solo en luces de pista/aproximacion: las de taxiway
+          // son miles y en 2D alcanza con el punto (costo por frame).
+          if (p.kind !== "twyCenter" && p.kind !== "twyEdge") {
+            ctx.globalAlpha = 0.18;
+            ctx.beginPath(); ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.globalAlpha = p.kind === "flasher" ? 0.35 : 0.9;
           ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
         }
         ctx.restore();
@@ -2378,7 +2343,7 @@ export default function App() {
             <option value="dia">Día</option>
             <option value="noche">Noche</option>
           </select>
-          {night && focusNasr && <p className="sub">Luces de pista según FAA NASR: borde {focusNasr.runways[0]?.edgeLights ?? ""} y centerline donde la pista lo tiene.</p>}
+          {night && focusNasr && <p className="sub">Luces del aeródromo según FAA NASR y el estándar: borde con zona amarilla final, centerline con aviso rojo, TDZ, aproximación con destelladores secuenciados, PAPI y centerline verde de taxiways con nombre.</p>}
 
           <h2>Rendimiento</h2>
           <div className="row"><span>Calidad</span></div>

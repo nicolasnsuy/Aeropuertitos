@@ -389,6 +389,17 @@ export function modelParams(
   };
 }
 
+// Riqueza de geometria por LOD (Fase 10): cantidad de segmentos de las
+// primitivas curvas del constructor. FULL sube el fuselaje a 44
+// segmentos radiales y ~19 estaciones de largo (silueta suave, sin el
+// facetado de la Fase 8.1); SIMPLE conserva los valores historicos de
+// la Fase 5. El constructor (aircraftModel.ts) lee SOLO de aca, asi el
+// test puede garantizar FULL > SIMPLE sin construir geometrias.
+export const GEOMETRY_SEGMENTS = {
+  full: { fuselageRadial: 44, engineRadial: 28, intakeRadial: 28, propRadial: 32 },
+  simple: { fuselageRadial: 20, engineRadial: 12, intakeRadial: 12, propRadial: 20 },
+} as const;
+
 // Clave de cache de geometrias: dos aviones con la misma clave comparten
 // la misma geometria construida (solo cambian materiales por livery).
 // El LOD va en la clave: FULL y SIMPLE del mismo tipo coexisten.

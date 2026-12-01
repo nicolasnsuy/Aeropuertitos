@@ -24,7 +24,12 @@
 // El origen esta en el suelo, bajo el centro del fuselaje.
 import * as THREE from "three";
 import type { Livery } from "../liveries";
-import { geometryKey, surfaceFinish, type ModelParams } from "./modelParams";
+import { GEOMETRY_SEGMENTS, geometryKey, surfaceFinish, type ModelParams } from "./modelParams";
+import {
+  HSTAB_DIHEDRAL_DEG,
+  WING_DIHEDRAL_DEG,
+  gearConfigFor,
+} from "./modelDetails";
 import { LiveryTextureCache } from "./liveryTexture";
 import type { Lod } from "./lod";
 
@@ -52,16 +57,176 @@ const propMat = new THREE.MeshStandardMaterial({
   transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false,
 });
 const gearMat = new THREE.MeshStandardMaterial({ color: "#2c333a", roughness: 0.8 });
+// Fase 10: patas del tren (acero claro) y cono del fan (spinner).
+const gearStrutMat = new THREE.MeshStandardMaterial({
+  color: "#c9ced4", roughness: 0.45, metalness: 0.55,
+});
+const spinnerMat = new THREE.MeshStandardMaterial({
+  color: "#9aa2a9", roughness: 0.35, metalness: 0.6, envMapIntensity: 0.6,
+});
+
+// ---- texturas de detalle FULL (Fase 10), perezosas y compartidas ----
+// Disco del fan dentro de la admision: aspas radiales oscuras sobre
+// casi negro, con el buje claro en el centro. Una sola textura para
+// todos los motores de todos los aviones.
+let fanTexture: THREE.Texture | null = null;
+let fanMat: THREE.Material | null = null;
+function getFanMat(): THREE.Material {
+  if (fanMat) return fanMat;
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#0a0d10";
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.save();
+  ctx.translate(128, 128);
+  for (let i = 0; i < 18; i++) {
+    ctx.rotate((Math.PI * 2) / 18);
+    const g = ctx.createLinearGradient(0, -20, 0, -118);
+    g.addColorStop(0, "#454e57");
+    g.addColorStop(1, "#171c21");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(0, -72, 13, 52, 0.35, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.strokeStyle = "#59626b";
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.arc(128, 128, 122, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = "#788089";
+  ctx.beginPath();
+  ctx.arc(128, 128, 21, 0, Math.PI * 2);
+  ctx.fill();
+  fanTexture = new THREE.CanvasTexture(c);
+  fanTexture.colorSpace = THREE.SRGBColorSpace;
+  fanMat = new THREE.MeshStandardMaterial({
+    map: fanTexture, roughness: 0.5, metalness: 0.5,
+  });
+  return fanMat;
+}
+
+// Disco de helice girando (Fase 10): velo translucido con dos manchas
+// de pala borrosas; y palas quietas en cruz para el avion frio en
+// puerta (puntas pintadas claras, como las reales).
+let propDiscMat: THREE.Material | null = null;
+let propBladesMat: THREE.Material | null = null;
+function makePropTextures(): void {
+  const disc = document.createElement("canvas");
+  disc.width = 256;
+  disc.height = 256;
+  const dctx = disc.getContext("2d")!;
+  const g = dctx.createRadialGradient(128, 128, 8, 128, 128, 128);
+  g.addColorStop(0, "rgba(22,27,32,0.52)");
+  g.addColorStop(0.78, "rgba(22,27,32,0.4)");
+  g.addColorStop(1, "rgba(22,27,32,0.04)");
+  dctx.fillStyle = g;
+  dctx.beginPath();
+  dctx.arc(128, 128, 128, 0, Math.PI * 2);
+  dctx.fill();
+  dctx.save();
+  dctx.translate(128, 128);
+  for (const a of [0.4, 0.4 + Math.PI]) {
+    dctx.save();
+    dctx.rotate(a);
+    dctx.fillStyle = "rgba(10,12,15,0.28)";
+    dctx.beginPath();
+    dctx.ellipse(0, -66, 15, 58, 0, 0, Math.PI * 2);
+    dctx.fill();
+    dctx.restore();
+  }
+  dctx.restore();
+  dctx.strokeStyle = "rgba(205,212,218,0.20)";
+  dctx.lineWidth = 4;
+  dctx.beginPath();
+  dctx.arc(128, 128, 124, 0, Math.PI * 2);
+  dctx.stroke();
+  const discTex = new THREE.CanvasTexture(disc);
+  discTex.colorSpace = THREE.SRGBColorSpace;
+  propDiscMat = new THREE.MeshStandardMaterial({
+    map: discTex, transparent: true, opacity: 1, depthWrite: false,
+    side: THREE.DoubleSide, roughness: 0.5, metalness: 0.1,
+  });
+
+  const blades = document.createElement("canvas");
+  blades.width = 256;
+  blades.height = 256;
+  const bctx = blades.getContext("2d")!;
+  bctx.save();
+  bctx.translate(128, 128);
+  for (const a of [0, Math.PI]) {
+    bctx.save();
+    bctx.rotate(a);
+    bctx.fillStyle = "#14181d";
+    bctx.beginPath();
+    bctx.ellipse(0, -68, 10, 56, 0, 0, Math.PI * 2);
+    bctx.fill();
+    bctx.fillStyle = "#d7b13b"; // punta pintada (amarilla, tipica)
+    bctx.beginPath();
+    bctx.ellipse(0, -116, 9.4, 10, 0, 0, Math.PI * 2);
+    bctx.fill();
+    bctx.restore();
+  }
+  bctx.restore();
+  bctx.fillStyle = "#22262c";
+  bctx.beginPath();
+  bctx.arc(128, 128, 17, 0, Math.PI * 2);
+  bctx.fill();
+  bctx.strokeStyle = "#454e57";
+  bctx.lineWidth = 3;
+  bctx.stroke();
+  const bladesTex = new THREE.CanvasTexture(blades);
+  bladesTex.colorSpace = THREE.SRGBColorSpace;
+  propBladesMat = new THREE.MeshStandardMaterial({
+    map: bladesTex, transparent: true, alphaTest: 0.03, depthWrite: false,
+    side: THREE.DoubleSide, roughness: 0.6, metalness: 0.1,
+  });
+}
+function getPropDiscMat(): THREE.Material {
+  if (!propDiscMat || !propBladesMat) makePropTextures();
+  return propDiscMat!;
+}
+function getPropBladesMat(): THREE.Material {
+  if (!propDiscMat || !propBladesMat) makePropTextures();
+  return propBladesMat!;
+}
+
+// Intensidad del emisivo de ventanillas encendidas (Fase 10) cuando
+// la app esta de noche. De dia vale 0: la textura diurna no cambia.
+export const NIGHT_EMISSIVE_INTENSITY = 1.15;
+
+let nightWindowsOn = false;
+
+// El renderer avisa el cambio dia/noche: ajusta la intensidad del
+// emisivo de TODOS los materiales de banda ya creados (los nuevos
+// nacen con el valor vigente). Sin mapa emisivo (SIMPLE, cargueros)
+// no hay nada que ajustar.
+export function setNightWindows(on: boolean): void {
+  nightWindowsOn = on;
+  for (const mats of materialCache.values()) {
+    for (const m of [mats.decal, mats.decalFlip]) {
+      const sm = m as THREE.MeshStandardMaterial;
+      if (sm.emissiveMap) sm.emissiveIntensity = on ? NIGHT_EMISSIVE_INTENSITY : 0;
+    }
+  }
+}
 
 // Materiales por livery (compartidos por todos los aviones de esa
 // pintura). La textura lateral se genera una vez por livery+LOD+perfil.
+// Fase 10: en FULL el material lleva ademas el mapa emisivo nocturno
+// (ventanillas encendidas, patron por matricula): la clave de cache
+// suma la semilla para que dos aviones de la misma aerolinea con
+// distinta matricula no compartan patron.
 export function liveryMaterials(
   livery: Livery,
   reg: string | null,
   params: ModelParams,
   lod: Lod
 ): LiveryMaterials {
-  const tex = textureCache.get(livery, {
+  const texOpts = {
     reg,
     cargo: params.cargo,
     lengthM: params.length,
@@ -70,29 +235,56 @@ export function liveryMaterials(
     cockpit: params.profile.cockpit,
     windowPitchM: params.profile.windowPitchM,
     doorFracs: params.profile.doorFracs,
-  });
-  const key = `${livery.id}|${params.cargo ? "cargo" : "pax"}|${tex.side.uuid}`;
+  };
+  const tex = textureCache.get(livery, texOpts);
+  const nightSeed = (reg ?? "").toUpperCase() || livery.id;
+  const key = `${livery.id}|${params.cargo ? "cargo" : "pax"}|${tex.side.uuid}` +
+    (lod === "full" ? `|n:${nightSeed}` : "");
   const hit = materialCache.get(key);
   if (hit) return hit;
   const spec = livery.spec;
   const finish = surfaceFinish(spec.fuselageTop);
+  // Emisivo nocturno solo en FULL y con cabina (los cargueros no
+  // tienen ventanillas que encender).
+  const nightTex = lod === "full" && !params.cargo ? textureCache.getNight(livery, texOpts) : null;
+  const nightProps = nightTex
+    ? {
+        emissive: new THREE.Color("#ffffff"),
+        emissiveMap: nightTex,
+        emissiveIntensity: nightWindowsOn ? NIGHT_EMISSIVE_INTENSITY : 0,
+      }
+    : {};
   const decal = new THREE.MeshStandardMaterial({
     map: tex.side, transparent: false, alphaTest: 0.08,
-    roughness: 0.42, metalness: 0.12, envMapIntensity: 0.45,
+    roughness: 0.36, metalness: 0.18, envMapIntensity: 0.55,
+    ...nightProps,
   });
   const sideFlip = tex.side.clone();
   sideFlip.wrapS = THREE.RepeatWrapping;
   sideFlip.repeat.x = -1;
   sideFlip.needsUpdate = true;
+  let nightFlipProps = {};
+  if (nightTex) {
+    const nightFlip = nightTex.clone();
+    nightFlip.wrapS = THREE.RepeatWrapping;
+    nightFlip.repeat.x = -1;
+    nightFlip.needsUpdate = true;
+    nightFlipProps = {
+      emissive: new THREE.Color("#ffffff"),
+      emissiveMap: nightFlip,
+      emissiveIntensity: nightWindowsOn ? NIGHT_EMISSIVE_INTENSITY : 0,
+    };
+  }
   const decalFlip = new THREE.MeshStandardMaterial({
     map: sideFlip, transparent: false, alphaTest: 0.08,
-    roughness: 0.42, metalness: 0.12, envMapIntensity: 0.45,
+    roughness: 0.36, metalness: 0.18, envMapIntensity: 0.55,
+    ...nightFlipProps,
   });
   const mats: LiveryMaterials = {
     fuselage: new THREE.MeshStandardMaterial({
       color: spec.fuselageTop,
       roughness: finish.roughness, metalness: finish.metalness,
-      envMapIntensity: 0.5,
+      envMapIntensity: 0.65,
     }),
     decal,
     decalFlip,
@@ -137,7 +329,7 @@ function buildSimpleGeometries(p: ModelParams): THREE.BufferGeometry[] {
   const geos: THREE.BufferGeometry[] = [];
 
   // 0: fuselaje (torno rotado para que el eje quede en +X, morro +X)
-  const fus = new THREE.LatheGeometry(fuselageProfile(p), 20);
+  const fus = new THREE.LatheGeometry(fuselageProfile(p), GEOMETRY_SEGMENTS.simple.fuselageRadial);
   fus.rotateZ(-Math.PI / 2);
   fus.translate(0, p.centerHeight, 0);
   geos.push(fus);
@@ -196,16 +388,16 @@ function buildSimpleGeometries(p: ModelParams): THREE.BufferGeometry[] {
   // 4: motor (cilindro a lo largo de X + disco de admision oscuro)
   const engR = p.propellers ? R * 0.34 : R * 0.42;
   const engLen = p.propellers ? 0.1 * L : 0.11 * L;
-  const eng = new THREE.CylinderGeometry(engR, engR * 0.92, engLen, 12);
+  const eng = new THREE.CylinderGeometry(engR, engR * 0.92, engLen, GEOMETRY_SEGMENTS.simple.engineRadial);
   eng.rotateZ(Math.PI / 2);
   geos.push(eng);
-  const intake = new THREE.CircleGeometry(engR * 0.82, 12);
+  const intake = new THREE.CircleGeometry(engR * 0.82, GEOMETRY_SEGMENTS.simple.intakeRadial);
   intake.rotateY(Math.PI / 2);
   intake.translate(engLen / 2 + 0.01, 0, 0);
   geos.push(intake);
 
   // 5: disco de helice (solo turbohelices)
-  const prop = new THREE.CircleGeometry(Math.min(2.1, span * 0.075), 20);
+  const prop = new THREE.CircleGeometry(Math.min(2.1, span * 0.075), GEOMETRY_SEGMENTS.simple.propRadial);
   prop.rotateY(Math.PI / 2);
   geos.push(prop);
 
@@ -230,26 +422,46 @@ function buildSimpleGeometries(p: ModelParams): THREE.BufferGeometry[] {
   return geos;
 }
 
-// Perfil del fuselaje FULL (Fase 8.1): la seccion constante llega hasta
-// donde el perfil dice que empieza el morro, y la nariz cae con la forma
-// de la familia (737 en punta y caida, A320 redonda y corta, 787 llena).
+// Perfil del fuselaje FULL (Fase 8.1; densificado en la Fase 10): la
+// seccion constante llega hasta donde el perfil dice que empieza el
+// morro, y la nariz cae con la forma de la familia (737 en punta y
+// caida, A320 redonda y corta, 787 llena). La Fase 10 suma estaciones
+// en el cono de cola y en el morro (19 en total) y el torno sube a 44
+// segmentos radiales: la silueta deja de verse facetada de cerca.
 function fullFuselageProfile(p: ModelParams): THREE.Vector2[] {
   const R = p.fuselageRadius;
   const L = p.length;
   const prof = p.profile;
   const noseStart = 1 - prof.noseLenFrac;
   const stations: [number, number][] = [
-    [0.0, 0.16], [0.05, 0.42], [0.12, 0.68], [0.22, 0.86], [0.34, 0.97],
-    [0.5, 1.0], [0.68, 1.0],
+    [0.0, 0.14], [0.03, 0.3], [0.06, 0.47], [0.1, 0.63], [0.15, 0.76],
+    [0.21, 0.86], [0.28, 0.93], [0.36, 0.98], [0.45, 1.0], [0.55, 1.0],
+    [0.65, 1.0], [0.72, 0.995],
   ];
-  stations.push([Math.max(0.7, noseStart - 0.06), 0.99]);
+  stations.push([Math.max(0.74, noseStart - 0.06), 0.99]);
   stations.push([noseStart, 0.97]);
-  stations.push([noseStart + prof.noseLenFrac * 0.45, prof.pointed ? 0.76 : 0.85]);
+  stations.push([noseStart + prof.noseLenFrac * 0.3, prof.pointed ? 0.85 : 0.91]);
+  stations.push([noseStart + prof.noseLenFrac * 0.55, prof.pointed ? 0.66 : 0.76]);
   stations.push([noseStart + prof.noseLenFrac * 0.78, prof.pointed ? 0.48 : 0.6]);
   stations.push([noseStart + prof.noseLenFrac * 0.93, prof.pointed ? 0.24 : 0.34]);
   stations.push([1.0, 0.05]);
   stations.sort((a, b) => a[0] - b[0]);
   return stations.map(([t, r]) => new THREE.Vector2(Math.max(0.02, r * R), (t - 0.5) * L));
+}
+
+// Diedro horneado (Fase 10): levanta los vertices del ala/estabilizador
+// en proporcion a su distancia lateral a la raiz. La geometria extruida
+// se extiende hacia -Z (el armado espeja con scale.z), por eso va el
+// valor absoluto. Las normales quedan las del extruido (planas por
+// cara): la cara superior sigue sombreada como superficie alar.
+function bakeDihedral(geo: THREE.BufferGeometry, rootZ: number, deg: number): void {
+  const tan = Math.tan((deg * Math.PI) / 180);
+  const pos = geo.getAttribute("position");
+  for (let i = 0; i < pos.count; i++) {
+    const a = Math.abs(pos.getZ(i));
+    if (a > rootZ) pos.setY(i, pos.getY(i) + tan * (a - rootZ));
+  }
+  pos.needsUpdate = true;
 }
 
 // Geometrias FULL (Fase 8.1): mismas ranuras 0..10 que SIMPLE mas
@@ -267,10 +479,10 @@ function buildFullGeometries(p: ModelParams): THREE.BufferGeometry[] {
   const geos: THREE.BufferGeometry[] = [];
   const halfSpan = span / 2;
 
-  // 0: fuselaje con morro del perfil: torno de mas segmentos, seccion
-  // ovalada si el perfil lo pide y caida de nariz aplicada a los
-  // vertices delanteros (la punta baja respecto del eje).
-  const fus = new THREE.LatheGeometry(fullFuselageProfile(p), 28);
+  // 0: fuselaje con morro del perfil: torno de 44 segmentos radiales
+  // (Fase 10), seccion ovalada si el perfil lo pide y caida de nariz
+  // aplicada a los vertices delanteros (la punta baja respecto del eje).
+  const fus = new THREE.LatheGeometry(fullFuselageProfile(p), GEOMETRY_SEGMENTS.full.fuselageRadial);
   fus.rotateZ(-Math.PI / 2);
   if (prof.oval !== 1) fus.scale(1, prof.oval, 1);
   if (prof.noseDroop > 0) {
@@ -306,6 +518,9 @@ function buildFullGeometries(p: ModelParams): THREE.BufferGeometry[] {
   const wingThick = Math.max(0.13, rootChord * 0.09);
   const wing = new THREE.ExtrudeGeometry(wingShape, { depth: wingThick, bevelEnabled: false });
   wing.rotateX(-Math.PI / 2);
+  // Fase 10: diedro real horneado en la geometria (el armado ya no
+  // rota la semiala en FULL; motores y winglets suben con wingYAt).
+  bakeDihedral(wing, R * 0.55, WING_DIHEDRAL_DEG);
   geos.push(wing);
 
   // 2: estabilizador horizontal con su flecha y tamano del perfil
@@ -322,9 +537,14 @@ function buildFullGeometries(p: ModelParams): THREE.BufferGeometry[] {
   hShape.closePath();
   const hStab = new THREE.ExtrudeGeometry(hShape, { depth: wingThick * 0.8, bevelEnabled: false });
   hStab.rotateX(-Math.PI / 2);
+  bakeDihedral(hStab, R * 0.4, HSTAB_DIHEDRAL_DEG);
   geos.push(hStab);
 
-  // 3: deriva con flecha del perfil y aleta dorsal si corresponde
+  // 3: deriva con flecha del perfil y aleta dorsal si corresponde.
+  // Fase 10: el borde de ataque ya no es una recta, es una curva
+  // cuadratica con panza hacia el morro (convexa, como la real); con
+  // dorsal, la curva baja hasta el punto dorsal y de ahi otra curva
+  // corta cierra contra la base.
   const finBaseY = p.centerHeight + R * 0.35;
   const finTopY = p.tailHeight;
   const finH = Math.max(1, finTopY - finBaseY);
@@ -337,9 +557,22 @@ function buildFullGeometries(p: ModelParams): THREE.BufferGeometry[] {
   finShape.lineTo(topFrontX, finTopY);
   if (prof.dorsal) {
     // La aleta dorsal estira el borde de ataque hasta abajo y adelante.
-    finShape.lineTo(-0.2 * L, finBaseY + finH * 0.16);
+    const dorsalX = -0.2 * L;
+    const dorsalY = finBaseY + finH * 0.16;
+    finShape.quadraticCurveTo(
+      (topFrontX + dorsalX) / 2 + finH * 0.1, (finTopY + dorsalY) / 2,
+      dorsalX, dorsalY
+    );
+    finShape.quadraticCurveTo(
+      (dorsalX + frontBaseX) / 2 + finH * 0.03, (dorsalY + finBaseY) / 2,
+      frontBaseX, finBaseY
+    );
+  } else {
+    finShape.quadraticCurveTo(
+      (topFrontX + frontBaseX) / 2 + finH * 0.12, (finTopY + finBaseY) / 2,
+      frontBaseX, finBaseY
+    );
   }
-  finShape.lineTo(frontBaseX, finBaseY);
   finShape.closePath();
   const finThick = Math.max(0.12, R * 0.15);
   const fin = new THREE.ExtrudeGeometry(finShape, { depth: finThick, bevelEnabled: false });
@@ -348,19 +581,19 @@ function buildFullGeometries(p: ModelParams): THREE.BufferGeometry[] {
   geos.push(fin);
 
   // 4: motor con el radio de gondola real del tipo (GE90 enorme, CFM
-  // chico) y largo en proporcion
+  // chico) y largo en proporcion. Fase 10: 28 segmentos radiales.
   const engR = p.engineRadius;
   const engLen = p.propellers ? 0.1 * L : engR * 2 * (p.enginePosition === "rear" ? 2.1 : 1.85);
-  const eng = new THREE.CylinderGeometry(engR, engR * 0.93, engLen, 18);
+  const eng = new THREE.CylinderGeometry(engR, engR * 0.93, engLen, GEOMETRY_SEGMENTS.full.engineRadial);
   eng.rotateZ(Math.PI / 2);
   geos.push(eng);
-  const intake = new THREE.CircleGeometry(engR * 0.84, 18);
+  const intake = new THREE.CircleGeometry(engR * 0.84, GEOMETRY_SEGMENTS.full.intakeRadial);
   intake.rotateY(Math.PI / 2);
   intake.translate(engLen / 2 + 0.01, 0, 0);
   geos.push(intake);
 
   // 5: disco de helice (ATR: 3,93 m de diametro real)
-  const prop = new THREE.CircleGeometry(Math.min(2.0, span * 0.075), 24);
+  const prop = new THREE.CircleGeometry(Math.min(2.0, span * 0.075), GEOMETRY_SEGMENTS.full.propRadial);
   prop.rotateY(Math.PI / 2);
   geos.push(prop);
 
@@ -394,8 +627,36 @@ function buildFullGeometries(p: ModelParams): THREE.BufferGeometry[] {
   geos.push(raked);
 
   // 12: joroba del piso superior (747): esfera unidad, se escala al armar
-  const hump = new THREE.SphereGeometry(1, 20, 12);
+  const hump = new THREE.SphereGeometry(1, 24, 14);
   geos.push(hump);
+
+  // --- Fase 10: piezas de detalle, todas UNITARIAS y escaladas al
+  // armar (la cache comparte la geometria entre tipos; las medidas
+  // reales salen de gearConfigFor y de los parametros del tipo) ---
+  // 14: pata de tren: cilindro unidad (r 1->0,85, alto 1) con el
+  // origen en la base: position = eje de la rueda, scale.y = largo.
+  const strut = new THREE.CylinderGeometry(1, 0.85, 1, 10);
+  strut.translate(0, 0.5, 0);
+  geos.push(strut);
+  // 15: rueda: cilindro unidad con el eje en Z (rueda lista para rodar
+  // en X): scale = (radio, radio, ancho).
+  const gearWheel = new THREE.CylinderGeometry(1, 1, 1, 18);
+  gearWheel.rotateX(Math.PI / 2);
+  geos.push(gearWheel);
+  // 16: viga de bogie: caja unidad.
+  const beam = new THREE.BoxGeometry(1, 1, 1);
+  geos.push(beam);
+  // 17: cono spinner del fan: cono unidad con la base en el origen y
+  // la punta en +X (scale = (largo, radio, radio)).
+  const spinner = new THREE.ConeGeometry(1, 1, 20);
+  spinner.rotateZ(-Math.PI / 2);
+  spinner.translate(0.5, 0, 0);
+  geos.push(spinner);
+  // 18: palas de helice quietas: plano unidad (diametro 2) en el plano
+  // YZ, con la textura en cruz de dos palas (scale = (1, r, r)).
+  const blades = new THREE.PlaneGeometry(2, 2);
+  blades.rotateY(Math.PI / 2);
+  geos.push(blades);
 
   geometryCache.set(key, geos);
   return geos;
@@ -440,7 +701,7 @@ const GEO = {
   wheel: 10,
 } as const;
 
-// Indices de las geometrias FULL (Fase 8.1).
+// Indices de las geometrias FULL (Fase 8.1; detalle Fase 10).
 const FGEO = {
   fuselage: 0,
   wing: 1,
@@ -456,6 +717,11 @@ const FGEO = {
   wingletDown: 11,
   raked: 12,
   hump: 13,
+  strut: 14,
+  gearWheel: 15,
+  beam: 16,
+  spinner: 17,
+  blades: 18,
 } as const;
 
 // ---------- luces del avion (Fase 8.1) ----------
@@ -546,20 +812,82 @@ function buildLights(p: ModelParams, wingY: number): AircraftLights {
   return { group, navMats, beaconMat: beaconTop.mat, strobeMat: strobeL.mat };
 }
 
+// Tren de aterrizaje FULL (Fase 10): patas cilindricas y ruedas de
+// verdad segun gearConfigFor (morro con ruedas gemelas, principales
+// de un eje en angostos/regionales y bogies de dos ejes en widebody,
+// mas los bogies de fuselaje del 747/A380). Las ruedas tocan el plano
+// del suelo (centro a wheelRadius) y la pata se mete en la panza hasta
+// strutTopY: el fuselaje queda a la misma altura de siempre. Si algo
+// falla, devuelve null y el avion vuela sin tren (nunca rompe).
+function buildGear(p: ModelParams, geos: THREE.BufferGeometry[]): THREE.Group | null {
+  try {
+    const cfg = gearConfigFor(p);
+    const grp = new THREE.Group();
+    for (const st of cfg.stations) {
+      const strutR = st.wheelRadius * 0.3;
+      const strutLen = Math.max(0.15, st.strutTopY - st.axleY);
+      const strut = new THREE.Mesh(geos[FGEO.strut], gearStrutMat);
+      strut.scale.set(strutR, strutLen, strutR);
+      strut.position.set(st.x, st.axleY, st.z);
+      grp.add(strut);
+      const spread = st.axles === 2 ? st.wheelRadius * 1.15 : 0;
+      if (st.axles === 2) {
+        const beam = new THREE.Mesh(geos[FGEO.beam], gearStrutMat);
+        beam.scale.set(spread * 2 + st.wheelRadius * 1.2, st.wheelRadius * 0.32, st.wheelRadius * 0.42);
+        beam.position.set(st.x, st.axleY + st.wheelRadius * 0.18, st.z);
+        grp.add(beam);
+      }
+      for (const ax of st.axles === 2 ? [-spread, spread] : [0]) {
+        for (const wz of [-1, 1]) {
+          const wheel = new THREE.Mesh(geos[FGEO.gearWheel], gearMat);
+          wheel.scale.set(st.wheelRadius, st.wheelRadius, st.wheelWidth);
+          wheel.position.set(st.x + ax, st.axleY, st.z + wz * (st.wheelWidth * 0.55));
+          grp.add(wheel);
+        }
+      }
+    }
+    return grp;
+  } catch {
+    return null;
+  }
+}
+
 export interface BuiltAircraft {
   group: THREE.Group;
   props: THREE.Object3D[];
   lights: AircraftLights;
+  // Fase 10: tren FULL (null en SIMPLE o si el armado fallo) y palas
+  // de helice quietas (solo turbohelices FULL; el renderer alterna
+  // disco/palas segun propMode).
+  gear: THREE.Group | null;
+  propBlades: THREE.Object3D[];
 }
 
 // Arma el grupo 3D de un avion. Los motores traseros van a los lados del
 // fuselaje en la cola; los alares, bajo las alas. En turbohelice, los
 // discos de helice quedan en userData para girarlos por frame.
+//
+// Fase 10 (defensivo): si el armado FULL falla por cualquier motivo,
+// se reintenta con el constructor SIMPLE de siempre: un avion con el
+// modelo generico, nunca un avion ausente.
 export function buildAircraft(p: ModelParams, mats: LiveryMaterials, lod: Lod = "simple"): BuiltAircraft {
+  if (lod === "full") {
+    try {
+      return buildAircraftInner(p, mats, lod);
+    } catch {
+      return buildAircraftInner(p, mats, "simple");
+    }
+  }
+  return buildAircraftInner(p, mats, lod);
+}
+
+function buildAircraftInner(p: ModelParams, mats: LiveryMaterials, lod: Lod): BuiltAircraft {
   const geos = buildGeometries(p, lod);
   const full = lod === "full";
   const g = new THREE.Group();
   const props: THREE.Object3D[] = [];
+  const propBlades: THREE.Object3D[] = [];
+  let gear: THREE.Group | null = null;
   const L = p.length;
   const R = p.fuselageRadius;
   const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) => {
@@ -578,12 +906,28 @@ export function buildAircraft(p: ModelParams, mats: LiveryMaterials, lod: Lod = 
     hump.scale.set(0.17 * L, R * 0.52, R * 0.8);
   }
 
-  // Alas con diedro leve; la semiala +Z se espeja para -Z
+  // Alas con diedro leve; la semiala +Z se espeja para -Z. En FULL el
+  // diedro ya viene horneado en la geometria (Fase 10) y wingYAt da la
+  // altura local del ala a una distancia lateral z (para motores,
+  // winglets y luces de punta, que suben con el ala).
   const wingY = p.highWing ? p.centerHeight + R * 0.72 : p.centerHeight - R * 0.5;
+  const dihedralTan = Math.tan((WING_DIHEDRAL_DEG * Math.PI) / 180);
+  const wingYAt = (z: number) =>
+    wingY + (full && !p.highWing ? dihedralTan * Math.max(0, Math.abs(z) - R * 0.55) : 0);
   for (const side of [1, -1]) {
     const w = add(geos[GEO.wing], wingMat, 0, wingY, 0);
     w.scale.z = side;
-    w.rotation.x = side * 0.07; // diedro ~4 grados
+    if (!full) w.rotation.x = side * 0.07; // diedro ~4 grados (SIMPLE)
+  }
+  // Carenado de raiz alar (solo FULL, ala baja): la panza que funde el
+  // cajon alar con el fuselaje, reusando la esfera unidad de la joroba.
+  if (full && !p.highWing) {
+    const prof = p.profile;
+    const fairing = add(
+      geos[FGEO.hump], mats.fuselage,
+      prof.wingPosFrac * L - (prof.wingRootChordFrac * L) / 2, wingY - R * 0.12, 0
+    );
+    fairing.scale.set(prof.wingRootChordFrac * L * 0.58, R * 0.4, R * 1.02);
   }
   // Estabilizador horizontal: en cola en T va sobre la deriva
   const hY = p.tTail ? p.tailHeight - 0.15 : p.centerHeight + R * 0.28;
@@ -606,28 +950,36 @@ export function buildAircraft(p: ModelParams, mats: LiveryMaterials, lod: Lod = 
   } else {
     const tipZ = p.span / 2 - 0.05;
     const tipX = -0.045 * L;
+    const tipY = wingYAt(tipZ); // la punta sube con el diedro (Fase 10)
     for (const side of [1, -1]) {
       if (p.winglet === "blended" || p.winglet === "sharklet" || p.winglet === "scimitar" || p.winglet === "fence") {
         const h = (p.winglet === "sharklet" ? R * 0.85 : p.winglet === "fence" ? R * 0.42 : R * 0.62);
-        const up = add(geos[FGEO.wingletUp], mats.winglet, tipX, wingY, side * tipZ);
+        const up = add(geos[FGEO.wingletUp], mats.winglet, tipX, tipY, side * tipZ);
         up.scale.y = h;
         up.rotation.x = side * -0.1;
       }
       if (p.winglet === "scimitar" || p.winglet === "fence") {
-        const down = add(geos[FGEO.wingletDown], mats.winglet, tipX, wingY, side * tipZ);
+        const down = add(geos[FGEO.wingletDown], mats.winglet, tipX, tipY, side * tipZ);
         down.scale.y = p.winglet === "scimitar" ? R * 0.5 : R * 0.34;
         down.rotation.z = p.winglet === "scimitar" ? 0.35 : 0;
       }
       if (p.winglet === "raked") {
-        const tip = add(geos[FGEO.raked], wingMat, -0.1 * L, wingY, side * (p.span / 2 + p.span * 0.02));
+        const tip = add(geos[FGEO.raked], wingMat, -0.1 * L, tipY, side * (p.span / 2 + p.span * 0.02));
         tip.rotation.y = side * -0.5;
       }
     }
   }
 
-  // Motores
+  // Motores. En FULL el motor alar cuelga del ala a SU altura local
+  // (diedro), la admision lleva el disco del fan con su cono spinner
+  // y un pilon une la gondola con el ala (Fase 10).
   const engY = p.enginePosition === "rear" ? p.centerHeight + R * 0.3 : wingY - R * 0.42;
   const engX = p.enginePosition === "rear" ? -0.37 * L : 0.05 * L;
+  const engLen = p.propellers
+    ? 0.1 * L
+    : full
+      ? p.engineRadius * 2 * (p.enginePosition === "rear" ? 2.1 : 1.85)
+      : 0.11 * L;
   const engZs =
     p.engineCount === 4
       ? [0.17, 0.36].map((f) => f * p.span)
@@ -635,18 +987,52 @@ export function buildAircraft(p: ModelParams, mats: LiveryMaterials, lod: Lod = 
   for (const side of [1, -1]) {
     for (const zAbs of engZs) {
       const z = p.enginePosition === "rear" ? side * (R + (full ? p.engineRadius : R * 0.34)) : side * zAbs;
-      add(geos[GEO.engine], mats.engine, engX, engY, z);
-      add(geos[GEO.intake], darkMat, engX, engY, z);
+      const y = p.enginePosition === "rear" || !full ? engY : wingYAt(zAbs) - R * 0.42;
+      add(geos[GEO.engine], mats.engine, engX, y, z);
+      add(geos[GEO.intake], full && !p.propellers ? getFanMat() : darkMat, engX, y, z);
+      if (full && !p.propellers) {
+        // Cono spinner sobre el disco del fan.
+        const spinner = add(geos[FGEO.spinner], spinnerMat, engX + engLen / 2 + 0.01, y, z);
+        spinner.scale.set(p.engineRadius * 0.55, p.engineRadius * 0.3, p.engineRadius * 0.3);
+        // Pilon: de la parte alta de la gondola al intrados del ala.
+        if (p.enginePosition === "wing") {
+          const wingUnderY = wingYAt(zAbs) - 0.04;
+          const engTopY = y + p.engineRadius * 0.75;
+          const pylonH = Math.max(0.1, wingUnderY - engTopY);
+          const pylon = add(geos[FGEO.beam], mats.engine, engX - engLen * 0.04, engTopY + pylonH / 2, z);
+          pylon.scale.set(engLen * 0.52, pylonH, p.engineRadius * 0.34);
+        }
+      }
     }
   }
 
-  // Turbohelice: discos al frente de cada motor alar
+  // Turbohelice: en SIMPLE, el disco generico de siempre; en FULL, el
+  // disco con textura de velo + las palas quietas en cruz, alineados
+  // con el eje del motor (el renderer alterna segun propMode y gira
+  // solo el disco).
   if (p.propellers) {
     for (const side of [1, -1]) {
-      const disc = new THREE.Mesh(geos[GEO.prop], propMat);
-      disc.position.set(0.1 * L + 0.06 * L, wingY - R * 0.1, side * 0.19 * p.span);
-      g.add(disc);
-      props.push(disc);
+      if (!full) {
+        const disc = new THREE.Mesh(geos[GEO.prop], propMat);
+        disc.position.set(0.1 * L + 0.06 * L, wingY - R * 0.1, side * 0.19 * p.span);
+        g.add(disc);
+        props.push(disc);
+      } else {
+        const z = side * 0.19 * p.span;
+        const frontX = engX + engLen / 2 + 0.3;
+        const disc = new THREE.Mesh(geos[GEO.prop], getPropDiscMat());
+        disc.position.set(frontX, engY, z);
+        g.add(disc);
+        props.push(disc);
+        const propR = Math.min(2.0, p.span * 0.075);
+        const blades = new THREE.Mesh(geos[FGEO.blades], getPropBladesMat());
+        blades.scale.set(1, propR, propR);
+        blades.position.set(frontX - 0.06, engY, z);
+        blades.rotation.x = side > 0 ? 0.5 : 1.15;
+        blades.visible = false; // arranca girando; el renderer decide
+        g.add(blades);
+        propBlades.push(blades);
+      }
     }
   }
 
@@ -659,19 +1045,38 @@ export function buildAircraft(p: ModelParams, mats: LiveryMaterials, lod: Lod = 
     g.add(band);
   }
 
-  // Tren: morro + dos principales (solo visual, apoya el modelo)
-  add(geos[GEO.leg], gearMat, 0.34 * L, 0, 0);
-  add(geos[GEO.wheel], gearMat, 0.34 * L, 0, 0);
-  for (const side of [1, -1]) {
-    add(geos[GEO.leg], gearMat, -0.02 * L, 0, side * R * 0.7);
-    add(geos[GEO.wheel], gearMat, -0.02 * L, 0, side * R * 0.7);
+  // Tren: en SIMPLE, las patas genericas de la Fase 5; en FULL, el
+  // tren de verdad de buildGear (el renderer lo muestra/oculta con
+  // gearVisible: en tierra o por debajo de 1.500 ft).
+  if (!full) {
+    add(geos[GEO.leg], gearMat, 0.34 * L, 0, 0);
+    add(geos[GEO.wheel], gearMat, 0.34 * L, 0, 0);
+    for (const side of [1, -1]) {
+      add(geos[GEO.leg], gearMat, -0.02 * L, 0, side * R * 0.7);
+      add(geos[GEO.wheel], gearMat, -0.02 * L, 0, side * R * 0.7);
+    }
+  } else {
+    gear = buildGear(p, geos);
+    if (gear) g.add(gear);
+
+    // Detalles chicos FULL (Fase 10): escape del APU en el cono de
+    // cola y tres antenas sobre la corona del fuselaje.
+    const apu = add(geos[FGEO.strut], darkMat, -0.47 * L, p.centerHeight + R * 0.28, 0);
+    apu.rotation.z = Math.PI / 2;
+    apu.scale.set(R * 0.09, R * 0.5, R * 0.09);
+    const crownY = p.centerHeight + R * p.profile.oval;
+    for (const fx of [0.16, -0.07, -0.3]) {
+      const ant = add(geos[FGEO.hump], mats.fuselage, fx * L, crownY - R * 0.05, 0);
+      ant.scale.set(R * 0.55, R * 0.17, R * 0.22);
+    }
   }
 
-  // Luces (Fase 8.1): el renderer ajusta las opacidades por frame.
-  const lights = buildLights(p, wingY);
+  // Luces (Fase 8.1): el renderer ajusta las opacidades por frame. En
+  // FULL las de punta de ala van a la altura de la punta con diedro.
+  const lights = buildLights(p, full && !p.highWing ? wingYAt(p.span / 2) : wingY);
   g.add(lights.group);
 
-  return { group: g, props, lights };
+  return { group: g, props, lights, gear, propBlades };
 }
 
 // Libera los materiales de luces de UN avion (son por avion, no
@@ -692,7 +1097,11 @@ export function disposeAircraftCaches(): void {
   for (const mats of materialCache.values()) {
     mats.fuselage.dispose();
     mats.decal.dispose();
-    (mats.decalFlip as THREE.MeshStandardMaterial).map?.dispose();
+    const flip = mats.decalFlip as THREE.MeshStandardMaterial;
+    flip.map?.dispose();
+    // El clon espejado del emisivo nocturno es del material (el
+    // original vive en la cache de texturas y lo libera disposeAll).
+    flip.emissiveMap?.dispose();
     mats.decalFlip.dispose();
     mats.tail.dispose();
     mats.engine.dispose();
@@ -704,4 +1113,19 @@ export function disposeAircraftCaches(): void {
     glowTexture.dispose();
     glowTexture = null;
   }
+  // Texturas de detalle compartidas (fan y helices, Fase 10).
+  if (fanMat) {
+    (fanMat as THREE.MeshStandardMaterial).map?.dispose();
+    fanMat.dispose();
+    fanMat = null;
+    fanTexture = null;
+  }
+  for (const m of [propDiscMat, propBladesMat]) {
+    if (m) {
+      (m as THREE.MeshStandardMaterial).map?.dispose();
+      m.dispose();
+    }
+  }
+  propDiscMat = null;
+  propBladesMat = null;
 }
