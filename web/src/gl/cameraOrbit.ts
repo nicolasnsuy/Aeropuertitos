@@ -29,8 +29,10 @@ import { clampScale } from "../gestures";
 import type { GroundExtent } from "./groundTexture";
 
 // Rango del factor de inclinacion: 0,30 es una vista bien rasante
-// (elevacion ~17,5 grados) y 0,85 casi cenital (~58 grados). La cenital
-// verdadera sigue siendo el motor 2D (factor 1).
+// (elevacion ~17,5 grados) y 0,85 casi cenital (~58 grados). La orbita
+// DEL USUARIO vive en este rango; la cenital verdadera (factor 1) es
+// una orbita sintetica aparte (CENITAL_ORBIT, Fase 20), fuera del
+// clamp a proposito: nunca pasa por sanitizeOrbit.
 export const ORBIT_TILT_MIN = 0.3;
 export const ORBIT_TILT_MAX = 0.85;
 // Sensibilidades del arrastre de orbita (Alt + arrastrar o boton
@@ -54,6 +56,25 @@ export const DEFAULT_ORBIT: OrbitState = {
   azimuthDeg: 0,
   tiltFactor: TILT_FACTOR,
 };
+
+// Fase 20: la vista cenital en WebGL usa la MISMA escena con la camara
+// exactamente sobre la vertical: elevacion 90 grados (el factor ES el
+// seno de la elevacion, asi que cenital = factor 1) y acimut 0 (norte
+// arriba, siempre: la cenital no hereda el acimut de la camara libre,
+// que es una funcion de la vista inclinada). Es un valor sintetico del
+// renderer, no un estado del usuario: la orbita del usuario queda
+// intacta en su ref mientras dura la cenital y vuelve a mandar al
+// regresar a la inclinada.
+export const CENITAL_ORBIT: OrbitState = {
+  azimuthDeg: 0,
+  tiltFactor: 1,
+};
+
+// Orbita que la camara debe usar segun la vista: cenital => la
+// sintetica norte-arriba; inclinada => la del usuario, tal cual.
+export function effectiveOrbit(orbit: OrbitState, topDown: boolean): OrbitState {
+  return topDown ? CENITAL_ORBIT : orbit;
+}
 
 // Normaliza un acimut a (-180, 180]: 180 queda 180, -180 pasa a 180.
 export function normalizeAzimuth(deg: number): number {

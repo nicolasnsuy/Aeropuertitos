@@ -144,6 +144,17 @@ export function applyRelief(params: TierParams, level: number): TierParams {
 // con el alivio del modo automatico aplicado. Con un escalon manual
 // (setting != auto) el alivio NO se aplica: la eleccion del usuario
 // manda (App pasa level 0 en ese caso).
+// Fase 20: en la vista cenital WebGL el shadow map NO corre. Desde
+// arriba las sombras ensucian el suelo (cada edificio y avion mancha
+// su techo y su entorno) y el pase de sombras es costo puro sin
+// informacion: la cenital se lee por color y forma, como el mapa 2D.
+// La regla es pura y el renderer la aplica sobre el tamanio del
+// escalon: cenital => 0 (shadowMap apagado), inclinada => el del
+// escalon (que ya puede ser 0 en Baja o por alivio).
+export function effectiveShadowMapSize(tierShadowMapSize: number, topDown: boolean): number {
+  return topDown ? 0 : tierShadowMapSize;
+}
+
 export function effectiveTierParams(tier: QualityTier, level: number): TierParams {
   return applyRelief(TIER_PARAMS[tier], level);
 }
@@ -295,6 +306,10 @@ export class TextureByteLedger {
 // muestran cuantos aviones recibieron actualizacion de nodo contra
 // cuantos hay en escena: los dos ahorros del render guiado por la
 // vista, visibles en la pantalla del usuario (iPad o PC).
+// Fase 20: el conteo de luces suma ademas las LUMINARIAS 3D
+// (lightFixtures.ts) de los chunks que pasan el frustum con las
+// luminarias visibles: el numero es "luces dibujadas" (sprites +
+// hardware), y el panel lo rotula asi.
 export interface PerfStats {
   fps: number;
   frameMs: number;

@@ -1,8 +1,16 @@
 // Renderer WebGL (Fase 5): vista inclinada con three.js, de un
 // aeropuerto (IAD o DCA) o de la escena Regional completa (Fase 11).
-// La vista cenital y el modo TV siguen en el motor canvas 2D de las
-// Fases 1-4, intacto; si WebGL no inicia o falla en runtime, GlView
-// reporta el error y App vuelve al 2D.
+// El modo TV sigue en el motor canvas 2D de las Fases 1-4, intacto; si
+// WebGL no inicia o falla en runtime, GlView reporta el error y App
+// vuelve al 2D.
+//
+// Fase 20: la vista CENITAL tambien es esta escena. El bridge avisa
+// getTopDown() y el renderer usa la orbita sintetica CENITAL_ORBIT
+// (camara sobre la vertical, norte arriba, up = -Z) con el shadow map
+// apagado (effectiveShadowMapSize): la misma escena, los mismos
+// anclajes y el mismo picking, sin sombras que ensucien el suelo. La
+// orbita libre del usuario es solo de la inclinada: en cenital se
+// ignora y al volver manda de nuevo, intacta.
 //
 // La escena se compone de PLACAS (gl/plates.ts): una por aeropuerto,
 // todas en el marco comun que entrega el bridge (en Regional, la placa
@@ -26,6 +34,10 @@
 //  - JET BRIDGES por puerta (jetBridge.ts) cuando un avion esta parado.
 //  - Luces del aerodromo estandar por cabecera (airfieldLights.ts)
 //    como puntos 3D de noche, con el rabbit ALS animado y cajas PAPI.
+//    Fase 20: ademas, cada luz estatica tiene su luminaria 3D
+//    instanciada (lightFixtures.ts), visible de dia y de noche en las
+//    dos vistas GL; el sprite queda como halo nocturno y como
+//    representacion a zoom amplio.
 //
 // Camara ortografica con elevacion asin(0,55): la compresion vertical de
 // la pantalla es exactamente TILT_FACTOR, asi que el encuadre coincide
@@ -47,6 +59,7 @@ import type { PrecompBuilding } from "../buildings";
 import type { ViewState } from "../view";
 import {
   DEFAULT_ORBIT,
+  effectiveOrbit,
   groundFootprintRect,
   sanitizeOrbit,
   type OrbitState,
@@ -80,7 +93,14 @@ import {
 } from "./groundTiles";
 import { geometryKey, modelParams, type ModelParams } from "./modelParams";
 import { TIER_PARAMS, type GroundSetting, type TierParams } from "../quality";
-import type { PerfStats } from "../perfBudget";
+import { effectiveShadowMapSize, type PerfStats } from "../perfBudget";
+import {
+  FIXTURE_DAY_HEAD_DIM,
+  FIXTURE_SPECS,
+  assignFixtures,
+  fixtureOpacity,
+  type FixtureForm,
+} from "../lightFixtures";
 import {
   buildAircraft,
   disposeAircraftCaches,
@@ -244,6 +264,10 @@ export interface GlBridge {
   // lo sanea (sanitizeOrbit): un valor roto cae al default, nunca a una
   // vista rota.
   getOrbit(): OrbitState;
+  // Fase 20: true cuando la vista vigente es la cenital. El renderer
+  // cambia la camara a la vertical norte-arriba y apaga el shadow map;
+  // la orbita del usuario no se toca (queda para la inclinada).
+  getTopDown(): boolean;
 }
 
 // Fase 10.1: calificacion nocturna de la escena. La luz de entorno
@@ -315,6 +339,20 @@ interface LightChunk {
   count: number;
 }
 
+// Fase 20: un chunk de luminarias 3D: todas las de UNA categoria y
+// UNA forma dentro de UNA celda de 600 m (la particion de
+// lightFixtures.assignFixtures, la misma de los chunks de sprites).
+// Dos InstancedMesh por chunk (postes/bases y cabezales) que comparten
+// la geometria por forma y el material por categoria con toda la
+// escena: el costo por chunk son dos draw calls solo cuando el chunk
+// es visible Y la categoria esta dentro de su fundido de cercania.
+interface FixtureChunkState {
+  cat: LightCategory;
+  posts: THREE.InstancedMesh;
+  heads: THREE.InstancedMesh;
+  count: number;
+}
+
 // Fase 16: un chunk de destelladores ALS (el rabbit). La animacion
 // es funcion del tiempo absoluto y de (seq, total) por punto, asi
 // que partirlos por celda no introduce deriva de fase: cada chunk
@@ -363,6 +401,8 @@ interface PlateState {
   // de cada categoria van partidos por celda de grilla en chunks
   // (LightChunk), con UN material compartido por categoria.
   lightChunks: LightChunk[];
+  // Fase 20: luminarias 3D de la placa (ver FixtureChunkState).
+  fixtureChunks: FixtureChunkState[];
   lightMats: Map<LightCategory, THREE.PointsMaterial>;
   // Fase 12.2: categorias presentes, cacheadas al construir las luces
   // (updateLightStyle iteraba Object.keys por placa y por frame).
@@ -545,6 +585,21 @@ export class GlRenderer {
   // Fase 9: orbita saneada vigente para el frame (se lee del bridge en
   // cada frame; ver readOrbit). Arranca en default.
   private orbit: OrbitState = { ...DEFAULT_ORBIT };
+  // Fase 20: vista cenital vigente (del bridge, por frame). Con true
+  // la orbita del frame es CENITAL_ORBIT y el shadow map queda fuera
+  // (applyQuality lo resuelve con effectiveShadowMapSize).
+  private topDown = false;
+  // Fase 20: geometrias de luminaria COMPARTIDAS (una por forma y
+  // parte: poste/base y cabezal) y materiales por categoria (poste
+  // estandar oscuro, cabezal basico con color por instancia). Se crean
+  // perezosamente y se liberan en dispose(); las placas solo aportan
+  // las matrices de instancia de sus chunks.
+  private fixturePostGeos = new Map<FixtureForm, THREE.BufferGeometry>();
+  private fixtureHeadGeos = new Map<FixtureForm, THREE.BufferGeometry>();
+  private fixtureMats = new Map<
+    LightCategory,
+    { post: THREE.MeshStandardMaterial; head: THREE.MeshBasicMaterial }
+  >();
   // Fase 10.1: transform DIBUJADA de cada avion en tierra (centro y
   // rumbo tras el anclaje por tren de morro de parkedAnchor.ts). La
   // llena updateAircraft y la consumen los puentes (la puerta sale del
@@ -717,6 +772,16 @@ export class GlRenderer {
     for (const tex of this.facadeNightTex.values()) tex.dispose();
     this.roofFittingsMat.dispose();
     this.lightSpriteTex?.dispose();
+    // Fase 20: geometrias y materiales compartidos de luminarias.
+    for (const g of this.fixturePostGeos.values()) g.dispose();
+    for (const g of this.fixtureHeadGeos.values()) g.dispose();
+    this.fixturePostGeos.clear();
+    this.fixtureHeadGeos.clear();
+    for (const m of this.fixtureMats.values()) {
+      m.post.dispose();
+      m.head.dispose();
+    }
+    this.fixtureMats.clear();
     (this.underMesh.material as THREE.Material).dispose();
     (this.ring.material as THREE.Material).dispose();
     this.renderer.dispose();
@@ -730,8 +795,13 @@ export class GlRenderer {
   // suelo se regenere con el nuevo tope.
   private applyQuality(): void {
     const q = this.bridge.getQuality();
+    // Fase 20: en cenital el shadow map no corre (regla pura de
+    // perfBudget): el tamanio efectivo manda en la firma y en las
+    // ramas de abajo, asi entrar/salir de la cenital reaplica por el
+    // mismo camino que un cambio de escalon.
+    const shadowSize = effectiveShadowMapSize(q.shadowMapSize, this.topDown);
     const sig = [
-      q.pixelRatioCap, q.shadowMapSize, q.fpsCap, q.groundTextureMaxPx,
+      q.pixelRatioCap, shadowSize, q.fpsCap, q.groundTextureMaxPx,
       q.fullLodCap, q.envReflections, q.strobes, q.groundTileCap,
       q.serviceCap, q.loungeRaise,
       // Fase 12.2: los presupuestos nuevos tambien disparan reaplicado
@@ -753,7 +823,7 @@ export class GlRenderer {
     const pr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
-    if (q.shadowMapSize <= 0) {
+    if (shadowSize <= 0) {
       if (this.renderer.shadowMap.enabled) {
         this.renderer.shadowMap.enabled = false;
         this.sun.castShadow = false;
@@ -773,12 +843,12 @@ export class GlRenderer {
           else if (m) m.needsUpdate = true;
         });
       }
-      if (this.sun.shadow.mapSize.x !== q.shadowMapSize) {
+      if (this.sun.shadow.mapSize.x !== shadowSize) {
         if (this.sun.shadow.map) {
           this.sun.shadow.map.dispose();
           this.sun.shadow.map = null;
         }
-        this.sun.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
+        this.sun.shadow.mapSize.set(shadowSize, shadowSize);
       }
       this.renderer.shadowMap.needsUpdate = true;
       this.shadowKey = "";
@@ -926,6 +996,7 @@ export class GlRenderer {
       roofFittingsMesh: null,
       frontageMesh: null,
       lightChunks: [],
+      fixtureChunks: [],
       lightMats: new Map(),
       lightCats: [],
       flasherChunks: [],
@@ -980,6 +1051,16 @@ export class GlRenderer {
       chunk.points.geometry.dispose();
     }
     plate.lightChunks = [];
+    // Fase 20: las luminarias liberan solo sus buffers de instancia
+    // (InstancedMesh.dispose): geometria y materiales son compartidos
+    // de la escena y viven hasta el dispose del renderer.
+    for (const chunk of plate.fixtureChunks) {
+      this.scene.remove(chunk.posts);
+      this.scene.remove(chunk.heads);
+      chunk.posts.dispose();
+      chunk.heads.dispose();
+    }
+    plate.fixtureChunks = [];
     for (const mat of plate.lightMats.values()) mat.dispose();
     plate.lightMats.clear();
     plate.lightCats = [];
@@ -1647,6 +1728,134 @@ export class GlRenderer {
         plate.papiMesh = mesh;
       }
     }
+    this.buildFixtures(plate);
+  }
+
+  // Geometria compartida de luminaria por forma y parte (Fase 20):
+  // poste/base = cilindro abierto de 5 lados; cabezal = caja sobre el
+  // poste. Se construye UNA vez por renderer y la comparten todos los
+  // InstancedMesh de todas las placas (ver FIXTURE_SPECS: los
+  // triangulos por luminaria son 22, auditados en lightFixtures).
+  private fixtureGeos(form: FixtureForm): {
+    post: THREE.BufferGeometry;
+    head: THREE.BufferGeometry;
+  } {
+    let post = this.fixturePostGeos.get(form);
+    let head = this.fixtureHeadGeos.get(form);
+    if (!post || !head) {
+      const s = FIXTURE_SPECS[form];
+      post = new THREE.CylinderGeometry(
+        s.postTopRadiusM, s.postBottomRadiusM, s.postHeightM, s.radialSegments, 1, true
+      );
+      post.translate(0, s.postHeightM / 2, 0);
+      head = new THREE.BoxGeometry(s.headSizeM, s.headHeightM, s.headSizeM);
+      head.translate(0, s.postHeightM + s.headHeightM / 2, 0);
+      this.fixturePostGeos.set(form, post);
+      this.fixtureHeadGeos.set(form, head);
+    }
+    return { post, head };
+  }
+
+  // Materiales de luminaria por categoria (compartidos por la
+  // escena): poste estandar oscuro (recibe la luz del sol/luna como
+  // cualquier hardware) y cabezal BASICO con color por instancia (el
+  // color de la luz): sin iluminacion, de noche se lee prendido con el
+  // halo sprite encima y de dia atenuado (FIXTURE_DAY_HEAD_DIM, en
+  // updateFixtureStyle). El fundido por categoria maneja la opacidad
+  // de ambos: transparent = true siempre, costo cero cuando vale 1.
+  private fixtureMatsFor(
+    cat: LightCategory
+  ): { post: THREE.MeshStandardMaterial; head: THREE.MeshBasicMaterial } {
+    let mats = this.fixtureMats.get(cat);
+    if (!mats) {
+      mats = {
+        post: new THREE.MeshStandardMaterial({
+          color: "#2e3236", roughness: 0.75, metalness: 0.35, transparent: true,
+        }),
+        head: new THREE.MeshBasicMaterial({ transparent: true }),
+      };
+      this.fixtureMats.set(cat, mats);
+    }
+    return mats;
+  }
+
+  // Luminarias 3D de la placa (Fase 20): un par de InstancedMesh
+  // (postes + cabezales) por chunk de lightFixtures.assignFixtures
+  // (categoria x forma x celda de 600 m, la particion de la Fase 16).
+  // Cada mesh lleva su esfera envolvente EXPLICITA de celda, como los
+  // Points: el frustum descarta el chunk sin procesar sus instancias.
+  // Sin sombra (son hardware de 0,4 m: el costo no compra nada) y sin
+  // raycast propio (el picking es de los aviones).
+  private buildFixtures(plate: PlateState): void {
+    const chunks = assignFixtures(plate.data.lights);
+    if (!chunks.length) return;
+    const m = new THREE.Matrix4();
+    const col = new THREE.Color();
+    for (const chunk of chunks) {
+      const geos = this.fixtureGeos(chunk.form);
+      const mats = this.fixtureMatsFor(chunk.cat);
+      const n = chunk.items.length;
+      const posts = new THREE.InstancedMesh(geos.post, mats.post, n);
+      const heads = new THREE.InstancedMesh(geos.head, mats.head, n);
+      chunk.items.forEach((l, i) => {
+        m.makeTranslation(l.x, 0, -l.y);
+        posts.setMatrixAt(i, m);
+        heads.setMatrixAt(i, m);
+        col.set(l.c);
+        heads.setColorAt(i, col);
+      });
+      posts.instanceMatrix.needsUpdate = true;
+      heads.instanceMatrix.needsUpdate = true;
+      if (heads.instanceColor) heads.instanceColor.needsUpdate = true;
+      const sphere = new THREE.Sphere(
+        new THREE.Vector3(chunk.centerX, 0, -chunk.centerY),
+        chunk.radiusM + 1
+      );
+      posts.boundingSphere = sphere;
+      heads.boundingSphere = sphere.clone();
+      posts.frustumCulled = true;
+      heads.frustumCulled = true;
+      posts.castShadow = false;
+      heads.castShadow = false;
+      posts.raycast = () => undefined;
+      heads.raycast = () => undefined;
+      // La visibilidad real la manda updateFixtureStyle por frame
+      // (fundido por categoria); nacen ocultas para no dibujar un
+      // frame fuera de fundido tras un rebuild.
+      posts.visible = false;
+      heads.visible = false;
+      this.scene.add(posts);
+      this.scene.add(heads);
+      plate.fixtureChunks.push({ cat: chunk.cat, posts, heads, count: n });
+    }
+  }
+
+  // Estilo de las luminarias por frame (Fase 20): opacidad por
+  // categoria segun su fundido de cercania contra la escala efectiva
+  // (fixtureOpacity: a zoom amplio las luminarias valen 0 y el halo
+  // sprite representa la luz; al acercar aparecen y el halo queda
+  // como brillo sobre el cabezal). Los materiales son por categoria
+  // (compartidos): opacidad y atenuacion diurna del cabezal se fijan
+  // una vez por categoria; la visibilidad se aplica por chunk. Costo:
+  // unas pocas categorias por frame, sin asignaciones.
+  private updateFixtureStyle(view: ViewState): void {
+    const effS = view.scale * this.orbit.tiltFactor;
+    const ops = new Map<LightCategory, number>();
+    for (const [cat, mats] of this.fixtureMats) {
+      const op = fixtureOpacity(cat, effS);
+      ops.set(cat, op);
+      mats.post.opacity = op;
+      mats.head.opacity = op;
+      mats.head.color.setScalar(this.night ? 1 : FIXTURE_DAY_HEAD_DIM);
+    }
+    if (!ops.size) return;
+    for (const plate of this.plates) {
+      for (const chunk of plate.fixtureChunks) {
+        const vis = (ops.get(chunk.cat) ?? 0) > 0.02;
+        chunk.posts.visible = vis;
+        chunk.heads.visible = vis;
+      }
+    }
   }
 
   // Destelladores ALS por frame (Fase 10): el color de cada punto es
@@ -1814,8 +2023,13 @@ export class GlRenderer {
       }
       if (plate.papiMesh) {
         const op = lightCategoryOpacity("papi", effS);
-        (plate.papiMesh.material as THREE.MeshBasicMaterial).opacity = op;
-        plate.papiMesh.visible = this.night && op > 0.02;
+        // Fase 20: el PAPI se alinea con el sistema de luminarias
+        // (mismo material basico sin luz que los cabezales): hardware
+        // visible tambien de dia, atenuado como un cabezal apagado;
+        // de noche, pleno con su fundido de categoria de siempre.
+        (plate.papiMesh.material as THREE.MeshBasicMaterial).opacity =
+          op * (this.night ? 1 : FIXTURE_DAY_HEAD_DIM);
+        plate.papiMesh.visible = op > 0.02;
       }
     }
   }
@@ -1825,26 +2039,35 @@ export class GlRenderer {
   // mismo test que hace el renderer al dibujar). Alimenta el
   // detalle de Rendimiento: el ahorro del chunking se LEE en la Pi
   // (de noche a zoom amplio entra casi todo el campo; sobre una
-  // terminal, una fraccion chica). De dia las luces no dibujan: 0.
+  // terminal, una fraccion chica). De dia los sprites no dibujan.
+  // Fase 20: el conteo suma ademas las LUMINARIAS 3D de los chunks
+  // visibles que pasan el frustum (las luminarias si dibujan de dia):
+  // el readout pasa a ser "luces dibujadas" (sprites + hardware).
   private scratchFrustum = new THREE.Frustum();
   private scratchProjMat = new THREE.Matrix4();
   private scratchInvMat = new THREE.Matrix4();
-  private countVisibleLightPoints(): number {
-    if (!this.night) return 0;
+  private countVisibleLights(): number {
     this.camera.updateMatrixWorld();
     this.scratchInvMat.copy(this.camera.matrixWorld).invert();
     this.scratchProjMat.multiplyMatrices(this.camera.projectionMatrix, this.scratchInvMat);
     this.scratchFrustum.setFromProjectionMatrix(this.scratchProjMat);
     let n = 0;
     for (const plate of this.plates) {
-      for (const chunk of plate.lightChunks) {
-        if (chunk.points.visible && this.scratchFrustum.intersectsObject(chunk.points)) {
-          n += chunk.count;
+      if (this.night) {
+        for (const chunk of plate.lightChunks) {
+          if (chunk.points.visible && this.scratchFrustum.intersectsObject(chunk.points)) {
+            n += chunk.count;
+          }
+        }
+        for (const chunk of plate.flasherChunks) {
+          if (chunk.points.visible && this.scratchFrustum.intersectsObject(chunk.points)) {
+            n += chunk.data.length;
+          }
         }
       }
-      for (const chunk of plate.flasherChunks) {
-        if (chunk.points.visible && this.scratchFrustum.intersectsObject(chunk.points)) {
-          n += chunk.data.length;
+      for (const chunk of plate.fixtureChunks) {
+        if (chunk.posts.visible && this.scratchFrustum.intersectsObject(chunk.posts)) {
+          n += chunk.count;
         }
       }
     }
@@ -2112,6 +2335,12 @@ export class GlRenderer {
       this.renderer.setSize(W, H, false);
     }
 
+    // Fase 20: la vista vigente manda primero: en cenital la orbita
+    // del frame es la sintetica (vertical, norte arriba) y el shadow
+    // map queda fuera via applyQuality; la orbita del usuario no se
+    // toca y vuelve a mandar al regresar a la inclinada.
+    this.topDown = this.readTopDown();
+    this.orbit = effectiveOrbit(this.readOrbit(), this.topDown);
     this.applyQuality();
     this.rebuildIfNeeded();
     const view = this.bridge.getView();
@@ -2119,7 +2348,6 @@ export class GlRenderer {
     // (con acimut es un rombo; su caja envolvente alimenta los tiles y
     // la cobertura de sombras). En default la huella es el rectangulo
     // alineado de siempre.
-    this.orbit = this.readOrbit();
     const footprint = groundFootprintRect(view, this.orbit, W, H);
     this.updateCamera(view, W, H, this.orbit);
     this.updateSun(view, footprint);
@@ -2131,6 +2359,7 @@ export class GlRenderer {
     for (const a of snapshot) byHex.set(a.hex, a);
     this.updateAircraft(snapshot, dt, nowMs, footprint);
     this.updateLightStyle(view);
+    this.updateFixtureStyle(view);
     this.updateFlashers(nowMs / 1000);
     this.updateBridges(dt, nowMs, byHex);
     this.updateVehicles(dt, nowMs, byHex, view);
@@ -2180,9 +2409,10 @@ export class GlRenderer {
       }
     }
 
-    // Fase 16: el conteo de puntos de luz visibles se mide con la
-    // camara ya ubicada, justo antes del render (mismo frustum).
-    this.lastLightPointsDrawn = this.countVisibleLightPoints();
+    // Fase 16: el conteo de luces visibles se mide con la camara ya
+    // ubicada, justo antes del render (mismo frustum). Fase 20: el
+    // conteo incluye las luminarias 3D (ver countVisibleLights).
+    this.lastLightPointsDrawn = this.countVisibleLights();
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -2194,6 +2424,16 @@ export class GlRenderer {
       return sanitizeOrbit(this.bridge.getOrbit());
     } catch {
       return { ...DEFAULT_ORBIT };
+    }
+  }
+
+  // Fase 20: lee la vista cenital del bridge. Cualquier error cae a
+  // inclinada (la vista de siempre), nunca a una camara rota.
+  private readTopDown(): boolean {
+    try {
+      return this.bridge.getTopDown() === true;
+    } catch {
+      return false;
     }
   }
 
@@ -2229,6 +2469,15 @@ export class GlRenderer {
       CAM_DIST * sinEl,
       tz + CAM_DIST * cosEl * Math.cos(az)
     );
+    // Fase 20: en cenital la camara queda exactamente sobre la
+    // vertical (cosEl = 0) y la direccion de vista es -Y: el up por
+    // defecto (0,1,0) seria paralelo a la vista y el lookAt caeria en
+    // su epsilon interno con una orientacion no garantizada. Con up
+    // (0,0,-1) la pantalla queda norte arriba exacto (derecha = este,
+    // arriba = norte), que es la proyeccion cenital de siempre. En
+    // inclinada el up es el clasico (0,1,0).
+    if (this.topDown) cam.up.set(0, 0, -1);
+    else cam.up.set(0, 1, 0);
     cam.lookAt(tx, 0, tz);
     cam.updateProjectionMatrix();
   }

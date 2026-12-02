@@ -149,6 +149,7 @@ import {
   ORBIT_TILT_STEP,
   applyAzimuthDelta,
   applyTiltDelta,
+  effectiveOrbit,
   isDefaultOrbit,
   orbitFromDrag,
   panDeltaOrbit,
@@ -654,8 +655,10 @@ export default function App() {
   }, [menuHidden]);
 
   // Fase 5 (WebGL): la vista inclinada la dibuja el renderer 3D
-  // (GlView) cuando esta disponible; cenital y TV siguen en el motor
-  // 2D. Fase 11: la Regional inclinada tambien es WebGL (dos placas).
+  // (GlView) cuando esta disponible; la TV sigue en el motor 2D.
+  // Fase 11: la Regional inclinada tambien es WebGL (dos placas).
+  // Fase 20: la cenital tambien es WebGL (misma escena desde arriba);
+  // el 2D queda para Motor clasico, TV y fallback.
   // glActiveRef decide por frame quien dibuja y que anclas se usan
   // para picking y coleccion.
   // Fase 6: el selector Motor manda: "2d" ni monta GlView; "auto"/"gl"
@@ -695,9 +698,11 @@ export default function App() {
   // via el bridge) y una copia en estado React solo para pintar la
   // brujula, sincronizada con throttle durante los gestos y al instante
   // en acciones discretas (botones, teclas, reset). NO se persiste:
-  // cambiar de escena o de vista (inclinada/cenital) vuelve al default
-  // (norte arriba, factor 0,55), que es la vista clasica de siempre. El
-  // motor 2D ignora la orbita por completo.
+  // cambiar de ESCENA vuelve al default (norte arriba, factor 0,55),
+  // que es la vista clasica de siempre. El motor 2D ignora la orbita
+  // por completo. Fase 20: la cenital WebGL tambien la ignora (usa la
+  // sintetica), pero no la resetea: sobrevive al viaje de ida y vuelta
+  // entre vistas (ver onTiltChange).
   const orbitRef = useRef<OrbitState>({ ...DEFAULT_ORBIT });
   const [orbitUi, setOrbitUi] = useState<OrbitState>({ ...DEFAULT_ORBIT });
   const orbitSyncRef = useRef(0);
@@ -883,6 +888,10 @@ export default function App() {
       // Fase 9: la orbita vive en App (ref de sesion); el renderer la
       // sanea al leerla, asi que aca alcanza con entregarla tal cual.
       getOrbit: () => orbitRef.current,
+      // Fase 20: la cenital en WebGL se entera por aca (vista cenital
+      // = tilt en false): el renderer pasa su camara a la vertical
+      // norte-arriba y apaga el shadow map.
+      getTopDown: () => !tiltRef.current,
       onFrame: (frameMs: number) => frameTickRef.current(frameMs),
       pick: null,
       getPerfStats: null,
@@ -2232,7 +2241,9 @@ export default function App() {
       }
       // Arranque de orbita: solo con el renderer WebGL activo (en 2D
       // estos mismos gestos conservan su significado: pan y click).
-      if (tracker.activeCount === 1 && glActiveRef.current && (e.altKey || e.button === 2)) {
+      // Fase 20: y solo en la INCLINADA: la cenital es norte arriba
+      // fija, la orbita libre no existe ahi (el arrastre panea).
+      if (tracker.activeCount === 1 && glActiveRef.current && tiltRef.current && (e.altKey || e.button === 2)) {
         orbitPointerId = e.pointerId;
       }
       canvas.classList.add("dragging");
@@ -2265,7 +2276,10 @@ export default function App() {
             // Con WebGL el pan sigue la proyeccion real de la camara:
             // con la orbita en default es la misma cuenta de siempre;
             // girada, el mapa acompana al dedo en la direccion vista.
-            const d = panDeltaOrbit(p.dx, p.dy, v, orbitRef.current);
+            // Fase 20: en cenital la camara es la sintetica (factor 1,
+            // norte arriba): la cuenta usa la orbita EFECTIVA, no la
+            // del usuario, o el pan saldria con la velocidad inclinada.
+            const d = panDeltaOrbit(p.dx, p.dy, v, effectiveOrbit(orbitRef.current, !tiltRef.current));
             v.cx -= d.dx;
             v.cy -= d.dy;
           } else {
@@ -2287,11 +2301,15 @@ export default function App() {
           // pinza es la de siempre y el twist se ignora.
           const W = window.innerWidth, H = window.innerHeight;
           const factor = g.prevDist > 0 ? g.nextDist / g.prevDist : 1;
-          const zoomed = zoomAtPointOrbit(v, orbitRef.current, g.prevMid.x, g.prevMid.y, factor, W, H);
-          const d = panDeltaOrbit(g.nextMid.x - g.prevMid.x, g.nextMid.y - g.prevMid.y, zoomed, orbitRef.current);
+          // Fase 20: zoom y pan de la pinza con la orbita efectiva
+          // (cenital = sintetica); el twist sigue siendo solo de la
+          // inclinada (en cenital no hay acimut que girar).
+          const camOrbit = effectiveOrbit(orbitRef.current, !tiltRef.current);
+          const zoomed = zoomAtPointOrbit(v, camOrbit, g.prevMid.x, g.prevMid.y, factor, W, H);
+          const d = panDeltaOrbit(g.nextMid.x - g.prevMid.x, g.nextMid.y - g.prevMid.y, zoomed, camOrbit);
           applyView({ cx: zoomed.cx - d.dx, cy: zoomed.cy - d.dy, scale: zoomed.scale });
           const twist = twistDeltaDeg(g.prevAngleDeg, g.nextAngleDeg);
-          if (twist !== 0) applyOrbit(applyAzimuthDelta(orbitRef.current, twist));
+          if (twist !== 0 && tiltRef.current) applyOrbit(applyAzimuthDelta(orbitRef.current, twist));
         } else {
           applyView(
             pinchView(v, g.prevMid, g.prevDist, g.nextMid, g.nextDist, window.innerWidth, window.innerHeight)
@@ -2316,7 +2334,7 @@ export default function App() {
       if (tap.doubleTap) {
         if (glActiveRef.current) {
           applyView(
-            zoomAtPointOrbit(viewRef.current, orbitRef.current, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
+            zoomAtPointOrbit(viewRef.current, effectiveOrbit(orbitRef.current, !tiltRef.current), tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
           );
         } else {
           applyView(
@@ -2399,7 +2417,8 @@ export default function App() {
       if (glActiveRef.current) {
         // Zoom anclado con la proyeccion de la camara libre (con la
         // orbita en default coincide con la cuenta clasica de abajo).
-        const nv = zoomAtPointOrbit(v, orbitRef.current, e.clientX, e.clientY, factor, W, H);
+        // Fase 20: en cenital, con la orbita efectiva (sintetica).
+        const nv = zoomAtPointOrbit(v, effectiveOrbit(orbitRef.current, !tiltRef.current), e.clientX, e.clientY, factor, W, H);
         v.cx = nv.cx;
         v.cy = nv.cy;
         v.scale = nv.scale;
@@ -2467,14 +2486,15 @@ export default function App() {
         }
       } else if (e.key === "m" || e.key === "M") {
         setMenuHidden((h) => toggleMenuHidden(h));
-      } else if (glActiveRef.current && (e.key === "r" || e.key === "R")) {
+      } else if (glActiveRef.current && tiltRef.current && (e.key === "r" || e.key === "R")) {
         // Fase 9: R restablece la orientacion de la camara libre
         // (acimut 0, inclinacion clasica). Solo con WebGL activo: en
         // 2D la orbita no existe y la tecla no hace nada.
+        // Fase 20: en cenital tampoco (no hay orbita que restablecer).
         resetOrbitView();
-      } else if (glActiveRef.current && (e.key === "q" || e.key === "Q")) {
+      } else if (glActiveRef.current && tiltRef.current && (e.key === "q" || e.key === "Q")) {
         applyOrbit(rotateOrbitStep(orbitRef.current, -1), true);
-      } else if (glActiveRef.current && (e.key === "e" || e.key === "E")) {
+      } else if (glActiveRef.current && tiltRef.current && (e.key === "e" || e.key === "E")) {
         applyOrbit(rotateOrbitStep(orbitRef.current, 1), true);
       }
     };
@@ -2499,12 +2519,14 @@ export default function App() {
     if (v !== REGIONAL) setFocus(v);
   };
 
-  // Fase 9: alternar inclinada/cenital tambien restablece la orbita
-  // (la cenital es 2D norte arriba; al volver a la inclinada se arranca
-  // de la vista clasica y se gira de nuevo si se quiere).
+  // Fase 9: alternar inclinada/cenital restablecia la orbita (la
+  // cenital era 2D norte arriba y al volver se arrancaba de la vista
+  // clasica). Fase 20: la cenital WebGL IGNORA la orbita (camara
+  // sintetica norte arriba) pero no la borra: la orbita del usuario
+  // queda en su ref y vuelve a mandar, intacta, al regresar a la
+  // inclinada. Cambiar de ESCENA si sigue restableciendo (onSceneChange).
   const onTiltChange = (t: boolean) => {
     setTilt(t);
-    resetOrbitView();
   };
 
   // Fase 7: botones flotantes + / - (visibles en pantallas tactiles,
@@ -2513,7 +2535,7 @@ export default function App() {
   const zoomStep = (factor: number) => {
     const W = window.innerWidth, H = window.innerHeight;
     const nv = glActiveRef.current
-      ? zoomAtPointOrbit(viewRef.current, orbitRef.current, W / 2, H / 2, factor, W, H)
+      ? zoomAtPointOrbit(viewRef.current, effectiveOrbit(orbitRef.current, !tiltRef.current), W / 2, H / 2, factor, W, H)
       : zoomAtPoint(viewRef.current, W / 2, H / 2, factor, W, H);
     const v = viewRef.current;
     v.cx = nv.cx;
@@ -2570,7 +2592,7 @@ export default function App() {
           <button onClick={() => zoomStep(1 / 1.35)} aria-label="Alejar">−</button>
         </div>
       )}
-      {!tvMode && glEnabled && glStatus === "ready" && (
+      {!tvMode && tilt && glEnabled && glStatus === "ready" && (
         <div className="orbit-tools" role="group" aria-label="Cámara 3D">
           <div className="orbit-col">
             <button onClick={() => applyOrbit(applyTiltDelta(orbitRef.current, ORBIT_TILT_STEP), true)} aria-label="Cámara más cenital" title="Cámara más cenital">▲</button>
@@ -2644,7 +2666,7 @@ export default function App() {
             <div className="row"><span>Triángulos</span><b>{perfStats?.triangles ?? "-"}</b></div>
             <div className="row"><span>Texturas en GPU</span><b>{perfStats?.textures ?? "-"}</b></div>
             <div className="row"><span>Geometrías en GPU</span><b>{perfStats?.geometries ?? "-"}</b></div>
-            <div className="row"><span>Puntos de luz dibujados</span><b>{perfStats?.lightPointsDrawn != null ? perfStats.lightPointsDrawn.toLocaleString() : "-"}</b></div>
+            <div className="row"><span>Luces dibujadas (puntos + luminarias)</span><b>{perfStats?.lightPointsDrawn != null ? perfStats.lightPointsDrawn.toLocaleString() : "-"}</b></div>
             <div className="row"><span>Aviones actualizados</span><b>{perfStats?.aircraftUpdated != null ? `${perfStats.aircraftUpdated} de ${perfStats.aircraftTotal}` : "-"}</b></div>
             {formatServerHealth(serverHealth) && (
               <div className="row"><span>Servidor</span><b>{formatServerHealth(serverHealth)}</b></div>
@@ -2668,6 +2690,12 @@ export default function App() {
           )}
           {tilt && glStatus === "failed" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>WebGL no disponible en este navegador: inclinada en 2D clásico.</p>
+          )}
+          {!tilt && glStatus === "ready" && motor !== "2d" && (
+            <p className="sub" style={{ margin: "0 0 6px" }}>Cenital en 3D (WebGL): la misma escena desde arriba, norte arriba y sin sombras; los techos, los modelos y las luminarias son los de la inclinada{scene === REGIONAL ? ", en los dos aeropuertos a la vez" : ""}. La cámara libre es solo de la inclinada: tu órbita queda guardada y vuelve al regresar.</p>
+          )}
+          {!tilt && glStatus === "failed" && (
+            <p className="sub" style={{ margin: "0 0 6px" }}>WebGL no disponible en este navegador: cenital en 2D clásico.</p>
           )}
           <select value={mode} onChange={(e) => setMode(e.target.value as "auto" | "dia" | "noche")} aria-label="Modo dia/noche">
             <option value="auto">Automático ({night ? "noche" : "día"} en {focusCfg?.iata ?? ""})</option>
