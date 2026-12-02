@@ -35,12 +35,20 @@ export const PALETTES = {
     // captura diurna de Nico (beige-verde lavado, sin vida). La paleta
     // sube en saturacion y calidez hacia la referencia ilustrada:
     // pasto mas verde, hormigon mas calido, agua mas azul.
-    grass: "#aac284", forest: "#7ca45c", water: "#6ea9c6", waterEdge: "#a9d3e3",
-    parking: "#bfc0b8", road: "#9a9ea6", roadDash: "rgba(255,255,255,0.55)",
-    apron: "#c9b995", taxiway: "#b3aea1", taxiCenter: "#d9ba3c",
-    runway: "#565a5f", runwayMark: "#f4f4f0",
-    roof: "#f0ead9", wall: "#b3aa97", wallDark: "#9a917c",
-    label: "#3d4753", taxiLabel: "#5c5322", tree: "#557c3e",
+    // Fase 12.1 (R1): esa subida se paso de rosca: en la iPad el dia
+    // salia con "muchisimo brillo e ilegible" (el harness media
+    // luminancia media 173-178 con dispersion 27-37: todo claro y
+    // plano). La paleta baja en luminancia y se enriquece: superficies
+    // mas oscuras y saturadas, y el detalle se lee por CONTRASTE
+    // (juntas, goma y parches mas marcados, ver groundDetail), no por
+    // brillo general. Banda objetivo medida por el harness: media del
+    // encuadre 88-140, dispersion p90-p10 >= 52.
+    grass: "#749c49", forest: "#4f7a34", water: "#3d7d9b", waterEdge: "#7fb2c9",
+    parking: "#71736a", road: "#767b84", roadDash: "rgba(255,255,255,0.55)",
+    apron: "#a6956e", taxiway: "#736a56", taxiCenter: "#d9ba3c",
+    runway: "#4c5054", runwayMark: "#f4f4f0",
+    roof: "#e9e1cd", wall: "#a3987f", wallDark: "#877d66",
+    label: "#3d4753", taxiLabel: "#5c5322", tree: "#4c7038",
     airportName: "rgba(29,39,51,0.35)",
   },
   night: {
@@ -95,13 +103,13 @@ export function grassPatternCanvas(night: boolean): HTMLCanvasElement {
   const c = document.createElement("canvas");
   c.width = 128; c.height = 128;
   const g = c.getContext("2d")!;
-  g.fillStyle = night ? "#243528" : "#a9c184";
+  g.fillStyle = night ? "#243528" : "#749c49";
   g.fillRect(0, 0, 128, 128);
   const rnd = mulberry32(night ? 777 : 1234);
   for (let i = 0; i < 900; i++) {
     g.fillStyle = rnd() > 0.5
-      ? (night ? "rgba(255,255,255,0.03)" : "rgba(70,100,50,0.10)")
-      : (night ? "rgba(0,0,0,0.10)" : "rgba(255,255,240,0.08)");
+      ? (night ? "rgba(255,255,255,0.03)" : "rgba(70,100,50,0.13)")
+      : (night ? "rgba(0,0,0,0.10)" : "rgba(255,255,240,0.10)");
     g.fillRect(rnd() * 128, rnd() * 128, 2, 2);
   }
   grassPatterns[key] = c;
@@ -240,7 +248,7 @@ export function fillBackground(ctx: CanvasRenderingContext2D, W: number, H: numb
     }
     bgPatterns[key] = pattern;
   }
-  ctx.fillStyle = pattern ?? (night ? "#243528" : "#aac284");
+  ctx.fillStyle = pattern ?? (night ? "#243528" : "#749c49");
   ctx.fillRect(0, 0, W, H);
 }
 
@@ -358,8 +366,8 @@ export function drawGroundLayer(
       tracePath(ctx, f.path, toScreen);
       ctx.closePath();
       ctx.fillStyle = wash > 0
-        ? `rgba(255,250,220,${(wash * 0.19).toFixed(3)})`
-        : `rgba(20,40,16,${(-wash * 0.19).toFixed(3)})`;
+        ? `rgba(255,250,220,${(wash * 0.30).toFixed(3)})`
+        : `rgba(20,40,16,${(-wash * 0.30).toFixed(3)})`;
       ctx.fill();
       for (let gx = Math.floor(x0 / CELL); gx * CELL < x1; gx++) {
         for (let gy = Math.floor(y0 / CELL); gy * CELL < y1; gy++) {
@@ -367,10 +375,10 @@ export function drawGroundLayer(
           const n = valueNoise(cxm, cym, 260, f.kind === "forest" ? 21 : 7);
           if (n > 0.58) {
             worldEllipse(cxm, cym, CELL * 0.72, CELL * 0.55, 0,
-              night ? `rgba(120,110,60,${(n - 0.58) * 0.3})` : `rgba(199,181,118,${(n - 0.58) * 0.95})`);
+              night ? `rgba(120,110,60,${(n - 0.58) * 0.3})` : `rgba(199,181,118,${(n - 0.58) * 1.5})`);
           } else if (n < 0.36) {
             worldEllipse(cxm, cym, CELL * 0.7, CELL * 0.52, 0,
-              night ? `rgba(10,26,12,${(0.36 - n) * 0.5})` : `rgba(86,112,54,${(0.36 - n) * 0.85})`);
+              night ? `rgba(10,26,12,${(0.36 - n) * 0.5})` : `rgba(86,112,54,${(0.36 - n) * 1.6})`);
           }
           // Segunda octava fina: manchones chicos que rompen la
           // uniformidad al mirar de cerca.
@@ -393,8 +401,8 @@ export function drawGroundLayer(
               if (Math.abs(n3 - 0.5) < 0.17) continue;
               worldEllipse(pxm, pym, CELL * 0.21, CELL * 0.16, 0,
                 n3 > 0.5
-                  ? (night ? `rgba(150,140,80,${(n3 - 0.5) * 0.14})` : `rgba(206,190,128,${(n3 - 0.5) * 0.55})`)
-                  : (night ? `rgba(8,20,10,${(0.5 - n3) * 0.2})` : `rgba(80,106,50,${(0.5 - n3) * 0.55})`));
+                  ? (night ? `rgba(150,140,80,${(n3 - 0.5) * 0.14})` : `rgba(206,190,128,${(n3 - 0.5) * 0.9})`)
+                  : (night ? `rgba(8,20,10,${(0.5 - n3) * 0.2})` : `rgba(80,106,50,${(0.5 - n3) * 0.9})`));
             }
           }
         }
@@ -455,7 +463,7 @@ export function drawGroundLayer(
   // son miles de losas; el tile solo necesita las suyas).
   const apronPolys = byKind(["apron"]).filter((f) => f.polygon && f.path.length >= 3);
   if (zs >= DETAIL_GATES.DIRT_EDGE) {
-    ctx.strokeStyle = night ? "rgba(0,0,0,0.32)" : "rgba(58,52,38,0.25)";
+    ctx.strokeStyle = night ? "rgba(0,0,0,0.32)" : "rgba(58,52,38,0.30)";
     ctx.lineWidth = Math.max(0.8, 1.7 * s);
     for (const f of apronPolys) {
       if (!hitsVis(bboxOf(f.path))) continue;
@@ -485,12 +493,12 @@ export function drawGroundLayer(
           const [sx0, sy0] = toScreen(i * SLAB_STEP_M, (j + 1) * SLAB_STEP_M);
           const [sx1, sy1] = toScreen((i + 1) * SLAB_STEP_M, j * SLAB_STEP_M);
           ctx.fillStyle = tone > 0
-            ? `rgba(255,252,240,${(tone * 0.072).toFixed(3)})`
-            : `rgba(24,22,18,${(-tone * 0.08).toFixed(3)})`;
+            ? `rgba(255,252,240,${(tone * 0.088).toFixed(3)})`
+            : `rgba(24,22,18,${(-tone * 0.098).toFixed(3)})`;
           ctx.fillRect(sx0, sy0, sx1 - sx0, sy1 - sy0);
         }
       }
-      ctx.strokeStyle = night ? "rgba(0,0,0,0.4)" : "rgba(43,39,29,0.30)";
+      ctx.strokeStyle = night ? "rgba(0,0,0,0.4)" : "rgba(43,39,29,0.38)";
       ctx.lineWidth = Math.max(0.7, 0.13 * s);
       ctx.beginPath();
       for (let i = i0; i <= i1 + 1; i++) {
@@ -553,7 +561,7 @@ export function drawGroundLayer(
           const px = b.minX + rnd() * (b.maxX - b.minX);
           const py = b.minY + rnd() * (b.maxY - b.minY);
           worldEllipse(px, py, 9 + rnd() * 13, 6 + rnd() * 8, rnd() * Math.PI,
-            night ? "rgba(0,0,0,0.16)" : "rgba(32,32,30,0.11)");
+            night ? "rgba(0,0,0,0.16)" : "rgba(32,32,30,0.13)");
         }
         ctx.restore();
       } else if (f.path.length >= 2) {
@@ -566,7 +574,7 @@ export function drawGroundLayer(
           const py = f.path[seg][1] + (f.path[seg + 1][1] - f.path[seg][1]) * t;
           const ang = Math.atan2(f.path[seg + 1][1] - f.path[seg][1], f.path[seg + 1][0] - f.path[seg][0]);
           worldEllipse(px, py, 8 + rnd() * 10, wMeters * 0.34, ang,
-            night ? "rgba(0,0,0,0.16)" : "rgba(32,32,30,0.11)");
+            night ? "rgba(0,0,0,0.16)" : "rgba(32,32,30,0.13)");
         }
       }
     }
@@ -612,7 +620,7 @@ export function drawGroundLayer(
           const off = (rnd() - 0.5) * w * 0.5;
           worldEllipse(a[0] + ux * d + nx * off, a[1] + uy * d + ny * off,
             14 + rnd() * 18, w * (0.16 + rnd() * 0.12), ang,
-            night ? "rgba(0,0,0,0.2)" : "rgba(22,22,22,0.12)");
+            night ? "rgba(0,0,0,0.2)" : "rgba(22,22,22,0.14)");
         }
         ctx.restore();
       }
@@ -627,7 +635,7 @@ export function drawGroundLayer(
             const prof = rubberProfile(d) * usage;
             if (prof <= 0.03) continue;
             const cxm = ox + ux * dir * d, cym = oy + uy * dir * d;
-            const alpha = prof * (night ? 0.34 : 0.33);
+            const alpha = prof * (night ? 0.34 : 0.37);
             const fill = `rgba(20,19,17,${alpha.toFixed(3)})`;
             for (const off of [-3.1, 3.1]) {
               worldEllipse(cxm + nx * off, cym + ny * off, 6.5, 2.4, ang, fill);

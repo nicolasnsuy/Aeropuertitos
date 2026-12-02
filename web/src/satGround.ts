@@ -11,6 +11,7 @@
 // fallida por la sesion y el llamador cae a Detallado con aviso; el
 // fallo se resetea al cambiar de escena.
 import { texturePlan, type GroundExtent } from "./gl/groundTexture";
+import { GHOST_MUTE_ALPHA, GHOST_MUTE_COLOR, type WorldPolygon } from "./ghostMute";
 import {
   SAT_NIGHT_GRADE,
   chooseZoom,
@@ -30,6 +31,10 @@ export interface SatPlateInfo {
   origin: LatLon;
   // Desplazamiento de la placa dentro del marco de la escena (Regional).
   offset: [number, number];
+  // Fase 12.1 (R4): zonas de atenuacion de aviones fantasma en el
+  // marco LOCAL de la placa (ver ghostMute.ts). Se hornean en cada
+  // composicion (base y regiones), nunca son una capa por frame.
+  muteZones?: WorldPolygon[];
 }
 
 const IMAGE_CACHE_CAP = 1200;
@@ -178,6 +183,27 @@ export class SatGroundManager {
       if (!img) continue;
       const r = tileDrawRect(t, localExtent, plate.origin, ppm);
       g.drawImage(img, r.dx, r.dy, r.dw, r.dh);
+    }
+    // Fase 12.1 (R4): velo anti-fantasma horneado sobre plataformas y
+    // entornos de stands (la foto trae aviones estacionados de otro
+    // dia). Va antes de la calificacion nocturna: la noche lo oscurece
+    // como al resto de la foto.
+    if (plate.muteZones?.length) {
+      g.save();
+      g.globalAlpha = GHOST_MUTE_ALPHA;
+      g.fillStyle = GHOST_MUTE_COLOR;
+      for (const poly of plate.muteZones) {
+        g.beginPath();
+        poly.forEach(([x, y], i) => {
+          const px = (x - localExtent.minX) * ppm;
+          const py = heightPx - (y - localExtent.minY) * ppm;
+          if (i === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        });
+        g.closePath();
+        g.fill();
+      }
+      g.restore();
     }
     return night ? this.gradeNight(c) : c;
   }

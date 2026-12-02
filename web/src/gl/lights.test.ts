@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BEACON_PERIOD_S,
+  NIGHT_VIS,
   STROBE_PERIOD_S,
   beaconIntensity,
   beaconLit,
@@ -98,5 +99,22 @@ describe("reglas de activacion y factores", () => {
     expect(navFactor(false)).toBeLessThan(1);
     expect(strobeFactor(true)).toBe(1);
     expect(strobeFactor(false)).toBeGreaterThan(navFactor(false));
+  });
+});
+
+describe("NIGHT_VIS (Fase 12.1, R2: visibilidad nocturna de aviones)", () => {
+  it("el charco crece respecto de la Fase 12 sin iluminar la escena", () => {
+    // Fase 12: opacidad 0,5 y diametro 2,1 fijos en el renderer.
+    expect(NIGHT_VIS.glowOpacity).toBeGreaterThan(0.5);
+    expect(NIGHT_VIS.glowOpacity).toBeLessThanOrEqual(0.75);
+    expect(NIGHT_VIS.glowDiameterFactor).toBeGreaterThan(2.1);
+    expect(NIGHT_VIS.glowDiameterFactor).toBeLessThanOrEqual(3);
+  });
+
+  it("el realce de fuselaje y de sprites es sutil y positivo", () => {
+    expect(NIGHT_VIS.fuselageEnvLift).toBeGreaterThan(0);
+    expect(NIGHT_VIS.fuselageEnvLift).toBeLessThanOrEqual(0.5);
+    expect(NIGHT_VIS.spriteScale).toBeGreaterThan(1);
+    expect(NIGHT_VIS.spriteScale).toBeLessThanOrEqual(1.6);
   });
 });

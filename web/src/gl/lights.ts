@@ -61,6 +61,29 @@ export function strobesActive(ground: boolean, speedKt: number | null): boolean 
   return (speedKt ?? 0) > 5;
 }
 
+// ---------- Visibilidad nocturna de los aviones (Fase 12.1, R2) ----------
+// La noche de la Fase 12 quedo legible en el suelo, pero Nico reporto
+// que "no se ven casi los vuelos en la pantalla": fuselajes oscuros
+// (entorno a 0,5), charco chico y sprites de luces discretos. Estas
+// constantes suben la presencia del AVION sin iluminar la escena:
+// charco de floodlight mas grande y opaco bajo cada avion en tierra,
+// realce de entorno solo en los materiales de los aviones y sprites
+// de luces mas grandes de noche. Son valores puros: el harness de la
+// Fase 12.1 los puntua como proxy (no renderiza WebGL).
+export const NIGHT_VIS = {
+  // Opacidad del charco aditivo bajo el avion en tierra (GL).
+  glowOpacity: 0.62,
+  // Diametro del charco como multiplo del mayor entre largo y
+  // envergadura del modelo (antes 2,1 fijo en el renderer).
+  glowDiameterFactor: 2.6,
+  // Suma a envMapIntensity de los materiales de livery de noche
+  // (sobre el base de cada material; de dia se restaura el base).
+  fuselageEnvLift: 0.3,
+  // Multiplicador de escala de los sprites de luces (nav, baliza,
+  // strobes) de noche. De dia, 1.
+  spriteScale: 1.35,
+} as const;
+
 // Factor de intensidad segun luz ambiente: las luces de navegacion se
 // ven plenas de noche y tenues de dia; los strobes se ven siempre.
 export function navFactor(night: boolean): number {

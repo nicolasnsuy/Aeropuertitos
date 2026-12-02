@@ -46,6 +46,13 @@ import type { GlAircraftState, GlBridge, GlPlateData } from "./gl/renderer";
 import { offsetStands } from "./gl/plates";
 import { groundExtent, texturePlan, type GroundExtent } from "./gl/groundTexture";
 import { SAT_ATTRIBUTION, SatGroundManager, type SatPlateInfo } from "./satGround";
+import { ghostMuteZones, type WorldPolygon } from "./ghostMute";
+import {
+  angleDeltaDeg,
+  deriveStandOrientations,
+  standPointKey,
+  type StandOrientation,
+} from "./standOrientation";
 import { resolveRenderer, shouldMountGl } from "./rendererSelect";
 import {
   TIER_LABEL,
@@ -537,6 +544,35 @@ export default function App() {
     }
     return out;
   };
+  // Fase 12.1 (R4): zonas anti-fantasma de una placa en su marco
+  // LOCAL (las features de la escena ya llevan el offset aplicado:
+  // se deriva en el marco de la escena y se traslada restando el
+  // offset). Memo por aeropuerto: la geometria no cambia en sesion.
+  // Fase 12.1: orientaciones de stand derivadas por escena (cache
+  // por identidad de features) y rumbo DIBUJADO suavizado de los
+  // estacionados (el avion gira hacia el rumbo de la puerta en unos
+  // frames, sin saltos; al dejar el stand se olvida y manda el ADS-B).
+  const sceneOrientationCacheRef = useRef(new WeakMap<GeoFeature[], Map<string, StandOrientation>>());
+  const orientationTableFor = (ap: SceneAirport): Map<string, StandOrientation> => {
+    let table = sceneOrientationCacheRef.current.get(ap.features);
+    if (!table) {
+      table = deriveStandOrientations(ap.features).byPoint;
+      sceneOrientationCacheRef.current.set(ap.features, table);
+    }
+    return table;
+  };
+  const parkedHeadingRef = useRef(new Map<string, number>());
+  const ghostZonesCacheRef = useRef(new Map<string, WorldPolygon[]>());
+  const muteZonesFor = (ap: SceneAirport): WorldPolygon[] => {
+    let zones = ghostZonesCacheRef.current.get(ap.icao);
+    if (!zones) {
+      zones = ghostMuteZones(ap.features).map((poly) =>
+        poly.map(([x, y]) => [x - ap.offset[0], y - ap.offset[1]] as [number, number])
+      );
+      ghostZonesCacheRef.current.set(ap.icao, zones);
+    }
+    return zones;
+  };
   // Fase 12: placa satelital de una extension pedida por el renderer
   // (la base de cada placa se pide con SU extension de suelo: se busca
   // la placa cuya extension coincide) o de una region de detalle (la
@@ -550,7 +586,7 @@ export default function App() {
         Math.abs(ext.minX - extent.minX) < 1 && Math.abs(ext.maxX - extent.maxX) < 1 &&
         Math.abs(ext.minY - extent.minY) < 1 && Math.abs(ext.maxY - extent.maxY) < 1
       ) {
-        return { icao: ap.icao, origin: { lat: ap.cfg.lat, lon: ap.cfg.lon }, offset: ap.offset };
+        return { icao: ap.icao, origin: { lat: ap.cfg.lat, lon: ap.cfg.lon }, offset: ap.offset, muteZones: muteZonesFor(ap) };
       }
     }
     return null;
@@ -563,7 +599,7 @@ export default function App() {
       const ext = groundExtent(ap.features);
       if (!ext) continue;
       if (cx >= ext.minX && cx <= ext.maxX && cy >= ext.minY && cy <= ext.maxY) {
-        return { icao: ap.icao, origin: { lat: ap.cfg.lat, lon: ap.cfg.lon }, offset: ap.offset };
+        return { icao: ap.icao, origin: { lat: ap.cfg.lat, lon: ap.cfg.lon }, offset: ap.offset, muteZones: muteZonesFor(ap) };
       }
     }
     return null;
@@ -1527,11 +1563,17 @@ export default function App() {
       // el WebGL, asi un avion estacionado se dibuja en el mismo
       // lugar en los dos motores.
       const standSceneByHex = new Map<string, { x: number; y: number }>();
+      const standHeadingSceneByHex = new Map<string, number>();
       for (const ap of sceneAirportsRef.current) {
         const list = liveMapRef.current[ap.icao]?.stands?.list ?? [];
+        const orientations = orientationTableFor(ap);
         for (const s of list) {
           if (s.occupied && s.hex) {
-            standSceneByHex.set(s.hex, { x: s.x + ap.offset[0], y: s.y + ap.offset[1] });
+            const sx = s.x + ap.offset[0];
+            const sy = s.y + ap.offset[1];
+            standSceneByHex.set(s.hex, { x: sx, y: sy });
+            const o = orientations.get(standPointKey(sx, sy));
+            if (o) standHeadingSceneByHex.set(s.hex, o.headingDeg);
           }
         }
       }
@@ -1541,26 +1583,53 @@ export default function App() {
         const k = Math.min(1, Math.max(0, (now - t.prevAt) / Math.max(1, t.currAt - t.prevAt)));
         let x = t.prev[0] + (t.curr[0] - t.prev[0]) * k;
         let y = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
+        // Fase 12.1: rumbo DIBUJADO de los estacionados. Si el avion
+        // ocupa un stand con orientacion derivada, se dibuja con el
+        // rumbo de la puerta (suavizado frame a frame hacia el
+        // objetivo), no con el rumbo ADS-B: ver standOrientation.ts.
+        let drawT = t;
         if (a.ground) {
-          // Anclaje por tren de morro (parkedAnchor.ts): la silueta
-          // deja de centrarse en el punto reportado y el morro ya no
-          // se mete en la terminal.
-          const pt = parkedAnchorTransform({
-            x, y,
-            headingDeg: a.track,
-            ground: true,
-            lengthM: aircraftSize(a.type, a.category).length,
-            sizeF: aircraftSizeFactorRef.current,
-            stand: standSceneByHex.get(a.hex) ?? null,
-          });
-          x = pt.x;
-          y = pt.y;
+          const target = standHeadingSceneByHex.get(a.hex) ?? null;
+          if (target != null) {
+            const prevH = parkedHeadingRef.current.get(a.hex);
+            const rendered =
+              prevH == null ? target : prevH + angleDeltaDeg(prevH, target) * 0.18;
+            parkedHeadingRef.current.set(a.hex, rendered);
+            if (a.track == null || Math.abs(angleDeltaDeg(a.track, rendered)) > 0.01) {
+              drawT = { ...t, data: { ...a, track: rendered } };
+            }
+            // Anclaje por tren de morro (parkedAnchor.ts): la silueta
+            // deja de centrarse en el punto reportado y el morro ya no
+            // se mete en la terminal.
+            const pt = parkedAnchorTransform({
+              x, y,
+              headingDeg: rendered,
+              ground: true,
+              lengthM: aircraftSize(a.type, a.category).length,
+              sizeF: aircraftSizeFactorRef.current,
+              stand: standSceneByHex.get(a.hex) ?? null,
+            });
+            x = pt.x;
+            y = pt.y;
+          } else {
+            if (parkedHeadingRef.current.has(a.hex)) parkedHeadingRef.current.delete(a.hex);
+            const pt = parkedAnchorTransform({
+              x, y,
+              headingDeg: a.track,
+              ground: true,
+              lengthM: aircraftSize(a.type, a.category).length,
+              sizeF: aircraftSizeFactorRef.current,
+              stand: standSceneByHex.get(a.hex) ?? null,
+            });
+            x = pt.x;
+            y = pt.y;
+          }
         }
         const [gx, gy] = toScreen(x, y);
         const raise = view.tilt ? altitudeRaisePx(a.altFt, a.ground) : 0;
         if (gx < -90 || gy - raise < -90 || gx > W + 90 || gy - raise > H + 90) continue;
         anchors.set(a.hex, [gx, gy - raise]);
-        items.push({ kind: "aircraft", key: aircraftSortKey(gy, raise), t, x, y });
+        items.push({ kind: "aircraft", key: aircraftSortKey(gy, raise), t: drawT, x, y });
       }
       anchorsRef.current = anchors;
 
@@ -1604,7 +1673,7 @@ export default function App() {
           const gr = 38 * view.scale;
           if (gr > 3) {
             const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
-            g.addColorStop(0, "rgba(255,206,132,0.20)");
+            g.addColorStop(0, "rgba(255,206,132,0.26)");
             g.addColorStop(1, "rgba(255,206,132,0)");
             ctx.fillStyle = g;
             ctx.beginPath();

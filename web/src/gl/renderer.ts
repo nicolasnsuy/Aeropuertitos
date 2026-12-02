@@ -81,6 +81,7 @@ import { TIER_PARAMS, type GroundSetting, type TierParams } from "../quality";
 import {
   buildAircraft,
   disposeAircraftCaches,
+  applyLightsNightScale,
   disposeAircraftLights,
   liveryMaterials,
   setNightWindows,
@@ -89,6 +90,7 @@ import {
 import { gearVisible, propMode } from "./modelDetails";
 import { resolveLods, type Lod, type LodItem } from "./lod";
 import {
+  NIGHT_VIS,
   beaconIntensity,
   navFactor,
   phaseForId,
@@ -117,6 +119,23 @@ import {
   type LightCategory,
 } from "../airfieldLights";
 import { buildingSeedKey, buildingTint } from "../buildings";
+import {
+  effectiveHeightM,
+  facadeKindFor,
+  roofFittingsPlan,
+  type FacadeKind,
+} from "../buildingStyle";
+import {
+  makeFacadeDayTexture,
+  makeFacadeNightTexture,
+  makeRoofTexture,
+} from "./facadeTexture";
+import {
+  deriveStandOrientations,
+  renderedParkedHeading,
+  standPointKey,
+  type StandOrientation,
+} from "../standOrientation";
 
 export interface GlAircraftState {
   hex: string;
@@ -239,6 +258,9 @@ interface AircraftNode {
   // escala de dibujo). Se crea perezosamente la primera noche en
   // puerta y se muestra/oculta por frame.
   glow: THREE.Mesh | null;
+  // Fase 12.1 (R2): ultimo estado dia/noche aplicado a la escala de
+  // los sprites de luces del nodo (null = sin aplicar).
+  lightsNight: boolean | null;
 }
 
 interface BridgeNode {
@@ -264,7 +286,10 @@ interface PlateState {
   basePpm: number;
   tileRange: TileRange | null;
   tilesActive: boolean;
-  buildingsMesh: THREE.Mesh | null;
+  buildingsMesh: THREE.Object3D | null;
+  // Fase 12.1 (R4): malla fusionada de detalle de techo (unidades y
+  // parapetos) de la placa; una sola por placa, o null.
+  roofFittingsMesh: THREE.Mesh | null;
   // Fase 10.1: los puntos estaticos van separados POR CATEGORIA (cada
   // una con su Points: tamano y fundido por escala son por categoria).
   lightPoints: Partial<Record<LightCategory, THREE.Points>>;
@@ -351,11 +376,35 @@ export class GlRenderer {
   // fondo oscuro multiplicaba la pared y dejaba la terminal como un
   // bloque marron con ruido de estatica.
   private roofMat = new THREE.MeshStandardMaterial({ color: "#f0ead9", roughness: 0.95, vertexColors: true });
-  private wallMat = new THREE.MeshStandardMaterial({
-    color: "#b3aa97", roughness: 0.95, vertexColors: true,
-    emissive: "#ffffff", emissiveIntensity: 0,
-  });
-  private facadeTex: THREE.Texture | null = null;
+  // Fase 12.1 (R3): materiales de pared POR TIPO DE FACHADA (cuatro
+  // como maximo, compartidos por todos los edificios de la escena):
+  // mapa difuso diurno con la estructura de la fachada (grilla de
+  // ventanas, bandas de vidrio o chapa segun el tipo) y mapa emisivo
+  // nocturno con las ventanas encendidas. Los edificios se fusionan
+  // por tipo: a lo sumo un draw call extra por tipo presente, ningun
+  // material por edificio. La textura de techo (costuras de panel)
+  // va sobre roofMat, tambien compartida.
+  private wallMats = new Map<FacadeKind, THREE.MeshStandardMaterial>();
+  private facadeDayTex = new Map<FacadeKind, THREE.Texture>();
+  private facadeNightTex = new Map<FacadeKind, THREE.Texture>();
+  private roofTex: THREE.Texture | null = null;
+
+  private wallMatFor(kind: FacadeKind): THREE.MeshStandardMaterial {
+    let mat = this.wallMats.get(kind);
+    if (mat) return mat;
+    const day = makeFacadeDayTexture(kind);
+    const nightTex = makeFacadeNightTexture(kind);
+    this.facadeDayTex.set(kind, day);
+    this.facadeNightTex.set(kind, nightTex);
+    mat = new THREE.MeshStandardMaterial({
+      map: day, roughness: 0.95, vertexColors: true,
+      emissive: "#ffffff", emissiveMap: nightTex, emissiveIntensity: 0,
+    });
+    mat.color.set(this.night ? "#8a857c" : "#ffffff");
+    mat.emissiveIntensity = this.night ? NIGHT_FACADE_EMISSIVE : 0;
+    this.wallMats.set(kind, mat);
+    return mat;
+  }
   // Fase 10.1: sprite redondo compartido de los puntos de luz (ver
   // makeLightSpriteTexture) y constantes de calificacion nocturna.
   private lightSpriteTex: THREE.Texture | null = null;
@@ -408,7 +457,7 @@ export class GlRenderer {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // Fase 6: el shadow map NO se re-renderiza solo cada frame (ese era
@@ -434,7 +483,7 @@ export class GlRenderer {
     const underGeo = new THREE.PlaneGeometry(140000, 140000);
     this.underMesh = new THREE.Mesh(
       underGeo,
-      new THREE.MeshStandardMaterial({ color: "#aac284", roughness: 1 })
+      new THREE.MeshStandardMaterial({ color: "#749c49", roughness: 1 })
     );
     this.underMesh.rotation.x = -Math.PI / 2;
     this.underMesh.position.y = -0.6;
@@ -554,8 +603,11 @@ export class GlRenderer {
     this.disposables = [];
     disposeAircraftCaches();
     this.roofMat.dispose();
-    this.wallMat.dispose();
-    this.facadeTex?.dispose();
+    this.roofTex?.dispose();
+    for (const mat of this.wallMats.values()) mat.dispose();
+    for (const tex of this.facadeDayTex.values()) tex.dispose();
+    for (const tex of this.facadeNightTex.values()) tex.dispose();
+    this.roofFittingsMat.dispose();
     this.lightSpriteTex?.dispose();
     (this.underMesh.material as THREE.Material).dispose();
     (this.ring.material as THREE.Material).dispose();
@@ -727,6 +779,7 @@ export class GlRenderer {
       tileRange: null,
       tilesActive: false,
       buildingsMesh: null,
+      roofFittingsMesh: null,
       lightPoints: {},
       flasherPoints: null,
       flasherData: [],
@@ -754,8 +807,15 @@ export class GlRenderer {
     }
     if (plate.buildingsMesh) {
       this.scene.remove(plate.buildingsMesh);
-      plate.buildingsMesh.geometry.dispose();
+      plate.buildingsMesh.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
+      });
       plate.buildingsMesh = null;
+    }
+    if (plate.roofFittingsMesh) {
+      this.scene.remove(plate.roofFittingsMesh);
+      plate.roofFittingsMesh.geometry.dispose();
+      plate.roofFittingsMesh = null;
     }
     for (const pts of Object.values(plate.lightPoints)) {
       if (!pts) continue;
@@ -991,7 +1051,26 @@ export class GlRenderer {
   private buildBuildings(plate: PlateState, flat: boolean): void {
     const buildings = plate.data.buildings;
     if (!buildings.length) return;
-    const geos: THREE.BufferGeometry[] = [];
+    if (!this.roofTex) {
+      this.roofTex = makeRoofTexture();
+      this.roofMat.map = this.roofTex;
+      this.roofMat.needsUpdate = true;
+    }
+    // Fase 12.1 (R3): cada edificio se clasifica por tipo de fachada
+    // (buildingStyle: kind, huella y cercania al stand mas cercano) y
+    // los extruidos se fusionan POR TIPO, cada grupo con su material
+    // de pared texturado. La altura pasa por el saneamiento por
+    // huella (effectiveHeightM): nada de terminales-torre de 60 m.
+    const standPts = plateStandPts(plate.data);
+    const nearestStandM = (cx: number, cy: number): number | null => {
+      let best: number | null = null;
+      for (const s of standPts) {
+        const d = Math.hypot(s.x - cx, s.y - cy);
+        if (best === null || d < best) best = d;
+      }
+      return best;
+    };
+    const byKind = new Map<FacadeKind, THREE.BufferGeometry[]>();
     for (const b of buildings) {
       try {
         const shape = new THREE.Shape();
@@ -1004,7 +1083,7 @@ export class GlRenderer {
           // Fase 11: en modo plano (fallback por conteo combinado, ver
           // plates.ts) la extrusion es una huella chata: conserva la
           // planta y la oclusion contra el suelo, sin paredes reales.
-          depth: flat ? FLAT_BUILDING_HEIGHT_M : Math.max(2.5, b.heightM),
+          depth: flat ? FLAT_BUILDING_HEIGHT_M : Math.max(2.5, effectiveHeightM(b)),
           bevelEnabled: false,
         });
         geo.rotateX(-Math.PI / 2); // huella a XZ (Z = -Y local), altura a +Y
@@ -1023,20 +1102,96 @@ export class GlRenderer {
           colArr[i * 3 + 2] = t[2];
         }
         geo.setAttribute("color", new THREE.BufferAttribute(colArr, 3));
-        geos.push(geo);
+        const kind = facadeKindFor(b, nearestStandM(b.cx, b.cy));
+        const arr = byKind.get(kind);
+        if (arr) arr.push(geo);
+        else byKind.set(kind, [geo]);
       } catch {
         // un poligono roto no tumba el resto de los edificios
       }
     }
-    if (!geos.length) return;
-    const merged = mergeGeometries(geos, true);
-    for (const g of geos) g.dispose();
-    if (!merged) return;
-    const mesh = new THREE.Mesh(merged, [this.roofMat, this.wallMat]);
-    mesh.castShadow = !flat;
-    mesh.receiveShadow = true;
-    this.scene.add(mesh);
-    plate.buildingsMesh = mesh;
+    if (!byKind.size) return;
+    const group = new THREE.Group();
+    for (const [kind, geos] of byKind) {
+      const merged = mergeGeometries(geos, true);
+      for (const g of geos) g.dispose();
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, [this.roofMat, this.wallMatFor(kind)]);
+      mesh.castShadow = !flat;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+    if (!group.children.length) return;
+    this.scene.add(group);
+    plate.buildingsMesh = group;
+    // Fase 12.1 (R4): detalle de techo fusionado (unidades HVAC y
+    // parapetos) en UNA malla mas por placa. En modo plano (fallback
+    // regional) no aplica: los prismas son huellas, no edificios.
+    if (!flat) this.buildRoofFittings(plate);
+  }
+
+  // Fase 12.1: orientaciones de stand derivadas por placa (cache por
+  // identidad de datos de geometria: se derivan una sola vez).
+  private standOrientationCache = new WeakMap<GlPlateData, Map<string, StandOrientation>>();
+  private standOrientationsFor(data: GlPlateData): Map<string, StandOrientation> {
+    let table = this.standOrientationCache.get(data);
+    if (!table) {
+      table = deriveStandOrientations(data.features).byPoint;
+      this.standOrientationCache.set(data, table);
+    }
+    return table;
+  }
+
+  // Detalle de techo (Fase 12.1, R4): unidades de techo (cajas bajas)
+  // y parapetos (tiras perimetrales de 0,45 m) segun el plan puro de
+  // buildingStyle (topes duros por placa, prioridad por superficie).
+  // Todo fusionado en una sola geometria con un material propio; en
+  // el escalon Baja (sin sombras de aviones, ver quality.ts) se omite.
+  private roofFittingsMat = new THREE.MeshStandardMaterial({ color: "#a9a294", roughness: 0.9 });
+  private buildRoofFittings(plate: PlateState): void {
+    try {
+      if (!this.bridge.getQuality().aircraftShadows) return;
+      const plan = roofFittingsPlan(plate.data.buildings);
+      const boxes: THREE.BufferGeometry[] = [];
+      const pushBox = (cx: number, cy: number, cz: number, w: number, d: number, h: number) => {
+        const g = new THREE.BoxGeometry(w, h, d);
+        g.translate(cx, cz + h / 2, -cy);
+        boxes.push(g);
+      };
+      for (const [b, units] of plan.unitsByBuilding) {
+        const top = Math.max(2.5, effectiveHeightM(b));
+        for (const u of units) pushBox(u.x, u.y, top, u.w, u.d, u.h);
+      }
+      for (const b of plan.rimBuildings) {
+        const top = Math.max(2.5, effectiveHeightM(b));
+        const path = b.feature.path;
+        for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
+          const [x1, y1] = path[j];
+          const [x2, y2] = path[i];
+          const len = Math.hypot(x2 - x1, y2 - y1);
+          if (len < 1.2) continue;
+          const g = new THREE.BoxGeometry(len, 0.45, 0.35);
+          // En three el borde va de (x1,-y1) a (x2,-y2): rotY(a)
+          // lleva +X a (cos a, 0, -sin a); a = atan2(dy, dx) alinea
+          // la caja con el borde.
+          g.rotateY(Math.atan2(y2 - y1, x2 - x1));
+          g.translate((x1 + x2) / 2, top + 0.22, -((y1 + y2) / 2));
+          boxes.push(g);
+        }
+      }
+      if (!boxes.length) return;
+      const merged = mergeGeometries(boxes);
+      for (const g of boxes) g.dispose();
+      if (!merged) return;
+      const mesh = new THREE.Mesh(merged, this.roofFittingsMat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      this.scene.add(mesh);
+      plate.roofFittingsMesh = mesh;
+    } catch {
+      // El detalle de techo es un realce: si algo falla, los
+      // edificios quedan como estaban, sin romper la escena.
+    }
   }
 
   // Luces del aerodromo (Fase 10, estilo corregido en la 10.1): la
@@ -1157,24 +1312,21 @@ export class GlRenderer {
   }
 
   private applyPalette(night: boolean): void {
-    const bg = new THREE.Color(night ? "#243528" : "#aac284");
+    const bg = new THREE.Color(night ? "#243528" : "#749c49");
     this.scene.background = bg;
-    (this.underMesh.material as THREE.MeshStandardMaterial).color.set(night ? "#243528" : "#aac284");
+    (this.underMesh.material as THREE.MeshStandardMaterial).color.set(night ? "#243528" : "#749c49");
     this.roofMat.color.set(night ? "#6b665b" : "#f0ead9");
-    this.wallMat.color.set(night ? "#8a857c" : "#b3aa97");
-    // Fase 10.1: la fachada de ventanas es un mapa EMISIVO (negro =
-    // sin emision): de dia la intensidad es 0 y la pared queda en su
-    // color solido con el tono por edificio; de noche las ventanas
-    // prenden sin tocar el difuso. (El speckle de la Fase 5 hacia lo
-    // contrario: era el MAPA difuso, su fondo oscuro #4c483f
-    // multiplicaba la pared y la terminal se veia como un bloque
-    // marron con ruido de estatica.)
-    if (!this.facadeTex) {
-      this.facadeTex = this.makeFacadeTexture();
-      this.wallMat.emissiveMap = this.facadeTex;
+    // Fase 12.1 (R3): cada material de pared lleva su fachada como
+    // mapa difuso (la estructura se ve de dia) y su variante nocturna
+    // como mapa EMISIVO (negro = sin emision): de dia la intensidad
+    // emisiva es 0; de noche las ventanas prenden sin tocar el
+    // difuso. El color del material califica el conjunto (de noche
+    // multiplica a ~0,54 para que la pared no quede diurna).
+    for (const mat of this.wallMats.values()) {
+      mat.color.set(night ? "#8a857c" : "#ffffff");
+      mat.emissiveIntensity = night ? NIGHT_FACADE_EMISSIVE : 0;
+      mat.needsUpdate = true;
     }
-    this.wallMat.emissiveIntensity = night ? NIGHT_FACADE_EMISSIVE : 0;
-    this.wallMat.needsUpdate = true;
     // Fase 10.1: la luz de entorno (RoomEnvironment via PMREM) no
     // distingue dia y noche: a intensidad plena dejaba todo lavado y
     // brillante a medianoche (el estanque salia azul de dia, los
@@ -1185,7 +1337,10 @@ export class GlRenderer {
     this.scene.environmentIntensity = night ? NIGHT_ENV_INTENSITY : 1;
     this.hemi.intensity = night ? 0.45 : 1.1;
     this.hemi.color.set(night ? "#8fa8cc" : "#cfe5ff");
-    this.sun.intensity = night ? 0.35 : 2.4;
+    // Fase 12.1 (R1): el sol diurno baja de 2,4 a 2,1 y la exposicion
+    // de 1,05 a 1,0: con la paleta nueva (mas oscura) alcanza, y se
+    // corta el resplandor que lavaba la textura de suelo en la iPad.
+    this.sun.intensity = night ? 0.35 : 2.1;
     this.sun.color.set(night ? "#a8c0e8" : "#fff2dd");
     for (const p of this.plates) {
       for (const pts of Object.values(p.lightPoints)) {
@@ -1216,14 +1371,16 @@ export class GlRenderer {
         map: this.glowTex,
         color: "#ffc987",
         transparent: true,
-        opacity: 0.5,
+        // Fase 12.1 (R2): charco mas presente (NIGHT_VIS): el avion
+        // en tierra se ubica de un vistazo sin aclarar la escena.
+        opacity: NIGHT_VIS.glowOpacity,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
     }
     const mesh = new THREE.Mesh(this.glowGeo, this.glowMat);
     mesh.name = "apronGlow";
-    const d = Math.max(params.length, params.span) * 2.1;
+    const d = Math.max(params.length, params.span) * NIGHT_VIS.glowDiameterFactor;
     mesh.scale.set(d, d, 1);
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.y = 0.22;
@@ -1250,41 +1407,6 @@ export class GlRenderer {
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, S, S);
     const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }
-
-  // Textura de fachada para el EMISIVO nocturno de las paredes (Fase
-  // 10.1): grilla de ventanas sobre negro, un tile = 12 m x 12 m (las
-  // UV del extruido vienen en metros; repeat 1/12). Ventana de
-  // ~1,9 m x 1,4 m cada 3 m en X y en Y; ~45% encendidas, calidas con
-  // alguna fria, patron fijo (la textura es compartida: todas las
-  // paredes prenden con el mismo dibujo, alcanza a esta escala).
-  private makeFacadeTexture(): THREE.CanvasTexture {
-    const S = 128;
-    const c = document.createElement("canvas");
-    c.width = S;
-    c.height = S;
-    const ctx = c.getContext("2d")!;
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, S, S);
-    let seed = 4242;
-    const rnd = () => {
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-      return seed / 0x7fffffff;
-    };
-    // 128 px = 12 m: celda de 32 px = 3 m; ventana de 20x15 px.
-    for (let y = 9; y + 15 <= S; y += 32) {
-      for (let x = 6; x + 20 <= S; x += 32) {
-        if (rnd() > 0.45) continue;
-        ctx.fillStyle = rnd() > 0.18 ? "rgba(255,205,130,0.95)" : "rgba(185,215,255,0.9)";
-        ctx.fillRect(x, y, 20, 15);
-      }
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1 / 12, 1 / 12);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   }
@@ -1754,10 +1876,20 @@ export class GlRenderer {
     // Fase 10.1: stands por ocupante (el matching de la Fase 2 viaja
     // en los datos en vivo: cada stand trae el hex de su avion). Es el
     // punto de parada al que se ancla el tren de morro del estacionado.
+    // Fase 12.1: ademas, la ORIENTACION derivada del stand (ver
+    // standOrientation.ts): el estacionado se dibuja con el rumbo de
+    // la puerta, no con el rumbo ADS-B (a menudo el ultimo de rodaje
+    // o un valor congelado, con el avion "mirando a la pista").
     const standByHex = new Map<string, { x: number; y: number }>();
+    const standHeadingByHex = new Map<string, number>();
     for (const p of this.plates) {
+      const orientations = this.standOrientationsFor(p.data);
       for (const s of p.data.stands) {
-        if (s.occupied && s.hex) standByHex.set(s.hex, { x: s.x, y: s.y });
+        if (s.occupied && s.hex) {
+          standByHex.set(s.hex, { x: s.x, y: s.y });
+          const o = orientations.get(standPointKey(s.x, s.y));
+          if (o) standHeadingByHex.set(s.hex, o.headingDeg);
+        }
       }
     }
     this.renderXforms.clear();
@@ -1792,6 +1924,7 @@ export class GlRenderer {
           lod, phase: phaseForId(ac.hex), lights: built.lights,
           sizeF: 0, // se aplica abajo, junto con el resto del frame
           glow: null,
+          lightsNight: null,
         };
         this.aircraft.set(ac.hex, node);
       }
@@ -1808,6 +1941,12 @@ export class GlRenderer {
       // de lights.ts. Baliza siempre; navegacion segun dia/noche;
       // strobes solo en el aire o rodando, y apagados en el escalon Baja.
       const lights = node.lights;
+      // Fase 12.1 (R2): escala nocturna de los sprites de luces, solo
+      // al cambiar dia/noche (una comparacion por frame, sin costo).
+      if (node.lightsNight !== this.night) {
+        node.lightsNight = this.night;
+        applyLightsNightScale(lights, this.night);
+      }
       const navO = 0.9 * navFactor(this.night);
       for (const m of lights.navMats) m.opacity = navO;
       lights.beaconMat.opacity = beaconIntensity(tSec, node.phase) * (this.night ? 1 : 0.8);
@@ -1816,7 +1955,15 @@ export class GlRenderer {
           ? strobeIntensity(tSec, node.phase) * strobeFactor(this.night)
           : 0;
       // Rumbo suavizado + banqueo por velocidad de giro
-      const targetHeading = ac.headingDeg ?? node.heading;
+      // Fase 12.1: si el avion ocupa un stand con orientacion
+      // derivada, el rumbo objetivo es el de la puerta (el suavizado
+      // del nodo lo gira en unos frames, sin saltos); en cualquier
+      // otro caso manda el ADS-B, como siempre.
+      const targetHeading =
+        renderedParkedHeading(
+          ac.headingDeg,
+          ac.ground ? standHeadingByHex.get(ac.hex) ?? null : null
+        ) ?? node.heading;
       const dHead = angleDeltaDeg(node.heading, targetHeading);
       const turnRate = dt > 0 ? dHead / Math.max(dt, 0.001) : 0;
       node.heading += dHead * Math.min(1, dt * 6);

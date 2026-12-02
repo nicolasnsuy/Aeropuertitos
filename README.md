@@ -458,6 +458,57 @@ Detalle: `DETAIL_GATES` y `SLAB_STEP_M` 6,5 en `groundDetail.ts`. Floodlight: `F
 
 Sin navegador ni acceso a la red cerrada de la Pi: ni el render WebGL final (noche rebalanceada, charcos bajo los aviones, foto satelital en pantalla), ni el rendimiento en la Pi. La confirmación visual es de Nico tras redesplegar: selector Suelo en ambos modos, noche con aviones ubicables, día con detalle, y zoom medio sin tramo borroso.
 
+## Fase 12.1 (hecha): correcciones sobre las capturas de Nico, en 5 rondas
+
+Nico redesplegó la Fase 12 y reportó cuatro problemas (día ilegible por brillo, aviones invisibles de noche, edificios muy mal logrados en la vista inclinada, aviones fantasma en la foto satelital), más un quinto agregado en caliente (los estacionados miraban hacia la pista). Se trabajó en 5 rondas con un harness que renderiza el suelo en Node (día y noche, IAD y DCA) extendido con ítems nuevos para cada problema, puntuados 0-2 por aeropuerto (máximo 40). Los puntajes son proxies programáticos; el juicio final es visual, de Nico, tras redesplegar.
+
+| Ronda | Cambios | IAD | DCA |
+| --- | --- | ---: | ---: |
+| Base (Fase 12) | (los 5 ítems nuevos en 0) | 28/40 | 28/40 |
+| R1 Día | Paleta diurna más oscura y rica, detalle por contraste, sol GL 2,4→2,1 y exposición 1,05→1,0 | 30 | 28 |
+| R2 Noche | Charco bajo el avión más grande y opaco, realce de fuselaje, sprites de luces ×1,35 | 32 | 30 |
+| R3 Fachadas | Texturas de fachada por tipo (día y noche), techos con textura y detalle fusionado, alturas saneadas | 38 | 36 |
+| R4 Satelital | Velo anti-fantasma horneado en la composición (medición aparte, abajo) | 38 | 36 |
+| R5 Pulido | Taxiways y bosque un punto más oscuros; re-puntuación completa | 38 | 37 |
+
+La lista original de la Fase 12 (14 ítems de suelo) cerró en **28/28 en ambos aeropuertos**: sin regresiones.
+
+### 1. Día demasiado brillante
+
+La paleta de la Fase 12 había quedado pálida (luminancia media del cuadro 172-178). La nueva paleta diurna (`PALETTES.day` en `groundLayer.ts`) baja a 136-138 con colores más ricos (pasto `#749c49`, plataforma `#a6956e`, pista `#4c5054`) y el detalle sube por contraste: juntas de losa y parches más marcados de día y variación de pasto más fuerte. En WebGL, el sol baja a 2,1 y la exposición ACES a 1,0. En DCA la dispersión de luminancia queda justa (el cuadro es mayormente hormigón uniforme): es el ítem más débil de la fase (1/2).
+
+### 2. De noche no se veían los aviones
+
+Sin tocar la iluminación de la escena, sube solo la presencia del avión (`NIGHT_VIS` en `gl/lights.ts`): charco de floodlight bajo cada avión en tierra con opacidad 0,62 (antes 0,5) y diámetro 2,6 veces el tamaño del modelo (antes 2,1); realce de entorno de +0,3 solo en los materiales de livery (el fuselaje deja de ser una mancha negra); sprites de navegación, baliza y strobes ×1,35 de noche. Los aéreos no llevan charco: se leen por luces y silueta. En el motor 2D el charco nocturno sube de 0,20 a 0,26 de alfa.
+
+### 3. Edificios: fachadas, techos y proporciones
+
+La causa raíz: las paredes del extruido eran un color plano con tono por edificio, sin estructura, y había alturas OSM imposibles (una terminal de 45.000 m² con 60 m). Ahora:
+
+- **Fachadas** (`gl/facadeTexture.ts`, `buildingStyle.ts`): textura difusa diurna y emisiva nocturna por TIPO de fachada, compartidas (4 tipos, sin materiales por edificio). El tipo se decide por kind OSM, superficie de huella y cercanía al stand más cercano: terminal (muro cortina de vidrio), hangar (chapa), office (grilla de ventanas) y lowrise. Los edificios se fusionan por tipo: a lo sumo 4 mallas por placa en vez de 1.
+- **Techos**: textura de paneles con costuras cada 6 m sobre el material de techo compartido; detalle fusionado en UNA malla extra por placa (unidades de techo solo en techos de 2.000 m² o más, hasta 3 por edificio y tope duro de 800 por placa; parapetos de 0,45 m en los 140 edificios más grandes). El escalón Baja lo omite.
+- **Proporciones**: altura efectiva con tope por huella (`maxHeightForFootprintM`: menos de 500 m² hasta 65 m; 500-2.500 hasta 30; 2.500-8.000 hasta 22; más de 8.000 hasta 16). Las torres de huella chica conservan su altura; las terminales dejan de ser torres.
+
+### 4. Aviones fantasma en la foto satelital
+
+La foto de Esri trae aviones estacionados horneados (de otro día) que confunden. Sobre plataformas y entornos de stands (`ghostMute.ts`: polígonos de apron más un rectángulo acolchado por cluster de stands), la composición hornea un velo de tono hormigón (`#a8a294`) con alfa 0,42. Pistas y taxiways no se tocan. Medido sobre la foto real: el contraste local dentro de las zonas cae a ~0,50× y los píxeles brillantes tipo fuselaje pasan del 42,8% al 0,2% en IAD (9,7% a 0,02% en DCA), con corrimiento de luminancia de 15-23 puntos: la plataforma se sigue leyendo. **Tradeoff aceptado y documentado**: el detalle de la foto en plataformas queda intencionalmente atenuado para suprimir los fantasmas; los aviones en vivo (3D, con sombra y charco) se distinguen sin duda.
+
+### 5. Los estacionados miraban hacia la pista
+
+La Fase 10.1 anclaba el tren de morro al stand pero mantenía el rumbo ADS-B, que en un avión estacionado suele ser el último rumbo de rodaje o un valor congelado. Ahora la orientación de cada stand se deriva de la geometría al cargarla (`standOrientation.ts`, puro y testeado): rumbo desde el punto más cercano de la centerline de taxiway hacia el stand (nose-in: morro hacia la terminal, cola hacia la taxilane); si el edificio grande más cercano queda francamente en contra (más de 120°), se gira 180°; sin taxiway a 150 m, manda la dirección al edificio grande más cercano; sin datos, queda el ADS-B. Cobertura: IAD 167/170 stands (140 por taxilane, 27 con giro por la guarda, 3 sin derivación) y DCA 117/119 (83, 3 y 31 por edificio, 2 sin derivación). Ambos motores usan la orientación solo para aviones con stand asignado (un avión detenido en una calle de rodaje no se toca), con giro suavizado al entrar en la puerta; los jet bridges y sets de servicio heredan el transform corregido.
+
+### Rendimiento (restricción de la fase: no regresar)
+
+La mejora de rendimiento dedicada es la Fase 12.2; acá nada suma trabajo por frame. Deltas: edificios de 1 a como máximo 4 mallas por placa (fusionadas por tipo) más 1 malla de detalle de techo; texturas nuevas compartidas: 4 difusas de fachada + 4 emisivas + 1 de techo (256 px); el velo satelital se hornea en la composición (0 capas por frame); la escala nocturna de sprites se aplica solo al cambiar día/noche; la tabla de orientaciones se deriva una vez por geometría.
+
+### Constantes de ajuste rápido
+
+Día: `PALETTES.day` en `groundLayer.ts`; sol y exposición en `gl/renderer.ts`. Noche: `NIGHT_VIS` en `gl/lights.ts`. Fachadas: `facadeKindFor` y topes de altura en `buildingStyle.ts`; dibujo en `gl/facadeTexture.ts` (tile de 12 m, techo de 24 m). Techos: `ROOF_UNITS_MIN_AREA_M2` 2.000, `ROOF_UNITS_CAP` 800, `ROOF_RIMS_CAP` 140. Fantasmas: `GHOST_MUTE_ALPHA` 0,42 y `GHOST_MUTE_COLOR` en `ghostMute.ts`. Orientación: `STAND_TAXIWAY_RADIUS_M` 150 y `STAND_FLIP_MIN_ANGLE_DEG` 120 en `standOrientation.ts`.
+
+### No verificable desde el entorno de desarrollo
+
+Sin navegador ni acceso a la red cerrada de la Pi: el render WebGL final (fachadas en pantalla, día legible, aviones de noche, orientaciones en vivo, fantasmas atenuados en el iPad) y el rendimiento en la Pi quedan sin verificar acá. La confirmación visual es de Nico tras redesplegar.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

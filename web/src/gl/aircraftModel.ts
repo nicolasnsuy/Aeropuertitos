@@ -32,6 +32,7 @@ import {
 } from "./modelDetails";
 import { LiveryTextureCache } from "./liveryTexture";
 import type { Lod } from "./lod";
+import { NIGHT_VIS } from "./lights";
 
 export const textureCache = new LiveryTextureCache();
 
@@ -211,6 +212,15 @@ export function setNightWindows(on: boolean): void {
       const sm = m as THREE.MeshStandardMaterial;
       if (sm.emissiveMap) sm.emissiveIntensity = on ? NIGHT_EMISSIVE_INTENSITY : 0;
     }
+    // Fase 12.1 (R2): realce nocturno de fuselaje. El entorno de la
+    // escena baja a 0,5 de noche y los aviones quedaban apagados
+    // contra el suelo iluminado por los floodlights; este realce es
+    // solo de los materiales de avion (la escena no se aclara).
+    for (const m of [mats.fuselage, mats.decal, mats.decalFlip, mats.tail, mats.engine, mats.winglet]) {
+      const sm = m as THREE.MeshStandardMaterial;
+      const base = typeof sm.userData.baseEnv === "number" ? sm.userData.baseEnv : sm.envMapIntensity;
+      sm.envMapIntensity = base + (on ? NIGHT_VIS.fuselageEnvLift : 0);
+    }
   }
 }
 
@@ -298,6 +308,15 @@ export function liveryMaterials(
       color: spec.winglet, roughness: 0.5, metalness: 0.08, envMapIntensity: 0.35,
     }),
   };
+  // Fase 12.1 (R2): cada material recuerda su envMapIntensity base
+  // para el realce nocturno de fuselaje (setNightWindows suma
+  // NIGHT_VIS.fuselageEnvLift de noche y restaura el base de dia).
+  // Si nace de noche, nace ya realzado.
+  for (const m of [mats.fuselage, mats.decal, mats.decalFlip, mats.tail, mats.engine, mats.winglet]) {
+    const sm = m as THREE.MeshStandardMaterial;
+    sm.userData.baseEnv = sm.envMapIntensity;
+    if (nightWindowsOn) sm.envMapIntensity = sm.envMapIntensity + NIGHT_VIS.fuselageEnvLift;
+  }
   materialCache.set(key, mats);
   return mats;
 }
@@ -731,6 +750,20 @@ export interface AircraftLights {
   navMats: THREE.SpriteMaterial[];
   beaconMat: THREE.SpriteMaterial;
   strobeMat: THREE.SpriteMaterial;
+  // Fase 12.1 (R2): todos los sprites con su escala base, para el
+  // realce nocturno de tamano (applyLightsNightScale).
+  sprites: { sprite: THREE.Sprite; base: number }[];
+}
+
+// Realce nocturno de los sprites de luces (Fase 12.1, R2): de noche
+// los puntos de navegacion, baliza y strobes crecen segun
+// NIGHT_VIS.spriteScale; de dia vuelven a su escala base. Se llama
+// solo al cambiar dia/noche o al crear el nodo, nunca por frame.
+export function applyLightsNightScale(lights: AircraftLights, on: boolean): void {
+  const f = on ? NIGHT_VIS.spriteScale : 1;
+  for (const s of lights.sprites) {
+    s.sprite.scale.set(s.base * f, s.base * f, 1);
+  }
 }
 
 let glowTexture: THREE.Texture | null = null;
@@ -809,7 +842,10 @@ function buildLights(p: ModelParams, wingY: number): AircraftLights {
   strobeR.scale.set(2.8, 2.8, 1);
   strobeR.position.set(-0.08 * L, wingY + 0.1, halfSpan);
   group.add(strobeR);
-  return { group, navMats, beaconMat: beaconTop.mat, strobeMat: strobeL.mat };
+  const sprites = group.children
+    .filter((o): o is THREE.Sprite => (o as THREE.Sprite).isSprite === true)
+    .map((sprite) => ({ sprite, base: sprite.scale.x }));
+  return { group, navMats, beaconMat: beaconTop.mat, strobeMat: strobeL.mat, sprites };
 }
 
 // Tren de aterrizaje FULL (Fase 10): patas cilindricas y ruedas de
