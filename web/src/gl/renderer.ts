@@ -53,6 +53,7 @@
 // Ejes three: X = este, Y = arriba, Z = sur (el norte local es -Z).
 import * as THREE from "three";
 import { InkPass, NO_OUTLINE_LAYER, surface } from "./ink";
+import { AircraftPreview, type PreviewJob } from "./preview";
 import { INK } from "../mode";
 import { INK_DAY, INK_NIGHT, INK_ROOF, INK_ROOF_TERMINAL, NIGHT_MUL } from "../palette";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
@@ -240,6 +241,8 @@ export interface GlPlateData {
 // interno; pide snapshots por frame y escribe las anclas en pantalla de
 // los aviones (para el hit-testing y la regla de la coleccion).
 export interface GlBridge {
+  // Vistas previas pendientes o girando (Fase 23).
+  previews: Set<PreviewJob>;
   anchors: Map<string, [number, number]>;
   getView(): ViewState;
   getNight(): boolean;
@@ -588,6 +591,7 @@ export class GlRenderer {
   // makeLightSpriteTexture) y constantes de calificacion nocturna.
   private lightSpriteTex: THREE.Texture | null = null;
   private ink: InkPass | null = null;
+  private preview: AircraftPreview | null = null;
   private route: RouteRibbon | null = null;
   private clouds: CloudRing | null = null;
   private ring: THREE.Mesh;
@@ -675,6 +679,7 @@ export class GlRenderer {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
       this.ink = new InkPass();
+      this.preview = new AircraftPreview();
       this.route = new RouteRibbon(this.scene);
       this.clouds = new CloudRing(this.scene);
     } else {
@@ -812,6 +817,7 @@ export class GlRenderer {
       this.scene.environment = null;
     }
     this.ink?.dispose();
+    this.preview?.dispose();
     this.route?.dispose();
     this.clouds?.dispose();
     this.disposePlates(true);
@@ -2579,6 +2585,7 @@ export class GlRenderer {
     // Fase 16: el conteo de luces visibles (Fase 20: sprites y luminarias)
     // se mide con la camara ya ubicada, justo antes del render.
     this.lastLightPointsDrawn = this.countVisibleLights();
+    this.preview?.run(this.renderer, this.bridge.previews, nowMs, this.night);
     this.renderer.info.autoReset = !this.ink;
     if (this.ink) this.renderer.info.reset();
     if (this.ink) this.ink.render(this.renderer, this.scene, this.camera, view.scale, this.night);

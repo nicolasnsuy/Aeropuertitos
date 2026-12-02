@@ -6,6 +6,10 @@ import { buildAirfieldLights, lightDotOpacity, type AirfieldLight } from "./airf
 import { parkedAnchorTransform } from "./parkedAnchor";
 import { rememberedAircraft } from "./parked";
 import LabelOverlay from "./LabelOverlay";
+import Panel from "./ui/Panel";
+import { CLOUD_START_M } from "./gl/fieldMarks";
+import { COLLECTION_V2_KEY, collectionId, loadInkCollection } from "./collectionInk";
+import { pickTv, pushRecent, TV_HOLD_MS, TV_MOVE_MS, tvScale, tvView, type CameraView, type TvCandidate } from "./tv";
 import { buildTaxiIndex, taxiOffset, type TaxiIndex } from "./taxiSnap";
 import {
   KT_TO_MS,
@@ -140,6 +144,7 @@ import {
   resolveInitialMenuHidden,
   saveMenuHidden,
   toggleMenuHidden,
+  MOBILE_BREAKPOINT_PX,
 } from "./prefs";
 import {
   DOUBLE_TAP_ZOOM_FACTOR,
@@ -342,7 +347,9 @@ function carPosition(car: Car, distOverride?: number): { x: number; y: number; a
 }
 
 export default function App() {
-  const tvMode = new URLSearchParams(location.search).get("tv") === "1";
+  const [tvMode, setTvMode] = useState(() => new URLSearchParams(location.search).get("tv") === "1");
+  // En la vista de tinta la TV usa el mismo WebGL que el resto.
+  const tv2d = tvMode && !INK;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [airports, setAirports] = useState<AirportConfig[]>([]);
   const [scene, setScene] = useState<string>("KIAD");
@@ -358,14 +365,14 @@ export default function App() {
   const [tilt, setTilt] = useState(true);
   const [tick, setTick] = useState(0);
   const [taxiRoute, setTaxiRoute] = useState<TaxiRouteData | null>(null);
-  const [collection, setCollection] = useState<CollectionState>(() => loadCollection());
+  const [collection, setCollection] = useState<CollectionState>(() => (INK ? loadInkCollection() : loadCollection()));
   const [showCollection, setShowCollection] = useState(false);
   const [onlySpecials, setOnlySpecials] = useState(false);
   // Fase 5 (WebGL): estado del renderer 3D de la vista inclinada.
   const [glStatus, setGlStatus] = useState<"unknown" | "ready" | "failed">("unknown");
   const [glNoteDismissed, setGlNoteDismissed] = useState(false);
   // Fase 6: selectores de rendimiento y menu plegable, persistidos.
-  const [qualitySetting, setQualitySetting] = useState<QualitySetting>(() => loadQualitySetting());
+  const [qualitySetting, setQualitySetting] = useState<QualitySetting>(() => (INK ? "auto" : loadQualitySetting()));
   // Fase 12.2: el modo automatico ahora es una maquina de estados con
   // escalon + nivel de alivio (perfBudget.nextAutoPerf). El escalon
   // inicial sale de las senales del dispositivo: una GPU debil
@@ -385,7 +392,11 @@ export default function App() {
   // alimenta en los dos modos), asi al pasar a retraso ya hay
   // historia acumulada; la profundidad vigente se publica a 1 Hz
   // para el readout del panel ("Retraso: NN s").
-  const [timeMode, setTimeMode] = useState<TimeMode>(() => (DEMO ? "real" : loadTimeMode()));
+  const [timeMode, setTimeMode] = useState<TimeMode>(() => {
+    if (DEMO) return "real";
+    if (!INK) return loadTimeMode();
+    return new URLSearchParams(location.search).get("tiempo") === "real" ? "real" : "retraso";
+  });
   const timeModeRef = useRef<TimeMode>(timeMode);
   timeModeRef.current = timeMode;
   const [delaySec, setDelaySec] = useState(0);
@@ -550,7 +561,65 @@ export default function App() {
   };
   const selectedRef = useRef<string | null>(null);
   const followRef = useRef(false);
-  const tvRef = useRef<{ hex: string | null; since: number }>({ hex: null, since: 0 });
+  const tvRef = useRef<{ hex: string | null; since: number; checked: number; from: CameraView | null }>({ hex: null, since: 0, checked: 0, from: null });
+  const tvRecentRef = useRef<string[]>([]);
+  const mapExtentsRef = useRef<GroundExtent[]>([]);
+  // Dentro de lo que no tapan las nubes (el mismo rectangulo de CloudRing).
+  const onMap = (x: number, y: number): boolean =>
+    mapExtentsRef.current.some((e) =>
+      x > e.minX - CLOUD_START_M && x < e.maxX + CLOUD_START_M &&
+      y > e.minY - CLOUD_START_M && y < e.maxY + CLOUD_START_M);
+  // Un paso de la TV: elige avion cuando toca y lleva la camara hacia el.
+  const stepTvRef = useRef<(now: number) => void>(() => {});
+  const tvLastRef = useRef(0);
+  stepTvRef.current = (now: number) => {
+    const dtMs = Math.min(1000, now - tvLastRef.current);
+    tvLastRef.current = now;
+    const view = viewRef.current;
+    const tv = tvRef.current;
+    let smp = tv.hex && tracksRef.current.has(tv.hex) ? sampleTrack(tracksRef.current.get(tv.hex)!, now) : null;
+    // El que se va del mapa cede el turno; se mira cada tanto, no por cuadro.
+    const gone = !smp?.valid || (now - tv.since > TV_MOVE_MS && tv.checked < now - 1000 && !onMap(smp.x, smp.y));
+    if (now - tv.checked > 1000) tv.checked = now;
+    if (gone || now - tv.since > TV_HOLD_MS) {
+      const list: TvCandidate[] = [];
+      for (const t of tracksRef.current.values()) {
+        const s = sampleTrack(t, now);
+        if (!s.valid) continue;
+        const delayed = timeModeRef.current === "retraso";
+        list.push({
+          hex: t.data.hex,
+          ground: delayed ? s.ground : t.data.ground,
+          speedKt: s.speedMs / KT_TO_MS,
+          altFt: s.altFt ?? t.data.altFt ?? 0,
+          onMap: onMap(s.x, s.y),
+          remembered: !!t.data.remembered,
+          pushback: !!s.pushback,
+          special: resolveLivery(t.data.callsign, t.data.reg).special,
+        });
+      }
+      const hex = pickTv(list, tvRecentRef.current, Math.random());
+      if (hex) {
+        tvRecentRef.current = pushRecent(tvRecentRef.current, hex);
+        // El que sigue solo en la lista se queda, sin volver a viajar.
+        tvRef.current = hex === tv.hex ? { ...tv, since: now } : {
+          hex, since: now, checked: now, from: { cx: view.cx, cy: view.cy, scale: view.scale },
+        };
+        smp = sampleTrack(tracksRef.current.get(hex)!, now);
+      } else if (!smp?.valid) return;
+    }
+    const { from, since, hex } = tvRef.current;
+    if (!smp || !hex) return;
+    const ground = timeModeRef.current === "retraso" ? smp.ground : tracksRef.current.get(hex)!.data.ground;
+    const to = { cx: smp.x, cy: smp.y, scale: tvScale(ground) };
+    // Ya en viaje, la escala solo se acerca de a poco (despegues).
+    const next = from && now - since < TV_MOVE_MS
+      ? tvView(from, to, (now - since) / TV_MOVE_MS, Math.min(window.innerWidth, window.innerHeight))
+      : { ...to, scale: view.scale + (to.scale - view.scale) * (1 - Math.exp(-dtMs / 1500)) };
+    view.cx = next.cx;
+    view.cy = next.cy;
+    view.scale = next.scale;
+  };
   const nightRef = useRef(false);
   const routeRef = useRef<TaxiRouteData | null>(null);
   const lightsRef = useRef<AirfieldLight[]>([]);
@@ -633,11 +702,11 @@ export default function App() {
   viewRef.current.tilt = tilt;
 
   // Persistencia de los selectores y del menu (Fase 6).
-  useEffect(() => { saveQualitySetting(qualitySetting); }, [qualitySetting]);
+  useEffect(() => { if (!INK) saveQualitySetting(qualitySetting); }, [qualitySetting]);
   useEffect(() => { if (!INK) saveMotor(motor); }, [motor]);
-  useEffect(() => { saveAircraftSize(aircraftSizeSetting); }, [aircraftSizeSetting]);
+  useEffect(() => { if (!INK) saveAircraftSize(aircraftSizeSetting); }, [aircraftSizeSetting]);
   useEffect(() => { if (!INK) saveGroundSetting(groundSetting); }, [groundSetting]);
-  useEffect(() => { if (!DEMO) saveTimeMode(timeMode); }, [timeMode]);
+  useEffect(() => { if (!DEMO && !INK) saveTimeMode(timeMode); }, [timeMode]);
   // Fase 12: el aviso de caida a Detallado es breve (se va solo) y los
   // fallos satelitales se reintentan al cambiar de escena/aeropuerto.
   useEffect(() => {
@@ -680,12 +749,12 @@ export default function App() {
   // cleanup de desmontaje de GlView (onGlUnmount), y glStatus vuelve a
   // "unknown" al desmontar: un montaje nuevo nunca hereda un "ready"
   // viejo de un renderer que ya no existe.
-  const glEnabled = shouldMountGl({ tilt, scene, regionalScene: REGIONAL, tvMode, motor });
+  const glEnabled = shouldMountGl({ tilt, scene, regionalScene: REGIONAL, tvMode: tv2d, motor });
   const glActiveRef = useRef(false);
   useEffect(() => {
     glActiveRef.current =
-      resolveRenderer({ tilt, scene, regionalScene: REGIONAL, tvMode, motor, glReady: glStatus === "ready" }) === "gl";
-  }, [tilt, scene, motor, tvMode, glStatus]);
+      resolveRenderer({ tilt, scene, regionalScene: REGIONAL, tvMode: tv2d, motor, glReady: glStatus === "ready" }) === "gl";
+  }, [tilt, scene, motor, tv2d, glStatus]);
   const onGlUnmount = useCallback(() => {
     glActiveRef.current = false;
     setGlStatus("unknown");
@@ -888,6 +957,7 @@ export default function App() {
   if (!glBridgeRef.current) {
     glBridgeRef.current = {
       anchors: new Map<string, [number, number]>(),
+      previews: new Set(),
       getView: () => viewRef.current,
       getNight: () => nightRef.current,
       // Fase 12: modo de suelo y sello de frescura satelital. El sello
@@ -1246,6 +1316,7 @@ export default function App() {
   }, [sceneAirports, geoMap, nasrMap]);
   const scenePlatesRef = useRef<typeof scenePlatesStatic>([]);
   scenePlatesRef.current = scenePlatesStatic;
+  mapExtentsRef.current = useMemo(() => scenePlatesStatic.flatMap((p) => groundExtent(p.features) ?? []), [scenePlatesStatic]);
   // Cache de stands trasladados por aeropuerto: la lista en vivo solo
   // cambia con el poll (5 s); entre polls se devuelve el MISMO array
   // trasladado para que el renderer no vea datos "nuevos" por frame.
@@ -1277,10 +1348,16 @@ export default function App() {
       // compresion vertical de la camara fija.
       const a = (DEFAULT_ORBIT.azimuthDeg * Math.PI) / 180;
       const w = (rect.maxX - rect.minX) * 1.1, h = (rect.maxY - rect.minY) * 1.1;
-      viewRef.current.scale = clampScale(Math.min(
-        window.innerWidth / (w * Math.cos(a) + h * Math.sin(a)),
+      // En pantallas anchas la tarjeta ocupa la izquierda.
+      const card = window.innerWidth > MOBILE_BREAKPOINT_PX && !tvMode ? 284 : 0;
+      const v = viewRef.current;
+      v.scale = clampScale(Math.min(
+        (window.innerWidth - card) / (w * Math.cos(a) + h * Math.sin(a)),
         window.innerHeight / ((w * Math.sin(a) + h * Math.cos(a)) * DEFAULT_ORBIT.tiltFactor)
       ));
+      const d = panDeltaOrbit(card / 2, 0, v, DEFAULT_ORBIT);
+      v.cx -= d.dx;
+      v.cy -= d.dy;
     }
     if (DEMO_VIEW) Object.assign(viewRef.current, DEMO_VIEW);
     fittedForRef.current = scene;
@@ -1299,7 +1376,7 @@ export default function App() {
     // la escena: al cambiar de escena se resetea igual que los tracks
     // (la profundidad del retraso vuelve a crecer desde cero).
     playbackRef.current?.reset();
-    tvRef.current = { hex: null, since: 0 };
+    tvRef.current = { hex: null, since: 0, checked: 0, from: null };
   }, [scene]);
 
   // Coleccion de liveries (Fase 4): cada 1,5 s se revisa que aviones estan
@@ -1307,7 +1384,8 @@ export default function App() {
   // collection.ts: escala efectiva minima + margen) y se marca su livery.
   // No alcanza con que el avion este en el feed ADS-B fuera de pantalla.
   useEffect(() => {
-    if (tvMode) return;
+    // Los aviones de la demo son inventados: no cuentan.
+    if (tvMode || (INK && DEMO)) return;
     const id = setInterval(() => {
       const view = viewRef.current;
       const W = window.innerWidth, H = window.innerHeight;
@@ -1319,10 +1397,11 @@ export default function App() {
         if (!isSeenCandidate({ effScale: eff, sx, sy, W, H })) return;
         const liv = resolveLivery(a.callsign, a.reg);
         if (liv.id === "PLAIN") return;
-        const last = seenCountedRef.current.get(liv.id) ?? 0;
-        if (state[liv.id] && nowMs - last < 10 * 60 * 1000) return;
-        seenCountedRef.current.set(liv.id, nowMs);
-        state = markSeen(state, liv.id, a.reg, new Date().toISOString()).state;
+        const id = INK ? collectionId(liv, a.type) : liv.id;
+        const last = seenCountedRef.current.get(id) ?? 0;
+        if (state[id] && nowMs - last < 10 * 60 * 1000) return;
+        seenCountedRef.current.set(id, nowMs);
+        state = markSeen(state, id, a.reg, new Date().toISOString()).state;
         changed = true;
       };
       if (glActiveRef.current && glBridgeRef.current) {
@@ -1345,7 +1424,7 @@ export default function App() {
       }
       if (changed) {
         setCollection(state);
-        saveCollection(state);
+        saveCollection(state, undefined, INK ? COLLECTION_V2_KEY : undefined);
       }
     }, 1500);
     return () => clearInterval(id);
@@ -1698,13 +1777,15 @@ export default function App() {
 
       // Modo TV / seguir: centrar en el avion elegido
       let followHex: string | null = null;
-      if (tvMode) {
+      if (tvMode && INK) {
+        stepTvRef.current(now);
+      } else if (tvMode) {
         if (!tvRef.current.hex || now - tvRef.current.since > 45000 || !tracksRef.current.has(tvRef.current.hex)) {
           // Fase 12.2: la lista de aviones en el aire solo se arma al
           // elegir (antes se filtraba el mapa entero en CADA frame).
           const air = [...tracksRef.current.values()].filter((t) => !t.data.ground);
           const pick = air[Math.floor(Math.random() * Math.max(air.length, 1))];
-          tvRef.current = { hex: pick?.data.hex ?? null, since: now };
+          tvRef.current = { hex: pick?.data.hex ?? null, since: now, checked: 0, from: null };
         }
         followHex = tvRef.current.hex;
         if (view.scale < 0.35) view.scale = 0.35;
@@ -1717,6 +1798,12 @@ export default function App() {
           const smp = sampleTrack(t, now);
           view.cx = smp.x;
           view.cy = smp.y;
+          if (INK && !tvMode && W <= MOBILE_BREAKPOINT_PX) {
+            // En el celular la hoja tapa la mitad de abajo.
+            const d = panDeltaOrbit(0, -0.26 * H, view, effectiveOrbit(orbitRef.current, false));
+            view.cx -= d.dx;
+            view.cy -= d.dy;
+          }
         }
       }
 
@@ -2539,7 +2626,8 @@ export default function App() {
       const tag = target?.tagName ?? "";
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       if (e.key === "Escape") {
-        if (showCollection) setShowCollection(false);
+        if (INK && tvMode) setTvMode(false);
+        else if (showCollection) setShowCollection(false);
         else {
           setSelectedHex(null);
           setFollow(false);
@@ -2560,7 +2648,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showCollection, applyOrbit, resetOrbitView]);
+  }, [showCollection, applyOrbit, resetOrbitView, tvMode]);
 
   const ALL_LIVERIES = useMemo(() => allLiveries(), []);
   const seenCount = ALL_LIVERIES.filter((l) => collection[l.id]).length;
@@ -2570,6 +2658,13 @@ export default function App() {
   const focusGround = (focusLive?.aircraft.length ?? 0) - focusAirborne;
   const focusNasr = focus ? nasrMap[focus] : null;
   const selectedCtxCfg = selectedCtxIcao ? airports.find((a) => a.icao === selectedCtxIcao) : null;
+
+  const sceneAircraft = useMemo(
+    () => sceneIcaos.flatMap((icao) => liveMap[icao]?.aircraft ?? [])
+      .filter((a, i, all) => all.findIndex((b) => b.hex === a.hex) === i),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [liveMap, scene]
+  );
 
   const onSceneChange = (v: string) => {
     setScene(v);
@@ -2619,6 +2714,44 @@ export default function App() {
           <button onClick={() => setGlNoteDismissed(true)} aria-label="Cerrar aviso">×</button>
         </div>
       )}
+      {INK && tvMode && (
+        <div className="tv-exit" onClick={() => setTvMode(false)}><span>Esc o un toque para salir</span></div>
+      )}
+      {INK && !tvMode && glBridgeRef.current && (
+        <Panel
+          bridge={glBridgeRef.current}
+          airports={airports} scene={scene} regional={REGIONAL} onScene={onSceneChange}
+          focus={focus} regionalIcaos={REGIONAL_ICAOS} onFocus={setFocus}
+          live={focusLive} localTime={focusCfg ? localTime(focusCfg) : null}
+          delaySec={timeMode === "retraso" ? delaySec : null}
+          light={mode} onLight={setMode}
+          aircraft={sceneAircraft}
+          collection={collection}
+          onResetCollection={() => {
+            saveCollection({}, undefined, COLLECTION_V2_KEY);
+            setCollection({});
+            seenCountedRef.current.clear();
+          }}
+          collapsed={menuHidden} onCollapsed={setMenuHidden}
+          sel={selInfo} follow={follow} onFollow={setFollow}
+          onPick={(hex) => {
+            const t = tracksRef.current.get(hex);
+            const s = t && sampleTrack(t, performance.now());
+            const seen = !!s && s.valid && onMap(s.x, s.y);
+            if (seen) viewRef.current.scale = Math.max(viewRef.current.scale, 1.2);
+            setSelectedHex(hex);
+            setFollow(seen);
+          }}
+          onClear={() => { setSelectedHex(null); setFollow(false); }}
+          onTv={() => {
+            setSelectedHex(null);
+            setFollow(false);
+            tvRef.current = { hex: null, since: 0, checked: 0, from: null };
+            setTvMode(true);
+          }}
+          fmtAge={fmtAge}
+        />
+      )}
       {glEnabled && groundSetting === "satelital" && (
         <div className="sat-attribution">{SAT_ATTRIBUTION}</div>
       )}
@@ -2632,7 +2765,7 @@ export default function App() {
           {formatServerHealth(serverHealth) ? ` · servidor ${formatServerHealth(serverHealth)}` : ""}
         </div>
       )}
-      {!tvMode && menuHidden && (
+      {!INK && !tvMode && menuHidden && (
         <div className="map-tools">
           <button className="tool-btn" onClick={() => setMenuHidden(false)} title="Mostrar menú (M)" aria-label="Mostrar menú">☰</button>
           <select value={scene} onChange={(e) => onSceneChange(e.target.value)} aria-label="Escena">
@@ -2643,10 +2776,10 @@ export default function App() {
             ))}
             <option value={REGIONAL}>Regional · IAD + DCA</option>
           </select>
-          {!INK && <div className="seg">
+          <div className="seg">
             <button className={tilt ? "on" : ""} onClick={() => onTiltChange(true)}>Inclinada</button>
             <button className={!tilt ? "on" : ""} onClick={() => onTiltChange(false)}>Cenital</button>
-          </div>}
+          </div>
         </div>
       )}
       {!tvMode && (
@@ -2680,7 +2813,7 @@ export default function App() {
           </button>
         </div>
       )}
-      {!tvMode && !menuHidden && (
+      {!INK && !tvMode && !menuHidden && (
         <div className="panel">
           <div className="sheet-handle" aria-hidden="true" />
           <div className="panel-head">
@@ -2738,16 +2871,14 @@ export default function App() {
           </details>
 
           <h2>Modo visual</h2>
-          {!INK && (<>
           <div className="seg" style={{ marginBottom: 6 }}>
             <button className={tilt ? "on" : ""} onClick={() => onTiltChange(true)}>Inclinada</button>
             <button className={!tilt ? "on" : ""} onClick={() => onTiltChange(false)}>Cenital</button>
           </div>
-          </>)}
           {tilt && glStatus === "ready" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>Inclinada en 3D (WebGL): modelos por tipo, liveries con textura y jet bridges por puerta{scene === REGIONAL ? ", en los dos aeropuertos a la vez" : ""}.</p>
           )}
-          {!INK && tilt && glStatus === "ready" && (
+          {tilt && glStatus === "ready" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>
               Cámara libre: Alt + arrastrar (o botón derecho) gira e inclina; en el celular, girá dos dedos sobre el mapa.
               La brújula o la tecla R vuelven a la vista clásica{isDefaultOrbit(orbitUi) ? "" : ` (ahora: ${Math.round(orbitUi.azimuthDeg)}°)`}.
@@ -2777,20 +2908,17 @@ export default function App() {
             <option value="media">Media</option>
             <option value="baja">Baja</option>
           </select>
-          {!INK && (<>
           <div className="row" style={{ marginTop: 6 }}><span>Motor</span></div>
           <select value={motor} onChange={(e) => setMotor(e.target.value as MotorSetting)} aria-label="Motor de render">
             <option value="auto">Automático</option>
             <option value="gl">3D WebGL</option>
             <option value="2d">Clásico 2D</option>
           </select>
-          </>)}
           <p className="sub" style={{ margin: "6px 0 0" }}>
             {motor === "2d"
               ? "Motor clásico 2D forzado: WebGL no se usa."
               : "La calidad ajusta FPS, sombras y resolución; en Automática busca sostener 60 fps y sube y baja sola según lo medido."}
           </p>
-          {!INK && (<>
           <div className="row" style={{ marginTop: 6 }}><span>Tamaño de aviones</span></div>
           <select value={aircraftSizeSetting} onChange={(e) => setAircraftSizeSetting(e.target.value as AircraftSizeSetting)} aria-label="Tamaño de aviones">
             <option value="real">Real (1,0×)</option>
@@ -2800,7 +2928,6 @@ export default function App() {
           <p className="sub" style={{ margin: "6px 0 0" }}>
             A escala real los aviones se leen chicos: Grande y Extra exageran solo el dibujo (como el ejemplo), sin tocar posiciones ni rutas. Los vehículos y autos acompañan con la mitad del aumento (Grande: 1,18×; Extra: 1,35×), cada uno sobre su lugar.
           </p>
-          </>)}
           <div className="row" style={{ marginTop: 6 }}><span>Tiempo</span></div>
           <div className="seg" style={{ marginBottom: 6 }}>
             <button className={timeMode === "real" ? "on" : ""} onClick={() => setTimeMode("real")}>Tiempo real</button>
@@ -2811,13 +2938,11 @@ export default function App() {
               ? `Retraso: ${delaySec} s. Se ve lo que pasó hace ${delaySec} s, interpolado entre datos conocidos de ambos lados: sin saltos ni vueltas para atrás.`
               : "En vivo, con predicción entre actualizaciones (cada 5 s). Con retraso se ve todo 60 s atrás, mucho más suave."}
           </p>
-          {!INK && (<>
           <div className="row" style={{ marginTop: 6 }}><span>Suelo</span></div>
           <select value={groundSetting} onChange={(e) => setGroundSetting(e.target.value as GroundSetting)} aria-label="Modo de suelo">
             <option value="detallado">Detallado (dibujo propio)</option>
             <option value="satelital">Satelital (foto Esri)</option>
           </select>
-          </>)}
           <p className="sub" style={{ margin: "6px 0 0" }}>
             {groundSetting === "satelital"
               ? "Foto satelital en vivo (Esri World Imagery) cacheada en este equipo; si no hay red, vuelve solo a Detallado. Solo afecta la vista 3D."
@@ -2924,7 +3049,7 @@ export default function App() {
           )}
         </div>
       )}
-      {!tvMode && selInfo && (
+      {!INK && !tvMode && selInfo && (
         <div className="acard" role="dialog" aria-label={`Ficha de ${selInfo.title}`}>
           <div className="acard-head">
             <span className="acard-title">{selInfo.title}</span>
@@ -2971,7 +3096,7 @@ export default function App() {
           </div>
         </div>
       )}
-      {showCollection && !tvMode && (
+      {!INK && showCollection && !tvMode && (
         <div className="collection-overlay">
           <div className="collection-head">
             <h2>Colección de liveries</h2>

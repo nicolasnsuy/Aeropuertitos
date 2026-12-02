@@ -106,9 +106,12 @@ export class InkPass {
 
   render(
     r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.OrthographicCamera,
-    scale: number, night: boolean
+    scale: number, night: boolean,
+    // Recuadro (px reales) de la esquina de abajo a la izquierda; sin el, todo.
+    box?: { w: number; h: number }
   ): void {
     r.getDrawingBufferSize(this.size);
+    if (box) this.size.set(box.w, box.h);
     const { x: w, y: h } = this.size;
     if (this.color.width !== w || this.color.height !== h) {
       this.color.setSize(w, h);
@@ -141,6 +144,7 @@ export class InkPass {
     u.crease.value = s.crease;
     u.ink.value.set(night ? INK_LINE_NIGHT : INK_LINE);
     r.setRenderTarget(null);
+    if (box) r.setViewport(0, 0, w / r.getPixelRatio(), h / r.getPixelRatio());
     r.render(this.quadScene, this.quadCam);
   }
 

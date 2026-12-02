@@ -8,7 +8,7 @@ Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado e
 - Aviones en vivo por ADS-B, con interpolación entre actualizaciones para que el movimiento sea suave.
 - Panel con pistas en uso (aterrizaje y despegue) leídas del ATIS, texto completo del ATIS, resumen METAR y estado de cada fuente.
 - Buscador por callsign, matrícula o tipo; click en un avión para ver su ficha y seguirlo.
-- Modo TV con `?tv=1`: pantalla completa que sigue aviones en el aire, ideal para dejarlo en una tele.
+- Modo TV (desde la tarjeta o con `?tv=1`): pantalla limpia que sigue aviones interesantes. Esc o un toque para salir.
 - **Fase 2**: rutas de rodaje predichas sobre un grafo de taxiways (línea punteada para el avión seleccionado), ocupación de stands/puertas (marcadores en el mapa y contador "Puertas ocupadas X de Y"), modo día/noche automático según el sol en el aeropuerto (o manual) con luces de pista reales de FAA NASR, y color de aerolínea por callsign en cada avión.
 - **Fase 3**: vista inclinada (pseudo 3D) o cenital, edificios extruidos con alturas OSM, marcas de pista completas (umbrales, centerline, designadores rotados), siluetas de avión a escala real por tipo, entorno con rutas, agua, bosque y autos animados, viñeta de nubes, y vista **Regional IAD + DCA** en una sola escena.
 - **Fase 4**: liveries pintadas por aerolínea y especiales por matrícula, modelos pseudo 3D por tipo con deriva vertical pintada, **colección de liveries vistas**, y edificios **oclusores** (los aviones pasan detrás de las terminales). Incluye además el fix del smearing del cache estático y de los umbrales de zoom en vista inclinada (ver la sección Fase 4).
@@ -1007,6 +1007,25 @@ Solo en la vista de tinta, salvo los aviones recordados, la ocupación de puesto
 - Un pushback y un ajuste de rodaje reales de principio a fin (el ajuste tiene tests; la cuadrilla no). Las barras de espera sí se vieron con tráfico real en IAD.
 - 60 cuadros por segundo: el panel del navegador topa en unos 32. La vista del campo entero usa 19 a 22 ms de CPU por cuadro, casi todo en dibujar aviones, y no llega a 60.
 
+
+## Fase 23: interfaz
+
+Solo en la vista de tinta. La clásica (`?clasico=1`) conserva su panel y su colección.
+
+### Lo que se despachó
+
+- **Tarjeta única de 260 px (`ui/Panel.tsx`):** aeropuerto en el encabezado (IAD, DCA, Regional), buscador con lista de resultados, y las páginas Colección, Modo TV, Créditos y Detalle del aeropuerto. En el celular es una hoja inferior, plegada por defecto. La letra M y el botón la pliegan.
+- **Ficha del avión:** modelo 3D girando, aerolínea, tipo, matrícula, edad, puesto o altitud, velocidad, última señal y Seguir. Sin origen ni destino, porque el feed no los trae.
+- **Vista previa (`gl/preview.ts`):** usa el renderer del mapa, que dibuja en una esquina antes del cuadro normal y copia el resultado. No hay un segundo contexto WebGL.
+- **Colección por aerolínea y tipo (`collectionInk.ts`), más las especiales:** clave nueva `aeropuertitos-collection-v2`. La v1 se migra una vez y queda intacta; como no guardaba el tipo, sus avistamientos figuran como "tipo sin registrar". Las miniaturas salen del modelo 3D, una vez por sesión. La demo no cuenta.
+- **Modo TV en WebGL (`tv.ts`):** prefiere carreras de pista, finales cortas y pushback; salta los recordados y los que tapan las nubes; 35 s por avión y 5 s de viaje.
+- **Fuera de la interfaz:** motor, calidad, tamaño, suelo, vista, tiempo y cámara. La calidad es automática. El retraso es fijo y la tarjeta dice cuánto es; en vivo con `?tiempo=real`. Día y noche quedó en Detalle.
+- **Rendimiento:** fps y tiempos solo con `?perf=1`.
+- El encuadre inicial deja libre el lado de la tarjeta; el avión seguido queda arriba de la hoja en el celular.
+
+### No verificado
+
+- iPhone y iPad reales: se probó con tamaños emulados.
 
 ## Ideas futuras (sin fecha)
 

@@ -1,0 +1,271 @@
+// Tarjeta unica de la vista de tinta (Fase 23): inicio, paginas internas y
+// ficha del avion. En el celular es una hoja inferior.
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { collectionCards } from "../collectionInk";
+import type { CollectionState } from "../collection";
+import type { GlBridge } from "../gl/renderer";
+import { resolveLivery } from "../liveries";
+import type { SelectedInfo } from "../selectedInfo";
+import type { AirportConfig, LiveAircraft, LiveData } from "../types";
+import Preview from "./Preview";
+
+type Page = "inicio" | "coleccion" | "creditos" | "detalle";
+export type LightMode = "auto" | "dia" | "noche";
+
+export interface PanelProps {
+  bridge: GlBridge;
+  airports: AirportConfig[];
+  scene: string;
+  regional: string;
+  onScene: (id: string) => void;
+  focus: string;
+  regionalIcaos: string[];
+  onFocus: (icao: string) => void;
+  live: LiveData | null;
+  localTime: string | null;
+  // Segundos de retraso vigentes, o null en tiempo real.
+  delaySec: number | null;
+  light: LightMode;
+  onLight: (m: LightMode) => void;
+  aircraft: LiveAircraft[];
+  collection: CollectionState;
+  onResetCollection: () => void;
+  collapsed: boolean;
+  onCollapsed: (v: boolean) => void;
+  sel: SelectedInfo | null;
+  follow: boolean;
+  onFollow: (v: boolean) => void;
+  onPick: (hex: string) => void;
+  onClear: () => void;
+  onTv: () => void;
+  fmtAge: (sec: number | null | undefined) => string;
+}
+
+export function searchAircraft(list: LiveAircraft[], query: string): LiveAircraft[] {
+  const q = query.trim().toUpperCase();
+  if (q.length < 2) return [];
+  return list
+    .filter((a) => [a.callsign, a.reg, a.type].some((v) => v?.toUpperCase().includes(q)))
+    .slice(0, 8);
+}
+
+const Row = ({ k, children }: { k: string; children: ReactNode }) => (
+  <div className="p-row"><span>{k}</span><b>{children}</b></div>
+);
+
+export default function Panel(p: PanelProps) {
+  const [page, setPage] = useState<Page>("inicio");
+  const [query, setQuery] = useState("");
+  const { sel } = p;
+  const hasSel = sel !== null;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !hasSel) setPage("inicio");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [hasSel]);
+
+  const hits = useMemo(() => searchAircraft(p.aircraft, query), [p.aircraft, query]);
+  const open = hasSel || !p.collapsed;
+
+  const inner = (title: string, back: () => void, body: ReactNode) => (
+    <>
+      <div className="p-head">
+        <button className="p-icon" onClick={back} aria-label="Volver">←</button>
+        <h1>{title}</h1>
+      </div>
+      <div className="p-body">{body}</div>
+    </>
+  );
+
+  let content: ReactNode;
+  if (sel) {
+    content = inner(sel.title, p.onClear, <AircraftPage {...p} sel={sel} />);
+  } else if (open && page === "coleccion") {
+    content = inner("Colección", () => setPage("inicio"), <CollectionPage {...p} />);
+  } else if (open && page === "creditos") {
+    content = inner("Créditos", () => setPage("inicio"), <Credits />);
+  } else if (open && page === "detalle") {
+    content = inner("Detalle del aeropuerto", () => setPage("inicio"), <DetailPage {...p} />);
+  } else {
+    content = (
+      <>
+        <div className="p-head">
+          <h1>Aeropuertitos</h1>
+          <button
+            className="p-icon"
+            onClick={() => p.onCollapsed(!p.collapsed)}
+            aria-label={p.collapsed ? "Mostrar menú (M)" : "Ocultar menú (M)"}
+            aria-expanded={!p.collapsed}
+          >{p.collapsed ? "☰" : "–"}</button>
+        </div>
+        <div className="p-scenes" role="group" aria-label="Aeropuerto">
+          {[...p.airports.map((a) => [a.icao, a.iata]), [p.regional, "Regional"]].map(([id, label]) => (
+            <button key={id} aria-pressed={p.scene === id} onClick={() => p.onScene(id)}>{label}</button>
+          ))}
+        </div>
+        {open && (
+          <div className="p-body">
+            <input
+              type="text" placeholder="Buscar vuelo, matrícula o tipo" aria-label="Buscar avión"
+              value={query} onChange={(e) => setQuery(e.target.value)}
+            />
+            {query.trim().length >= 2 ? (
+              <div className="p-hits">
+                {hits.map((a) => (
+                  <button key={a.hex} onClick={() => { setQuery(""); p.onPick(a.hex); }}>
+                    <b>{a.callsign || a.reg || a.hex}</b>
+                    <span>{[a.type, a.reg].filter(Boolean).join(" · ")}</span>
+                  </button>
+                ))}
+                {hits.length === 0 && <p>Ningún avión coincide.</p>}
+              </div>
+            ) : (
+              <p>
+                Los aviones de Dulles y Reagan National, en miniatura. Tocá uno para ver su ficha.{" "}
+                {p.delaySec === null
+                  ? "En tiempo real."
+                  : p.delaySec > 0 ? `Se ve lo que pasó hace ${p.delaySec} s.` : "Cargando el tráfico."}
+              </p>
+            )}
+            <nav>
+              <button onClick={() => setPage("coleccion")}>Colección<i>›</i></button>
+              <button onClick={p.onTv}>Modo TV<i>›</i></button>
+              <button onClick={() => setPage("creditos")}>Créditos<i>›</i></button>
+              <button onClick={() => setPage("detalle")}>Detalle del aeropuerto<i>›</i></button>
+            </nav>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return <section className="ink-panel" aria-label="Aeropuertitos">{content}</section>;
+}
+
+function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, airports, scene, regional, aircraft }: PanelProps & { sel: SelectedInfo }) {
+  const a = aircraft.find((x) => x.hex === sel.hex);
+  const livery = resolveLivery(a?.callsign, sel.reg);
+  const age = sel.year ? new Date().getFullYear() - sel.year : null;
+  return (
+    <>
+      <div className="p-preview">
+        <Preview
+          bridge={bridge} livery={livery} type={sel.type} reg={sel.reg} category={a?.category ?? null}
+          spin w={232} h={136}
+        />
+      </div>
+      <p className="p-airline">
+        {sel.airlineName ?? sel.liveryAirline ?? "Sin aerolínea"}
+        {sel.liverySpecial ? ` · ★ ${sel.liveryName}` : ""}
+      </p>
+      <Row k="Tipo">{sel.typeDesc ?? sel.type ?? "?"}</Row>
+      <Row k="Matrícula">{sel.reg ?? "?"}</Row>
+      {age !== null && <Row k="Edad">{age <= 0 ? "nuevo" : `${age} ${age === 1 ? "año" : "años"}`} ({sel.year})</Row>}
+      {scene === regional && <Row k="Aeropuerto">{airports.find((x) => x.icao === sel.srcIcao)?.iata ?? sel.srcIcao}</Row>}
+      {sel.ground
+        ? <Row k="Puesto">{sel.stand ?? "en rodaje"}</Row>
+        : <Row k="Altitud">{sel.altFt != null ? `${sel.altFt.toLocaleString("es")} ft` : "?"}</Row>}
+      {sel.lastHeardSec == null && <Row k="Velocidad">{sel.speedKt != null ? `${sel.speedKt} kt` : "?"}</Row>}
+      <Row k="Última señal">{sel.lastHeardSec != null ? fmtAge(sel.lastHeardSec) : "en vivo"}</Row>
+      <button className="p-main" aria-pressed={follow} onClick={() => onFollow(!follow)}>
+        {follow ? "Siguiendo" : "Seguir"}
+      </button>
+    </>
+  );
+}
+
+function CollectionPage({ bridge, collection, onResetCollection }: PanelProps) {
+  const cards = useMemo(() => collectionCards(collection), [collection]);
+  const seen = cards.filter((c) => c.seen).length;
+  return (
+    <>
+      <p>
+        {seen === 0 ? "Todavía no viste ninguno." : `${seen} ${seen === 1 ? "avión distinto visto" : "aviones distintos vistos"}.`}
+        {" "}Cada aerolínea y tipo cuenta aparte, cuando el avión se ve de cerca en el mapa.
+      </p>
+      <div className="p-grid">
+        {cards.map((c) => {
+          const e = collection[c.id];
+          return (
+            <figure
+              key={c.id} className={c.seen ? "seen" : ""}
+              title={e ? `Visto ${e.count} ${e.count === 1 ? "vez" : "veces"}. Primera: ${new Date(e.firstSeenAt).toLocaleDateString("es")}${e.lastReg ? `. Última: ${e.lastReg}` : ""}` : "Sin ver todavía"}
+            >
+              <Preview bridge={bridge} livery={c.livery} type={c.type} reg={c.livery.reg} category={null} spin={false} w={108} h={66} />
+              <figcaption>
+                <b>{c.livery.special ? `★ ${c.livery.name}` : c.livery.airline}</b>
+                <span>{c.typeKnown ? c.type : "tipo sin registrar"}</span>
+              </figcaption>
+            </figure>
+          );
+        })}
+      </div>
+      {seen > 0 && (
+        <button
+          className="p-main"
+          onClick={() => { if (window.confirm("¿Reiniciar la colección? Se borra todo lo visto.")) onResetCollection(); }}
+        >Reiniciar la colección</button>
+      )}
+    </>
+  );
+}
+
+function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, onFocus, airports, fmtAge, light, onLight }: PanelProps) {
+  const air = live?.aircraft.filter((a) => !a.ground).length ?? 0;
+  const ground = (live?.aircraft.length ?? 0) - air;
+  const cfg = airports.find((a) => a.icao === focus);
+  const m = live?.metar;
+  return (
+    <>
+      {scene === regional ? (
+        <div className="p-scenes" role="group" aria-label="Aeropuerto del detalle">
+          {regionalIcaos.map((icao) => (
+            <button key={icao} aria-pressed={focus === icao} onClick={() => onFocus(icao)}>
+              {airports.find((a) => a.icao === icao)?.iata ?? icao}
+            </button>
+          ))}
+        </div>
+      ) : <p>{cfg?.name}</p>}
+      {localTime && <Row k="Hora local">{localTime}</Row>}
+      <Row k="Aterrizan">{live?.atis?.landing.join(", ") || "sin datos"}</Row>
+      <Row k="Despegan">{live?.atis?.departing.join(", ") || "sin datos"}</Row>
+      <Row k="En el aire">{air}</Row>
+      <Row k="En tierra">{ground}</Row>
+      <Row k="Puestos ocupados">{live?.stands ? `${live.stands.occupied} de ${live.stands.total}` : "sin datos"}</Row>
+      <h2>Tiempo</h2>
+      {m ? (
+        <>
+          <Row k="Viento">{m.windDir ?? "VRB"}° a {m.windKt ?? "?"} kt{m.gustKt ? `, ráfagas ${m.gustKt}` : ""}</Row>
+          <Row k="Visibilidad">{m.visibility ?? "?"} SM</Row>
+          <Row k="Temperatura">{m.tempC ?? "?"} °C</Row>
+          <Row k="Categoría">{m.flightCategory ?? "?"}</Row>
+        </>
+      ) : <p>Sin METAR todavía.</p>}
+      <h2>ATIS {live?.atis?.code ?? ""}</h2>
+      <p className="p-atis">{live?.atis?.text ?? "Sin ATIS todavía."}</p>
+      <h2>Luz</h2>
+      <div className="p-scenes" role="group" aria-label="Luz del mapa">
+        {([["auto", "Automática"], ["dia", "Día"], ["noche", "Noche"]] as [LightMode, string][]).map(([id, label]) => (
+          <button key={id} aria-pressed={light === id} onClick={() => onLight(id)}>{label}</button>
+        ))}
+      </div>
+      <h2>Fuentes</h2>
+      {live && Object.entries(live.feeds).map(([name, f]) => (
+        <Row key={name} k={name}>{f.ok ? fmtAge(f.ageSec) : "con error"}</Row>
+      ))}
+    </>
+  );
+}
+
+const Credits = () => (
+  <>
+    <p>Mapa: © OpenStreetMap contributors (ODbL).</p>
+    <p>Aviones: adsb.fi (uso personal, no comercial), con respaldo de adsb.lol.</p>
+    <p>ATIS: atis.info. Pistas y luces: FAA NASR. METAR: aviationweather.gov.</p>
+    <p>El tren, los autos, los camiones y los mobile lounges son simulados.</p>
+    <p>Inspirado en Tiny SFO. Proyecto de fan, sin afiliación con IAD, DCA, MWAA ni ninguna de las fuentes.</p>
+  </>
+);

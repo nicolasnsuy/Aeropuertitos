@@ -78,10 +78,13 @@ function defaultStorage(): StorageLike | null {
   }
 }
 
-export function loadCollection(storage: StorageLike | null = defaultStorage()): CollectionState {
+export function loadCollection(
+  storage: StorageLike | null = defaultStorage(),
+  key = COLLECTION_KEY
+): CollectionState {
   if (!storage) return {};
   try {
-    const raw = storage.getItem(COLLECTION_KEY);
+    const raw = storage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as CollectionState;
     if (!parsed || typeof parsed !== "object") return {};
@@ -99,11 +102,12 @@ export function loadCollection(storage: StorageLike | null = defaultStorage()): 
 
 export function saveCollection(
   state: CollectionState,
-  storage: StorageLike | null = defaultStorage()
+  storage: StorageLike | null = defaultStorage(),
+  key = COLLECTION_KEY
 ): void {
   if (!storage) return;
   try {
-    storage.setItem(COLLECTION_KEY, JSON.stringify(state));
+    storage.setItem(key, JSON.stringify(state));
   } catch {
     // localStorage lleno o bloqueado: la coleccion es un extra, no rompe.
   }

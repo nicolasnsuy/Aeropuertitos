@@ -224,3 +224,72 @@ a { color: #1565c0; }
   .panel select, .map-tools select { font-size: 16px; }
   .gl-note { width: calc(100% - 24px); box-sizing: border-box; justify-content: center; }
 }
+
+/* Fase 23: tarjeta unica de la vista de tinta. */
+.ink-panel {
+  position: fixed; z-index: 4; width: 260px; box-sizing: border-box;
+  top: calc(12px + env(safe-area-inset-top, 0px)); left: calc(12px + env(safe-area-inset-left, 0px));
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  display: flex; flex-direction: column; padding: 12px 14px;
+  background: #fff; color: #2b3150; border-radius: 12px; box-shadow: 0 2px 12px rgb(30 34 60 / 0.25);
+}
+.ink-panel button, .ink-panel input { font: inherit; color: inherit; }
+.ink-panel button { background: none; border: 0; padding: 0; cursor: pointer; }
+.ink-panel :focus-visible { outline: 2px solid #2b3150; outline-offset: 2px; }
+.ink-panel p { margin: 8px 0; color: #5b6180; }
+.ink-panel h2 { font-size: 12px; margin: 14px 0 2px; }
+.p-head { display: flex; align-items: center; gap: 8px; flex: none; }
+.p-head h1 { font-size: 17px; line-height: 1.2; margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ink-panel .p-icon { width: 28px; height: 28px; border-radius: 8px; font-size: 16px; line-height: 1; flex: none; }
+.ink-panel .p-icon:hover { background: #f0eee6; }
+.p-scenes { display: flex; gap: 2px; margin: 8px 0 0; background: #f0eee6; border-radius: 8px; padding: 2px; flex: none; }
+.ink-panel .p-scenes button { flex: 1; min-height: 28px; border-radius: 6px; }
+.ink-panel .p-scenes button[aria-pressed="true"] { background: #2b3150; color: #fff; font-weight: 600; }
+.p-body { overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; overscroll-behavior: contain; margin-top: 10px; min-height: 0; }
+.p-body input {
+  width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid #cfcbbd; border-radius: 8px; background: #fff;
+}
+.ink-panel nav button, .p-hits button {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  width: 100%; min-height: 36px; text-align: left; border-top: 1px solid #ebe7da;
+}
+.ink-panel nav button:hover, .p-hits button:hover { background: #f7f5ee; }
+.ink-panel nav i { font-style: normal; color: #8a8fa8; }
+.p-hits { margin-top: 8px; }
+.p-hits span { color: #5b6180; }
+.p-row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+.p-row span { color: #5b6180; flex: none; }
+.p-row b { text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.p-preview canvas { display: block; width: 100%; border-radius: 8px; background: #e9e4d6; }
+.ink-panel .p-airline { color: #2b3150; font-weight: 600; margin: 8px 0 4px; }
+.ink-panel .p-main { width: 100%; min-height: 36px; margin-top: 10px; border: 1px solid #2b3150; border-radius: 8px; }
+.ink-panel .p-main[aria-pressed="true"] { background: #2b3150; color: #fff; }
+.p-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.p-grid figure { margin: 0; min-width: 0; }
+.p-grid canvas { display: block; width: 100%; border-radius: 8px; background: #e9e4d6; }
+.p-grid figure:not(.seen) canvas { filter: grayscale(1) contrast(0.35) brightness(1.25); }
+.p-grid figcaption b, .p-grid figcaption span { display: block; overflow-wrap: anywhere; line-height: 1.3; }
+.p-grid figcaption span, .p-grid figure:not(.seen) figcaption { color: #5b6180; font-size: 12px; }
+.ink-panel .p-atis { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Modo TV: la capa recibe el toque de salida; el aviso se va solo. */
+.tv-exit { position: fixed; inset: 0; z-index: 5; cursor: none; }
+.tv-exit span {
+  position: absolute; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+  background: #2b3150; color: #fff; padding: 7px 12px; border-radius: 8px; opacity: 0;
+  animation: tv-hint 5s;
+}
+@keyframes tv-hint { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
+
+@media (max-width: 760px) {
+  .ink-panel {
+    top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 62dvh; border-radius: 16px 16px 0 0;
+    padding: 10px calc(14px + env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px));
+  }
+  .ink-panel ~ .zoom-btns { top: 24%; }
+  .ink-panel .p-icon { width: 44px; height: 44px; }
+  .ink-panel .p-scenes button, .ink-panel nav button, .p-hits button, .ink-panel .p-main { min-height: 44px; }
+  .p-body input { font-size: 16px; min-height: 44px; }
+  .p-preview canvas { width: 232px; margin: 0 auto; }
+  .p-grid { grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); }
+}

@@ -22,6 +22,7 @@ export interface SelectedInfo {
   reg: string | null;
   type: string | null;
   typeDesc: string | null;
+  year: number | null;
   ground: boolean;
   // null en tierra (la tarjeta muestra "En tierra").
   altFt: number | null;
@@ -53,6 +54,7 @@ export function buildSelectedInfo(
     reg: a.reg ?? null,
     type: a.type ?? null,
     typeDesc: a.desc ?? null,
+    year: a.year ?? null,
     ground: a.ground,
     altFt: a.ground ? null : a.altFt ?? null,
     speedKt: a.speedKt ?? null,
