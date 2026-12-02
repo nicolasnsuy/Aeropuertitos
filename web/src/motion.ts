@@ -85,6 +85,20 @@ export const MOTION = {
   // mas de esto, es un fix fantasma o un avion nuevo: se reinicia
   // sin correccion (un fundido de kilometros seria peor que el salto).
   REINIT_DIST_M: 1200,
+  // Guardia monotonica a lo largo de la trayectoria (Fase 15): en
+  // tiempo real la prediccion se pasa hacia adelante y la correccion
+  // al llegar el fix tiraba el avion HACIA ATRAS, a veces mas de lo
+  // que avanzaba (la queja del usuario). Con la guardia, mientras el
+  // avion se mueve hacia adelante (velocidad estimada sobre
+  // GUARD_MIN_SPEED_MS), la posicion renderizada no retrocede a lo
+  // largo de su direccion de avance mas de GUARD_TOL_M por muestra:
+  // el componente lateral de la correccion se aplica entero y el de
+  // a lo largo queda limitado, asi el corrimiento se absorbe como
+  // una frenada mas seca (el avion "espera" a que el modelo lo
+  // alcance) y el offset igual llega a cero, en una ventana apenas
+  // mas larga. Los teletransportes (> REINIT_DIST_M) la saltan.
+  GUARD_MIN_SPEED_MS: 3,
+  GUARD_TOL_M: 0.05,
 } as const;
 
 const DEG = Math.PI / 180;
@@ -121,6 +135,10 @@ export interface MotionState {
   // Detenido: ancla.
   stopped: boolean;
   ax: number; ay: number; aAlt: number | null;
+  // Guardia monotonica (Fase 15): ultima posicion que el usuario vio
+  // (ya con la guardia aplicada). Se actualiza en cada muestra.
+  gHas: boolean;
+  gLastX: number; gLastY: number;
   // Fixes seguidos fuera del radio del ancla en direccion consistente
   // (para re-anclar solo ante desplazamiento persistente, no jitter).
   farCount: number; farDx: number; farDy: number;
@@ -134,6 +152,12 @@ export interface MotionSample {
   altFt: number | null;
   speedMs: number;
   stopped: boolean;
+  // Fase 15: el estado en tierra y la velocidad vertical suavizada
+  // viajan en la muestra para que el muestreo con retraso
+  // (playback.ts) alimente a los mismos consumidores (sets de
+  // servicio, logica de estacionados, ficha) con la misma forma.
+  ground: boolean;
+  vertRateFpm: number | null;
 }
 
 export function createMotionState(): MotionState {
@@ -148,12 +172,16 @@ export function createMotionState(): MotionState {
     sAlt: null, sHeading: null, sAt: 0,
     ox: 0, oy: 0, oAlt: 0, oHead: 0, oAt: 0,
     stopped: false, ax: 0, ay: 0, aAlt: null,
+    gHas: false, gLastX: 0, gLastY: 0,
     farCount: 0, farDx: 0, farDy: 0,
   };
 }
 
 export function createMotionSample(): MotionSample {
-  return { valid: false, x: 0, y: 0, headingDeg: null, altFt: null, speedMs: 0, stopped: false };
+  return {
+    valid: false, x: 0, y: 0, headingDeg: null, altFt: null,
+    speedMs: 0, stopped: false, ground: true, vertRateFpm: null,
+  };
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -473,17 +501,46 @@ export function motionOnFix(st: MotionState, fix: MotionFix, atMs: number): void
 export function motionSample(st: MotionState, atMs: number, out: MotionSample): MotionSample {
   if (!st.has) {
     out.valid = false;
+    st.gHas = false;
     return out;
   }
   integrate(st, atMs);
   const dec = correctionDecay(st, atMs);
   const decH = headingDecay(st, atMs);
+  let cx = st.sx + st.ox * dec;
+  let cy = st.sy + st.oy * dec;
+  const speedEst = Math.hypot(st.svx, st.svy);
+  // Guardia monotonica (Fase 15): ver MOTION.GUARD_*. Solo actua en
+  // movimiento franco hacia adelante; detenido, rodaje lento y
+  // teletransportes quedan fuera (y re-siembran la referencia).
+  if (!st.stopped && st.gHas && speedEst > MOTION.GUARD_MIN_SPEED_MS) {
+    const dx = cx - st.gLastX;
+    const dy = cy - st.gLastY;
+    if (Math.hypot(dx, dy) <= MOTION.REINIT_DIST_M) {
+      const ux = st.svx / speedEst;
+      const uy = st.svy / speedEst;
+      const along = dx * ux + dy * uy;
+      if (along < -MOTION.GUARD_TOL_M) {
+        // Se recorta SOLO el retroceso a lo largo: la posicion queda
+        // sobre la perpendicular por la referencia anterior (mas la
+        // tolerancia), con el desplazamiento lateral intacto.
+        const back = along + MOTION.GUARD_TOL_M;
+        cx -= ux * back;
+        cy -= uy * back;
+      }
+    }
+  }
+  st.gLastX = cx;
+  st.gLastY = cy;
+  st.gHas = true;
   out.valid = true;
-  out.x = st.sx + st.ox * dec;
-  out.y = st.sy + st.oy * dec;
+  out.x = cx;
+  out.y = cy;
   out.altFt = st.sAlt != null ? st.sAlt + st.oAlt * dec : null;
   out.headingDeg = st.sHeading != null ? norm360(st.sHeading + st.oHead * decH) : null;
-  out.speedMs = Math.hypot(st.svx, st.svy);
+  out.speedMs = speedEst;
   out.stopped = st.stopped;
+  out.ground = st.ground;
+  out.vertRateFpm = st.ground ? null : st.vAlt * 60;
   return out;
 }

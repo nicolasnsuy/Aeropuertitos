@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyVehicleScale,
   buildBaggageTrain,
   configureCatering,
   instantiateVehicle,
@@ -108,6 +109,29 @@ describe("plantillas de vehiculos WebGL (Fase 14)", () => {
     const gb = geoOf(b as never);
     expect(ga.length).toBeGreaterThan(0);
     expect(ga).toEqual(gb); // mismas referencias de geometria
+  });
+
+  it("escala de vehiculos (Fase 15): cada vehiculo sobre su ancla, el tren por unidad", () => {
+    // Vehiculo simple: la escala va al grupo (su origen es el ancla
+    // de suelo); la posicion de ubicacion no se toca.
+    const van = instantiateVehicle("van");
+    van.position.set(10, 0, -20);
+    applyVehicleScale(van, "belt", 1.175); // kind != baggage: escala el grupo
+    expect(van.scale.x).toBeCloseTo(1.175, 9);
+    expect(van.scale.y).toBeCloseTo(1.175, 9);
+    expect(van.position.x).toBe(10);
+    expect(van.position.z).toBe(-20);
+    // Tren de equipaje: el grupo queda en 1 y escala cada unidad
+    // sobre su propio centro (los enganches no se mueven).
+    const train = buildBaggageTrain();
+    const centers = train.children.map((c) => [c.position.x, c.position.z]);
+    applyVehicleScale(train, "baggage", 1.35);
+    expect(train.scale.x).toBe(1);
+    train.children.forEach((c, i) => {
+      expect(c.scale.x).toBeCloseTo(1.35, 9);
+      expect(c.position.x).toBe(centers[i][0]);
+      expect(c.position.z).toBe(centers[i][1]);
+    });
   });
 
   it("la cinta respeta la pluma del registro", () => {

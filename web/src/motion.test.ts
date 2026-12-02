@@ -368,6 +368,69 @@ describe("motion: vertical", () => {
   });
 });
 
+describe("motion (Fase 15): guardia monotonica en tiempo real", () => {
+  // Frenada dura en vuelo: 120 m/s hasta t=15, -8 m/s² hasta 40 m/s
+  // en t=25 y despues constante. El predictor filtra la aceleracion
+  // (tope en el aire 1,5 m/s²), asi que en cada fix la prediccion
+  // llega pasada de largo y la correccion, sin guardia, tira el
+  // avion hacia atras a decenas de m/s (la velocidad renderizada
+  // sin guardia en t=25 seria ~40 - 89/1,25 ≈ -31 m/s: la queja del
+  // usuario, "vuelven mas para atras que lo que van hacia adelante").
+  const truth = (t: number): [number, number] => {
+    if (t <= 15) return [120 * t, 0];
+    if (t <= 25) {
+      const s = t - 15;
+      return [1800 + 120 * s - 4 * s * s, 0];
+    }
+    return [2600 + 40 * (t - 25), 0];
+  };
+  const truthSpeed = (t: number): number => (t <= 15 ? 120 : t <= 25 ? 120 - 8 * (t - 15) : 40);
+  const fixAt = (t: number): MotionFix => {
+    const [x, y] = truth(t);
+    return {
+      x, y, altFt: 6000, ground: false,
+      gsKt: truthSpeed(t) / KT_TO_MS, trackDeg: 90, vrFpm: 0,
+    };
+  };
+  const { samples } = drive(fixAt, 40, { stepS: 1 / 60 });
+
+  it("la posicion renderizada nunca retrocede mas que la tolerancia por frame", () => {
+    for (let i = 1; i < samples.length; i++) {
+      if (samples[i].t < 6) continue; // calentamiento del estimador
+      const back = samples[i - 1].x - samples[i].x;
+      expect(back).toBeLessThanOrEqual(MOTION.GUARD_TOL_M + 1e-9);
+    }
+  });
+
+  it("el offset igual converge: tras la frenada el modelo vuelve a la verdad", () => {
+    for (const s of samples) {
+      if (s.t < 34) continue;
+      const [tx] = truth(s.t);
+      expect(Math.abs(s.x - tx)).toBeLessThan(10);
+      expect(Math.abs(s.y)).toBeLessThan(2);
+    }
+  });
+
+  it("la componente lateral de la correccion se aplica entera (la guardia no la frena)", () => {
+    // Mismo desacuerdo lateral de 100 m del test (e), con guardia
+    // activa: el salto lateral se absorbe igual que sin guardia.
+    const latFix = (t: number): MotionFix => ({
+      x: 100 * t, y: t >= 25 ? 100 : 0, altFt: 8000, ground: false,
+      gsKt: 100 / KT_TO_MS, trackDeg: 90, vrFpm: 0,
+    });
+    const { samples: lat } = drive(latFix, 32, { stepS: 1 / 60 });
+    let maxStep = 0;
+    for (let i = 1; i < lat.length; i++) {
+      if (lat[i].t < 24.9 || lat[i].t > 30) continue;
+      const d = Math.hypot(lat[i].x - lat[i - 1].x, lat[i].y - lat[i - 1].y);
+      if (d > maxStep) maxStep = d;
+    }
+    expect(maxStep).toBeLessThan(4);
+    const late = lat.filter((s) => s.t >= 29.5);
+    for (const s of late) expect(Math.abs(s.y - 100)).toBeLessThan(12);
+  });
+});
+
 describe("motion: recto y nivelado (la lineal ya era exacta en trayectoria)", () => {
   it("el modelo es practicamente exacto y nunca peor que la baseline", () => {
     const truth = (t: number): [number, number] => [130 * t, 200];

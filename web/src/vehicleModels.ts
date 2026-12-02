@@ -343,6 +343,26 @@ export const GL_VEHICLE_MODEL_IDS: VehicleModelId[] = [
   "van",
 ];
 
+// ---------- escala de los vehiculos segun el tamano de aviones ----------
+//
+// Fase 15: el ajuste "Tamano de aviones" (Fase 8.3: Real 1,0 / Grande
+// 1,35 / Extra 1,7) no escalaba los vehiculos, y con los aviones en
+// Grande los vehiculos de servicio y los autos quedaban enanos al
+// lado. Ahora los vehiculos escalan con una fraccion del aumento del
+// avion: la mitad. Real deja todo en 1,0; Grande da 1,175; Extra da
+// 1,35. Es PARCIAL a proposito: el avion crece mas que el vehiculo,
+// asi la pluma de la cinta y la caja del catering (que se ubican
+// contra el avion sin escalar en servicePlan.ts) quedan siempre un
+// poco por debajo de la puerta/bodega del avion dibujado, nunca
+// atravesandolo. La escala se aplica sobre el ancla de suelo de cada
+// vehiculo (su propio origen): las posiciones de ubicacion no cambian.
+export const VEHICLE_SCALE_SHARE = 0.5;
+
+export function vehicleScaleForAircraft(aircraftFactor: number): number {
+  if (!Number.isFinite(aircraftFactor) || aircraftFactor <= 0) return 1;
+  return 1 + (aircraftFactor - 1) * VEHICLE_SCALE_SHARE;
+}
+
 // ---------- correspondencia con los roles de servicio ----------
 
 // Unidades que componen cada rol del set de servicio (servicePlan.ts):

@@ -331,6 +331,41 @@ export function saveGroundSetting(
   }
 }
 
+// ---------- tiempo de reproduccion (Fase 15) ----------
+//
+// "real": el predictor de la Fase 13 extrapola desde el ultimo fix
+// (con la guardia monotonica de la Fase 15). "retraso": se mira lo
+// que paso hace 60 s con el buffer rodante de playback.ts, donde el
+// muestreo interpola entre fixes conocidos y nada se pasa ni vuelve
+// para atras. El default es tiempo real, como siempre.
+export type TimeMode = "real" | "retraso";
+
+export const TIME_MODE_KEY = "aeropuertitos-tiempo";
+export const DEFAULT_TIME_MODE: TimeMode = "real";
+
+export function loadTimeMode(
+  storage: StorageLike | null = defaultStorage()
+): TimeMode {
+  try {
+    const raw = storage?.getItem(TIME_MODE_KEY);
+    if (raw === "real" || raw === "retraso") return raw;
+  } catch {
+    // storage bloqueado: default
+  }
+  return DEFAULT_TIME_MODE;
+}
+
+export function saveTimeMode(
+  v: TimeMode,
+  storage: StorageLike | null = defaultStorage()
+): void {
+  try {
+    storage?.setItem(TIME_MODE_KEY, v);
+  } catch {
+    // sin persistencia no pasa nada
+  }
+}
+
 export function loadMotor(storage: StorageLike | null = defaultStorage()): MotorSetting {
   try {
     const raw = storage?.getItem(MOTOR_KEY);

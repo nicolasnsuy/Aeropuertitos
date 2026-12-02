@@ -628,6 +628,38 @@ Decisiones y detalles:
 
 La identidad visual de cada vehículo en la Pi y el iPad (si el lounge se lee como Plane Mate, si el tren articulado se nota, si el bus se distingue del sedán en cenital): no hay navegador ni acceso a la red cerrada de Nico en este entorno. Los modelos están verificados por geometría, dimensiones y tests; la confirmación visual es de Nico tras redesplegar en Coolify.
 
+## Fase 15 (hecha): vehículos que escalan con los aviones y modo Con retraso
+
+Dos pedidos de Nico (2026-12-01, tras redesplegar las Fases 12.1 a 14: "mejoramos, bastante"): (A) "los autos tendrían que escalar un poco también", y (B) en tiempo real "los aviones vuelven más para atrás que lo que van hacia adelante; capaz podemos tener un toggle tiempo real o delay, cosa que en delay veamos lo que pasó hace 1 minuto y se ve más smooth".
+
+### (A) Escala parcial de vehículos
+
+El ajuste Tamaño de aviones (Real 1,0 / Grande 1,35 / Extra 1,7) no escalaba los vehículos: en Grande los aviones dibujados empequeñecían los sets de servicio, los lounges y los autos. Ahora todos los vehículos escalan con la función pura `vehicleScaleForAircraft` (`web/src/vehicleModels.ts`): `factorVehículo = 1 + (factorAvión − 1) × 0,5`, o sea Real 1,0 → 1,0, Grande 1,35 → 1,175 y Extra 1,7 → 1,35. Es parcial a propósito: el avión crece más que el vehículo, así la pluma de la cinta y la caja del catering, que se ubican contra el avión SIN escalar (`servicePlan.vehiclePlacement` no cambia), quedan siempre por debajo de la puerta/bodega del avión dibujado y nunca lo atraviesan (hay test de eso para un B738 en Grande y Extra). La escala se aplica sobre el ancla de suelo de cada vehículo (su propio origen): en WebGL, el grupo de cada lounge, camioneta, remolcador y vehículo de set (el tren de equipaje escala unidad por unidad, sin mover los enganches), con re-aplicación si el ajuste cambia con el set ya en escena; en 2D, el contorno de autos, camionetas y lounges se dibuja con el mismo factor. Sin ajuste nuevo: sigue al selector Aviones existente.
+
+### (B) Toggle Tiempo real / Con retraso
+
+Selector nuevo en el panel (sección Rendimiento), persistido en `aeropuertitos-tiempo`; el default es Tiempo real.
+
+- **Con retraso** (módulo puro `web/src/playback.ts`): el cliente guarda un buffer rodante de fixes por avión, extraídos de cada snapshot del poll de 5 s con la hora de recepción del cliente como timestamp (el poll no trae otro reloj utilizable por fix; el servidor no cambia). El buffer corre SIEMPRE, en los dos modos, así al activar el retraso ya hay historia. El reloj de render es `ahora − profundidad`, con `profundidad = min(60 s, edad del buffer)`: recién cargada la página (o tras cambiar de escena, que resetea el buffer como resetea los tracks) la profundidad crece desde lo que haya y el panel la muestra en vivo ("Retraso: NN s", a 1 Hz); a los 60 s queda clavada en 60.
+- **El muestreo con retraso es interpolación pura, nunca extrapolación**: para cada avión se buscan los dos fixes que encuadran el instante de render y se evalúa una Hermite cúbica por eje con las velocidades de extremo estimadas de los fixes vecinos y de la velocidad reportada (con el mismo saneamiento que motion.ts: la reportada manda salvo desacuerdo salvaje con las posiciones). El rumbo sale de la derivada (en tramos casi quietos, interpola los tracks por el arco corto), la altitud lleva su propia Hermite con las velocidades verticales, y un tramo con ambos extremos en tierra y quietos se ancla en el fix de entrada (el jitter GPS no se traslada), igual que el ancla de detenido de la Fase 13. Antes del primer fix el avión todavía no apareció; tras el último fix vale una gracia de 10 s y expira, y la poda de tracks en este modo corre por el mismo reloj corrido (la regla de desaparición del vivo, desplazada).
+- **Todo consume la misma muestra**: `sampleTrack` en App devuelve la misma `MotionSample` en los dos modos, así que motores 2D y WebGL, anclaje de estacionados y orientación de stand (12.1), sets de servicio, seguimiento, etiquetas, picking y colección leen el estado corrido sin cambios. En el snapshot WebGL, tierra/velocidad/vertical salen de la muestra corrida (no del feed vivo), y la ficha del avión muestra los valores corridos (altitud, velocidad, rumbo, vertical y tierra), que es el sentido del modo. El bloque de detalle del panel sigue mostrando el feed vivo, como siempre.
+- **Memoria acotada**: tope por avión de 120 fixes (10 min al poll de 5 s; la retención pedida era ~4 min), poda por edad a 6 min y tope global de 16.000 fixes con evicción del avión con más fixes. El muestreo no asigna objetos (variables scratch del módulo), en línea con los presupuestos de la Fase 12.2.
+- **Tiempo real conserva el predictor de la Fase 13, más una guardia**: en `motion.ts`, mientras el avión se mueve hacia adelante (velocidad estimada > 3 m/s), la posición renderizada no retrocede a lo largo de su dirección de avance más de 0,05 m por muestra (`GUARD_TOL_M`): la componente lateral de la corrección se aplica entera y la de a lo largo queda limitada, así el corrimiento se absorbe como una frenada más seca y el offset igual converge a cero, en una ventana apenas más larga. Los teletransportes (> 1.200 m) saltan la guardia y detenido/rodaje lento quedan fuera, como antes.
+
+### Tests y comparación (misma serie de fixes, verdad conocida)
+
+22 tests nuevos (494 en total: 35 de servidor + 459 de web; antes 472). Factor de vehículos: valores en los tres ajustes, monotonía, entradas rotas que caen a 1, y sanidad de servicio en Grande/Extra (pluma y caja escaladas entre la puerta real y la dibujada; ubicaciones intactas). Guardia: una frenada dura en vuelo (120 → 40 m/s a −8 m/s², donde sin guardia la velocidad renderizada llegaría a ≈ −31 m/s) no retrocede más que la tolerancia por frame a 60 fps y el offset converge a < 10 m de la verdad; la corrección lateral de 100 m se sigue absorbiendo entera. Buffer: topes por avión y global con evicción, profundidad que crece y se clampa en 60 s, expiración por el reloj corrido, bordes de bracketing (antes del primer fix, tras el último con y sin gracia). Comparación de error RMS de posición sobre las trayectorias de la Fase 13:
+
+| Trayectoria (fixes cada 5 s) | Tiempo real (Fase 13) | Con retraso (Fase 15) |
+|---|---|---|
+| Despegue, aceleración constante 3 m/s² | 9,84 m | 0,000 m (exacto: Hermite reproduce la cuadrática) |
+| Giro sostenido, 120 m/s a 3°/s | 14,25 m | 0,018 m |
+| Frenada 70 → 0 m/s | (test de la Fase 13) | avance monótono en todo el tramo y parada en el punto exacto |
+
+### No verificable desde el entorno de desarrollo
+
+La sensación en la Pi y el iPad: que el retraso se vea efectivamente más suave en vivo, que la guardia elimine los retrocesos visibles sin frenar el avance, y que los vehículos escalados se lean proporcionados junto a los aviones en Grande. Sin navegador ni acceso a la red cerrada de Nico, eso se verifica redesplegando en Coolify; el panel muestra la profundidad real del retraso mientras el buffer se llena.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

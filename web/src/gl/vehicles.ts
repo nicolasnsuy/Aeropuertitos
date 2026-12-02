@@ -597,7 +597,7 @@ export class LoungeLayer {
     }
   }
 
-  update(dt: number, night: boolean, raiseEnabled: boolean): void {
+  update(dt: number, night: boolean, raiseEnabled: boolean, scaleF = 1): void {
     this.fleet.update(dt);
     setVehicleNight(night);
     const snaps = this.fleet.snapshots();
@@ -607,6 +607,9 @@ export class LoungeLayer {
       const n = this.nodes[i];
       n.group.position.set(s.x, 0, -s.y);
       n.group.rotation.y = headingToRotY(s.headingDeg);
+      // Fase 15: escala parcial de vehiculos sobre el ancla de suelo
+      // del propio lounge (el origen del grupo): la ruta no cambia.
+      n.group.scale.setScalar(scaleF);
       const floor = raiseEnabled ? s.cabinM : LOUNGE_TRAVEL_FLOOR_M;
       n.cabin.position.y = floor;
       n.lift.scale.y = Math.max(0.05, floor - 0.95);
@@ -641,6 +644,20 @@ interface SetNode {
   hex: string;
   group: THREE.Group;
   kinds: Set<ServiceKind>;
+  meshes: Map<ServiceKind, THREE.Group>;
+}
+
+// Fase 15: escala parcial de los vehiculos de un set, sobre el ancla
+// de suelo de CADA vehiculo (su propio origen): las posiciones de
+// ubicacion (servicePlan.vehiclePlacement, contra el avion) no se
+// tocan. El tren de equipaje escala unidad por unidad (cada dolly
+// sobre su centro, sin cambiar los enganches ni la cadena).
+export function applyVehicleScale(mesh: THREE.Group, kind: ServiceKind, f: number): void {
+  if (kind === "baggage") {
+    for (const unit of mesh.children) unit.scale.setScalar(f);
+  } else {
+    mesh.scale.setScalar(f);
+  }
 }
 
 interface TugNode {
@@ -669,8 +686,11 @@ export class ServiceLayer {
     viewCy: number;
     cap: number;
     nowMs: number;
+    // Fase 15: escala parcial de vehiculos (vehicleModels.ts).
+    vehicleScale?: number;
   }): void {
     const { stands, byHex, nowMs } = args;
+    const vehF = args.vehicleScale ?? 1;
     // 1) Presencia continua por stand (para los tiempos de aparicion).
     const nowParked = new Map<string, { stand: StandInfo; ac: GlAircraftState }>();
     for (const s of stands) {
@@ -717,14 +737,19 @@ export class ServiceLayer {
       let node = this.sets.get(key);
       if (!node || node.hex !== v.ac.hex) {
         if (node) this.removeSet(key);
-        node = { hex: v.ac.hex, group: new THREE.Group(), kinds: new Set() };
+        node = { hex: v.ac.hex, group: new THREE.Group(), kinds: new Set(), meshes: new Map() };
         this.scene.add(node.group);
         this.sets.set(key, node);
       }
       const ref = v.stand.ref ?? "";
       for (const kind of serviceKindsFor(params)) {
         if (!serviceKindVisible(parkedSec, ref, kind)) continue;
-        if (node.kinds.has(kind)) continue;
+        const existing = node.meshes.get(kind);
+        if (existing) {
+          // El ajuste de tamano pudo cambiar con el set ya en escena.
+          applyVehicleScale(existing, kind, vehF);
+          continue;
+        }
         const mesh = buildServiceVehicle(kind, params);
         const pl = vehiclePlacement(
           kind,
@@ -733,8 +758,10 @@ export class ServiceLayer {
         );
         mesh.position.set(pl.x, 0, -pl.y);
         mesh.rotation.y = headingToRotY(pl.headingDeg);
+        applyVehicleScale(mesh, kind, vehF);
         node.group.add(mesh);
         node.kinds.add(kind);
+        node.meshes.set(kind, mesh);
       }
     }
     // 4) Pushback: un tracker por avion que tuvo set.
@@ -760,6 +787,7 @@ export class ServiceLayer {
           tug.mesh = instantiateVehicle("tug");
           this.scene.add(tug.mesh);
         }
+        tug.mesh.scale.setScalar(vehF);
         const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
         const h = ((ac.headingDeg ?? 0) * Math.PI) / 180;
         const nx = ac.x + Math.sin(h) * (params.length / 2 + 2.6);
@@ -844,9 +872,10 @@ export class VansLayer {
     }
   }
 
-  update(dt: number, night: boolean): void {
+  update(dt: number, night: boolean, scaleF = 1): void {
     setVehicleNight(night);
     for (const v of this.vans) {
+      v.mesh.scale.setScalar(scaleF);
       v.dist += v.speed * v.dir * dt;
       if (v.dist >= v.road.len) {
         v.dist = v.road.len;

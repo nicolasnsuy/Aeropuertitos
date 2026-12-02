@@ -4,6 +4,7 @@ import { airlineForCallsign } from "./airlines";
 import { buildAirfieldLights, lightDotOpacity, type AirfieldLight } from "./airfieldLights";
 import { parkedAnchorTransform } from "./parkedAnchor";
 import {
+  KT_TO_MS,
   createMotionSample,
   createMotionState,
   motionOnFix,
@@ -11,6 +12,7 @@ import {
   type MotionSample,
   type MotionState,
 } from "./motion";
+import { PlaybackBuffer, sampleDelayed } from "./playback";
 import {
   TILT_FACTOR,
   airportOffset,
@@ -71,17 +73,20 @@ import {
   loadGroundSetting,
   loadMotor,
   loadQualitySetting,
+  loadTimeMode,
   resolveTier,
   saveAircraftSize,
   saveGroundSetting,
   saveMotor,
   saveQualitySetting,
+  saveTimeMode,
   type AircraftSizeSetting,
   type GroundSetting,
   type MotorSetting,
   type QualitySetting,
   type QualityTier,
   type TierParams,
+  type TimeMode,
 } from "./quality";
 import {
   collectDeviceSignals,
@@ -111,6 +116,7 @@ import {
   ROAD_CLASS_MODELS,
   VEHICLE_MODELS,
   roadClassForIndex,
+  vehicleScaleForAircraft,
   type RoadClass,
   type VehicleModelSpec,
 } from "./vehicleModels";
@@ -350,6 +356,17 @@ export default function App() {
   const [aircraftSizeSetting, setAircraftSizeSetting] = useState<AircraftSizeSetting>(() => loadAircraftSize());
   const aircraftSizeFactorRef = useRef(1.35);
   aircraftSizeFactorRef.current = aircraftSizeFactor(aircraftSizeSetting);
+  // Fase 15: tiempo de reproduccion (real / con retraso de 60 s),
+  // persistido. El buffer rodante de fixes corre SIEMPRE (el poll lo
+  // alimenta en los dos modos), asi al pasar a retraso ya hay
+  // historia acumulada; la profundidad vigente se publica a 1 Hz
+  // para el readout del panel ("Retraso: NN s").
+  const [timeMode, setTimeMode] = useState<TimeMode>(() => loadTimeMode());
+  const timeModeRef = useRef<TimeMode>(timeMode);
+  timeModeRef.current = timeMode;
+  const [delaySec, setDelaySec] = useState(0);
+  const playbackRef = useRef<PlaybackBuffer | null>(null);
+  if (!playbackRef.current) playbackRef.current = new PlaybackBuffer();
   // Fase 12: modo de suelo (Detallado/Satelital), persistido. El gestor
   // satelital vive en un ref: compone los canvas de foto por placa y
   // avisa cuando un set de tiles se completa (satEpoch sube y el
@@ -415,8 +432,22 @@ export default function App() {
   // por todos los consumidores (snapshot GL, pase 2D, seguir, picking):
   // se lee y se copia en el acto, nunca se guarda entre aviones.
   const motionScratchRef = useRef<MotionSample>(createMotionSample());
-  const sampleTrack = (t: Track, now: number): MotionSample =>
-    motionSample(t.motion, now, motionScratchRef.current);
+  // Fase 15: fuente unica de estado renderizado. En tiempo real,
+  // el predictor de motion.ts; con retraso, la interpolacion del
+  // buffer en el reloj corrido (playback.ts). Los dos devuelven la
+  // misma MotionSample scratch: ningun consumidor cambia.
+  const sampleTrack = (t: Track, now: number): MotionSample => {
+    if (timeModeRef.current === "retraso") {
+      const pb = playbackRef.current!;
+      const fixes = pb.fixesFor(t.data.hex);
+      if (!fixes) {
+        motionScratchRef.current.valid = false;
+        return motionScratchRef.current;
+      }
+      return sampleDelayed(fixes, pb.renderTimeMs(now), motionScratchRef.current);
+    }
+    return motionSample(t.motion, now, motionScratchRef.current);
+  };
   const selectedRef = useRef<string | null>(null);
   const followRef = useRef(false);
   const tvRef = useRef<{ hex: string | null; since: number }>({ hex: null, since: 0 });
@@ -505,6 +536,7 @@ export default function App() {
   useEffect(() => { saveMotor(motor); }, [motor]);
   useEffect(() => { saveAircraftSize(aircraftSizeSetting); }, [aircraftSizeSetting]);
   useEffect(() => { saveGroundSetting(groundSetting); }, [groundSetting]);
+  useEffect(() => { saveTimeMode(timeMode); }, [timeMode]);
   // Fase 12: el aviso de caida a Detallado es breve (se va solo) y los
   // fallos satelitales se reintentan al cambiar de escena/aeropuerto.
   useEffect(() => {
@@ -604,12 +636,17 @@ export default function App() {
     const out = pool.arr;
     out.length = 0;
     const seenHex = new Set<string>();
+    const delayed = timeModeRef.current === "retraso";
     for (const t of tracksRef.current.values()) {
       const a = t.data;
       // Fase 13: posicion, rumbo y altitud del modelo predictivo
       // (el renderer GL sigue aplicando su suavizado de rumbo y el
       // anclaje de estacionados sobre esta salida).
       const smp = sampleTrack(t, now);
+      // Fase 15: con retraso un avion puede todavia no haber
+      // aparecido en el reloj corrido (o ya haber expirado): no
+      // entra al snapshot.
+      if (!smp.valid) continue;
       let s = pool.byHex.get(a.hex);
       if (!s) {
         s = {
@@ -627,9 +664,12 @@ export default function App() {
       s.y = smp.y;
       s.headingDeg = smp.headingDeg ?? a.track;
       s.altFt = smp.altFt ?? a.altFt;
-      s.ground = a.ground;
-      s.vertRate = a.vertRate;
-      s.speedKt = a.speedKt;
+      // Con retraso, tierra/velocidad/vertical salen de la muestra
+      // corrida (los sets de servicio y la logica de estacionados
+      // del renderer consumen el estado corrido, no el vivo).
+      s.ground = delayed ? smp.ground : a.ground;
+      s.vertRate = delayed ? smp.vertRateFpm : a.vertRate;
+      s.speedKt = delayed ? Math.round(smp.speedMs / KT_TO_MS) : a.speedKt;
       out.push(s);
       seenHex.add(a.hex);
     }
@@ -874,6 +914,12 @@ export default function App() {
         const msSum = frameMsSumRef.current;
         frameMsSumRef.current = 0;
         setFps((prev) => (prev === frames ? prev : frames));
+        // Fase 15: profundidad del retraso a 1 Hz para el panel
+        // (mientras el buffer se llena muestra los segundos reales).
+        if (timeModeRef.current === "retraso" && playbackRef.current) {
+          const sec = Math.floor(playbackRef.current.depthMs(performance.now()) / 1000);
+          setDelaySec((prev) => (prev === sec ? prev : sec));
+        }
         // Fase 12.2: detalle de rendimiento a 1 Hz. En WebGL los
         // conteos salen del renderer vivo (bridge.getPerfStats); en
         // 2D quedan null y el panel muestra "-".
@@ -938,7 +984,23 @@ export default function App() {
         setSelInfo((prev) => (prev ? null : prev));
         return;
       }
-      const a = t.data;
+      let a = t.data;
+      // Fase 15: con retraso la ficha muestra los valores del reloj
+      // corrido (altitud, velocidad, rumbo, vertical y tierra salen
+      // de la muestra con retraso, no del feed vivo).
+      if (timeModeRef.current === "retraso") {
+        const smp = sampleTrack(t, performance.now());
+        if (smp.valid) {
+          a = {
+            ...a,
+            altFt: smp.altFt,
+            speedKt: Math.round(smp.speedMs / KT_TO_MS),
+            track: smp.headingDeg != null ? Math.round(smp.headingDeg) : null,
+            vertRate: smp.vertRateFpm != null ? Math.round(smp.vertRateFpm) : null,
+            ground: smp.ground,
+          };
+        }
+      }
       const next = buildSelectedInfo(
         a,
         airlineForCallsign(a.callsign)?.name ?? null,
@@ -1062,6 +1124,10 @@ export default function App() {
     setFollow(false);
     setTaxiRoute(null);
     tracksRef.current.clear();
+    // Fase 15: el buffer de retraso guarda posiciones en el marco de
+    // la escena: al cambiar de escena se resetea igual que los tracks
+    // (la profundidad del retraso vuelve a crecer desde cero).
+    playbackRef.current?.reset();
     tvRef.current = { hex: null, since: 0 };
   }, [scene]);
 
@@ -1100,8 +1166,9 @@ export default function App() {
         for (const t of tracksRef.current.values()) {
           const a = t.data;
           const smp = sampleTrack(t, nowMs);
+          if (!smp.valid) continue; // Fase 15: fuera del reloj corrido
           const [gx, gy] = worldToScreen(smp.x, smp.y, view, W, H);
-          const raise = view.tilt ? altitudeRaisePx(smp.altFt ?? a.altFt, a.ground) : 0;
+          const raise = view.tilt ? altitudeRaisePx(smp.altFt ?? a.altFt, timeModeRef.current === "retraso" ? smp.ground : a.ground) : 0;
           consider(a, gx, gy - raise);
         }
       }
@@ -1140,6 +1207,7 @@ export default function App() {
       const now = performance.now();
       const map = tracksRef.current;
       const seen = new Set<string>();
+      const pb = playbackRef.current!;
       for (const a of merged) {
         seen.add(a.hex);
         const pos = projectLatLon(a.lat, a.lon, origin.lat, origin.lon);
@@ -1151,6 +1219,10 @@ export default function App() {
           altFt: a.altFt, ground: a.ground,
           gsKt: a.speedKt, trackDeg: a.track, vrFpm: a.vertRate,
         };
+        // Fase 15: el mismo fix alimenta el buffer rodante del modo
+        // con retraso (siempre, en los dos modos), con la hora de
+        // recepcion de este snapshot como su timestamp.
+        pb.push(a.hex, fix, now);
         const t = map.get(a.hex);
         if (t) {
           motionOnFix(t.motion, fix, now);
@@ -1162,7 +1234,17 @@ export default function App() {
           map.set(a.hex, { motion, data: a, drawData: { ...a } });
         }
       }
-      for (const hex of [...map.keys()]) if (!seen.has(hex)) map.delete(hex);
+      if (timeModeRef.current === "retraso") {
+        // Con retraso la desaparicion corre por el reloj corrido: un
+        // avion que salio del feed sigue existiendo hasta que el
+        // instante de render pasa su ultimo fix + la gracia.
+        const renderMs = pb.renderTimeMs(now);
+        for (const hex of [...map.keys()]) {
+          if (!seen.has(hex) && !pb.delayedAlive(hex, renderMs)) map.delete(hex);
+        }
+      } else {
+        for (const hex of [...map.keys()]) if (!seen.has(hex)) map.delete(hex);
+      }
     };
     load();
     const id = setInterval(load, 5000);
@@ -1608,8 +1690,10 @@ export default function App() {
           // (el sedan se afina en los extremos, la SUV lleva el
           // escalon del capot, el bus es una caja de 11 m y la
           // camioneta su propia forma con banda de ventanillas).
+          // Fase 15: los autos y camionetas escalan con la mitad del
+          // aumento de los aviones, como los vehiculos WebGL.
           const spec = VEHICLE_MODELS[car.van ? "van" : ROAD_CLASS_MODELS[car.cls ?? "sedan"]];
-          const k = Math.max(2.6 / spec.lengthM, view.scale);
+          const k = Math.max(2.6 / spec.lengthM, view.scale) * vehicleScaleForAircraft(aircraftSizeFactorRef.current);
           let body: string;
           let band: string;
           let bandRect: [number, number, number]; // x0, x1, semiancho (m)
@@ -1682,7 +1766,9 @@ export default function App() {
                 const ang = Math.atan2(by - ay, bx - ax);
                 const lenPx = Math.max(6, Math.hypot(bx - ax, by - ay));
                 const loungeSpec = VEHICLE_MODELS.lounge;
-                const k = Math.max(lenPx / loungeSpec.lengthM, 2.5 / loungeSpec.widthM);
+                // Fase 15: el lounge 2D escala como el 3D (mitad del
+                // aumento de los aviones), sobre su propio centro.
+                const k = Math.max(lenPx / loungeSpec.lengthM, 2.5 / loungeSpec.widthM) * vehicleScaleForAircraft(aircraftSizeFactorRef.current);
                 ctx.save();
                 ctx.translate((ax + bx) / 2, (ay + by) / 2);
                 ctx.rotate(ang);
@@ -1745,6 +1831,7 @@ export default function App() {
           }
         }
       }
+      const delayed2d = timeModeRef.current === "retraso";
       for (const t of tracksRef.current.values()) {
         const a = t.data;
         if (q && !(a.callsign || "").toUpperCase().includes(q) && !(a.reg || "").toUpperCase().includes(q) && !(a.type || "").toUpperCase().includes(q)) continue;
@@ -1752,16 +1839,22 @@ export default function App() {
         // predictivo (motion.ts). drawData es la copia scratch del
         // track con esos dos campos ya suavizados para este frame.
         const smp = sampleTrack(t, now);
+        // Fase 15: con retraso, fuera del reloj corrido no se dibuja.
+        if (!smp.valid) continue;
         let x = smp.x;
         let y = smp.y;
         const dd = t.drawData;
         dd.track = smp.headingDeg ?? a.track;
         dd.altFt = smp.altFt ?? a.altFt;
+        // Con retraso, el "en tierra" que manda es el del instante
+        // corrido (la logica de estacionados consume la muestra).
+        const aGround = delayed2d ? smp.ground : a.ground;
+        if (delayed2d) dd.ground = smp.ground;
         // Fase 12.1: rumbo DIBUJADO de los estacionados. Si el avion
         // ocupa un stand con orientacion derivada, se dibuja con el
         // rumbo de la puerta (suavizado frame a frame hacia el
         // objetivo), no con el rumbo ADS-B: ver standOrientation.ts.
-        if (a.ground) {
+        if (aGround) {
           const target = standHeadingSceneByHex.get(a.hex) ?? null;
           if (target != null) {
             const prevH = parkedHeadingRef.current.get(a.hex);
@@ -1797,7 +1890,7 @@ export default function App() {
           }
         }
         const [gx, gy] = toScreen(x, y);
-        const raise = view.tilt ? altitudeRaisePx(dd.altFt, a.ground) : 0;
+        const raise = view.tilt ? altitudeRaisePx(dd.altFt, dd.ground) : 0;
         if (gx < -90 || gy - raise < -90 || gx > W + 90 || gy - raise > H + 90) continue;
         anchors.set(a.hex, [gx, gy - raise]);
         items.push({ kind: "aircraft", key: aircraftSortKey(gy, raise), data: dd, x, y });
@@ -2406,7 +2499,17 @@ export default function App() {
             <option value="extra">Extra (1,7×)</option>
           </select>
           <p className="sub" style={{ margin: "6px 0 0" }}>
-            A escala real los aviones se leen chicos: Grande y Extra exageran solo el dibujo (como el ejemplo), sin tocar posiciones ni rutas. Los vehículos de servicio van siempre a escala real.
+            A escala real los aviones se leen chicos: Grande y Extra exageran solo el dibujo (como el ejemplo), sin tocar posiciones ni rutas. Los vehículos y autos acompañan con la mitad del aumento (Grande: 1,18×; Extra: 1,35×), cada uno sobre su lugar.
+          </p>
+          <div className="row" style={{ marginTop: 6 }}><span>Tiempo</span></div>
+          <div className="seg" style={{ marginBottom: 6 }}>
+            <button className={timeMode === "real" ? "on" : ""} onClick={() => setTimeMode("real")}>Tiempo real</button>
+            <button className={timeMode === "retraso" ? "on" : ""} onClick={() => setTimeMode("retraso")}>Con retraso</button>
+          </div>
+          <p className="sub" style={{ margin: "0 0 6px" }}>
+            {timeMode === "retraso"
+              ? `Retraso: ${delaySec} s. Se ve lo que pasó hace ${delaySec} s, interpolado entre datos conocidos de ambos lados: sin saltos ni vueltas para atrás.`
+              : "En vivo, con predicción entre actualizaciones (cada 5 s). Con retraso se ve todo 60 s atrás, mucho más suave."}
           </p>
           <div className="row" style={{ marginTop: 6 }}><span>Suelo</span></div>
           <select value={groundSetting} onChange={(e) => setGroundSetting(e.target.value as GroundSetting)} aria-label="Modo de suelo">

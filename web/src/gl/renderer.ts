@@ -110,6 +110,7 @@ import {
 import { parkedAnchorTransform } from "../parkedAnchor";
 import { createLoungeFleet, type LoungeFleet } from "../lounges";
 import { LoungeLayer, ServiceLayer, VansLayer } from "./vehicles";
+import { vehicleScaleForAircraft } from "../vehicleModels";
 import {
   FLASHER_MAX_PX,
   FLASHER_SIZE_WORLD_M,
@@ -1751,6 +1752,10 @@ export class GlRenderer {
     if (this.vehiclesError) return;
     try {
       const quality = this.bridge.getQuality();
+      // Fase 15: los vehiculos escalan con la mitad del aumento de
+      // los aviones (vehicleModels.vehicleScaleForAircraft), cada uno
+      // sobre su ancla de suelo; posiciones y rutas no cambian.
+      const vehF = vehicleScaleForAircraft(this.bridge.getAircraftSizeFactor());
       for (const plate of this.plates) {
         const standPts = plateStandPts(plate.data);
         if (plate.icao === "KIAD") {
@@ -1758,12 +1763,12 @@ export class GlRenderer {
             plate.loungeFleet = createLoungeFleet(plate.data.features, standPts);
             plate.loungeLayer = new LoungeLayer(this.scene, plate.loungeFleet);
           }
-          plate.loungeLayer?.update(dt, this.night, quality.loungeRaise);
+          plate.loungeLayer?.update(dt, this.night, quality.loungeRaise, vehF);
         }
         if (quality.serviceCap > 0) {
           if (!plate.vansLayer) plate.vansLayer = new VansLayer(this.scene);
           plate.vansLayer.ensure(plate.data.features, standPts);
-          plate.vansLayer.update(dt, this.night);
+          plate.vansLayer.update(dt, this.night, vehF);
         } else {
           plate.vansLayer?.clear();
         }
@@ -1793,6 +1798,7 @@ export class GlRenderer {
           viewCy: view.cy,
           cap: quality.serviceCap,
           nowMs,
+          vehicleScale: vehF,
         });
       } else {
         // Baja: sin sets ni camionetas (los lounges siguen, sin subir).

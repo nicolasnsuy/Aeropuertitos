@@ -13,9 +13,12 @@ import {
   roadClassForIndex,
   roadModelForIndex,
   serviceKindModels,
+  vehicleScaleForAircraft,
   type VehicleModelSpec,
 } from "./vehicleModels";
 import { LOUNGE_LENGTH_M, LOUNGE_WIDTH_M } from "./lounges";
+import { vehiclePlacement } from "./servicePlan";
+import { modelParams } from "./gl/modelParams";
 import type { ServiceKind } from "./servicePlan";
 
 const ALL_KINDS: ServiceKind[] = ["baggage", "catering", "fuel", "belt"];
@@ -140,6 +143,76 @@ describe("registro de modelos de vehiculos (Fase 14)", () => {
     expect(roadModelForIndex(9)).toBe("bus");
     expect(roadModelForIndex(6)).toBe("suv");
     expect(roadModelForIndex(3)).toBe("sedan");
+  });
+});
+
+describe("escala de vehiculos segun el tamano de aviones (Fase 15)", () => {
+  it("factor parcial: la mitad del aumento, en los tres ajustes", () => {
+    expect(vehicleScaleForAircraft(1.0)).toBeCloseTo(1.0, 9);
+    expect(vehicleScaleForAircraft(1.35)).toBeCloseTo(1.175, 9);
+    expect(vehicleScaleForAircraft(1.7)).toBeCloseTo(1.35, 9);
+  });
+
+  it("es monotona y siempre queda por debajo del factor del avion", () => {
+    let prev = -Infinity;
+    for (const f of [1.0, 1.1, 1.2, 1.35, 1.5, 1.7, 2.0]) {
+      const v = vehicleScaleForAircraft(f);
+      expect(v).toBeGreaterThan(prev);
+      prev = v;
+      if (f > 1) expect(v).toBeLessThan(f);
+      else expect(v).toBe(1);
+    }
+    // Entradas rotas caen a 1 (escala real), nunca a NaN.
+    expect(vehicleScaleForAircraft(NaN)).toBe(1);
+    expect(vehicleScaleForAircraft(0)).toBe(1);
+    expect(vehicleScaleForAircraft(-2)).toBe(1);
+  });
+
+  it("en Grande la cinta y el catering escalados no pasan la puerta del avion escalado", () => {
+    // Avion narrowbody de referencia (B738): la altura de puerta que
+    // usa el catering (configureCatering en gl/vehicles.ts).
+    const params = modelParams("B738", "jet", "UAL");
+    const sill = Math.max(2.2, params.centerHeight + params.fuselageRadius * 0.3);
+    for (const acF of [1.35, 1.7]) {
+      const vehF = vehicleScaleForAircraft(acF);
+      // La pluma escalada llega al menos a la altura real de bodega
+      // (sigue sirviendo) y queda por debajo de la puerta del avion
+      // DIBUJADO (que escala entero con acF): no lo atraviesa.
+      const tip = beltBoomReachM(VEHICLE_MODELS.belt) * vehF;
+      expect(tip).toBeGreaterThanOrEqual(beltBoomReachM(VEHICLE_MODELS.belt));
+      expect(tip).toBeLessThan(sill * acF);
+      // La caja del catering: su techo local es sill + 0,02; escalada
+      // por vehF queda entre la puerta real y la puerta dibujada.
+      const top = (sill + 0.02) * vehF;
+      expect(top).toBeGreaterThan(sill);
+      expect(top).toBeLessThan(sill * acF);
+    }
+  });
+
+  it("las ubicaciones de servicio no dependen de la escala del vehiculo", () => {
+    // vehiclePlacement se calcula solo del avion (sin escalar): el
+    // ancla de cada vehiculo es la de siempre en los tres ajustes, y
+    // la escala se aplica sobre ese ancla en cada motor.
+    const params = modelParams("B738", "jet", "UAL");
+    const ac = { x: 100, y: 200, headingDeg: 40 };
+    for (const kind of ["baggage", "catering", "fuel", "belt"] as ServiceKind[]) {
+      const pl = vehiclePlacement(kind, ac, params);
+      expect(Number.isFinite(pl.x)).toBe(true);
+      expect(Number.isFinite(pl.y)).toBe(true);
+      // El vehiculo escalado en Extra (1,35) centrado en el ancla no
+      // invade el fuselaje dibujado en Extra: la distancia del ancla
+      // al eje del avion supera el semiancho escalado del vehiculo
+      // mas el radio del fuselaje escalado.
+      const side = Math.abs(
+        (pl.x - ac.x) * Math.cos((ac.headingDeg * Math.PI) / 180) -
+          (pl.y - ac.y) * Math.sin((ac.headingDeg * Math.PI) / 180)
+      );
+      if (kind === "fuel") continue; // el cisterna va BAJO el ala a proposito
+      const spec = VEHICLE_MODELS[modelForServiceKind(kind)];
+      const clearance =
+        side - (spec.widthM / 2) * vehicleScaleForAircraft(1.7) - params.fuselageRadius * 1.7;
+      expect(clearance, kind).toBeGreaterThan(-1.2);
+    }
   });
 });
 

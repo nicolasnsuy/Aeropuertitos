@@ -13,6 +13,10 @@ import {
   saveGroundSetting,
   loadMotor,
   loadQualitySetting,
+  loadTimeMode,
+  saveTimeMode,
+  TIME_MODE_KEY,
+  DEFAULT_TIME_MODE,
   nextAutoTier,
   resolveEngine,
   resolveTier,
@@ -233,6 +237,22 @@ describe("tamano de aviones (Fase 8.3)", () => {
     expect(loadGroundSetting(bad)).toBe("detallado");
     expect(loadGroundSetting(null)).toBe("detallado");
     expect(() => saveGroundSetting("satelital", null)).not.toThrow();
+  });
+
+  it("tiempo de reproduccion (Fase 15): default real y roundtrip en aeropuertitos-tiempo", () => {
+    expect(DEFAULT_TIME_MODE).toBe("real");
+    expect(loadTimeMode(fakeStorage())).toBe("real");
+    const st = fakeStorage();
+    saveTimeMode("retraso", st);
+    expect(st.map.get(TIME_MODE_KEY)).toBe("retraso");
+    expect(loadTimeMode(st)).toBe("retraso");
+    saveTimeMode("real", st);
+    expect(loadTimeMode(st)).toBe("real");
+    const bad = fakeStorage();
+    bad.map.set(TIME_MODE_KEY, "ayer");
+    expect(loadTimeMode(bad)).toBe("real");
+    expect(loadTimeMode(null)).toBe("real");
+    expect(() => saveTimeMode("retraso", null)).not.toThrow();
   });
 
   it("gating de la Fase 8.3: sets de servicio y elevacion de lounges", () => {
