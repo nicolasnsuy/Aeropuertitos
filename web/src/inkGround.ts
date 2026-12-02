@@ -116,6 +116,43 @@ export type IslandRun = [number, number, number];
 export interface Island { minX: number; maxX: number; minY: number; maxY: number; runs: IslandRun[] }
 const islandCache = new WeakMap<GeoFeature[], Island[]>();
 
+// Marca en la grilla (celdas de C metros) lo que cubre una feature: el
+// relleno si es poligono, la banda de semiancho r si es linea.
+export function rasterize(
+  grid: Uint8Array, W: number, H: number, x0: number, y0: number, C: number, f: GeoFeature, r: number
+): void {
+  if (f.polygon) {
+    const ys = f.path.map((p) => p[1]);
+    const jb = Math.min(H - 1, Math.floor((Math.max(...ys) - y0) / C));
+    for (let j = Math.max(0, Math.floor((Math.min(...ys) - y0) / C)); j <= jb; j++) {
+      const y = y0 + (j + 0.5) * C;
+      const xs: number[] = [];
+      for (let i = 0, k = f.path.length - 1; i < f.path.length; k = i++) {
+        const [xa, ya] = f.path[i], [xb, yb] = f.path[k];
+        if (ya > y !== yb > y) xs.push(xa + ((y - ya) * (xb - xa)) / (yb - ya));
+      }
+      xs.sort((p, q) => p - q);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const i0 = Math.max(0, Math.ceil((xs[k] - x0) / C - 0.5));
+        const i1 = Math.min(W - 1, Math.floor((xs[k + 1] - x0) / C - 0.5));
+        for (let i = i0; i <= i1; i++) grid[j * W + i] = 1;
+      }
+    }
+    return;
+  }
+  for (let n = 0; n + 1 < f.path.length; n++) {
+    const [ax, ay] = f.path[n], [bx, by] = f.path[n + 1];
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
+    const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - r - x0) / C)), i1 = Math.min(W - 1, Math.floor((Math.max(ax, bx) + r - x0) / C));
+    const j0 = Math.max(0, Math.floor((Math.min(ay, by) - r - y0) / C)), j1 = Math.min(H - 1, Math.floor((Math.max(ay, by) + r - y0) / C));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const px = x0 + (i + 0.5) * C - ax, py = y0 + (j + 0.5) * C - ay;
+      const t = Math.max(0, Math.min(1, (px * dx + py * dy) / l2));
+      if (Math.hypot(px - t * dx, py - t * dy) <= r) grid[j * W + i] = 1;
+    }
+  }
+}
+
 // Isla: hueco chico encerrado por rodajes, pistas y plataformas.
 export function paintedIslands(all: GeoFeature[]): Island[] {
   const hit = islandCache.get(all);
@@ -132,37 +169,7 @@ export function paintedIslands(all: GeoFeature[]): Island[] {
   x0 -= 60; y0 -= 60;
   const W = Math.ceil((x1 + 60 - x0) / C), H = Math.ceil((y1 + 60 - y0) / C);
   const grid = new Uint8Array(W * H);
-  for (const f of pave) {
-    if (f.polygon) {
-      for (let j = 0; j < H; j++) {
-        const y = y0 + (j + 0.5) * C;
-        const xs: number[] = [];
-        for (let i = 0, k = f.path.length - 1; i < f.path.length; k = i++) {
-          const [xa, ya] = f.path[i], [xb, yb] = f.path[k];
-          if (ya > y !== yb > y) xs.push(xa + ((y - ya) * (xb - xa)) / (yb - ya));
-        }
-        xs.sort((p, q) => p - q);
-        for (let k = 0; k + 1 < xs.length; k += 2) {
-          const i0 = Math.max(0, Math.ceil((xs[k] - x0) / C - 0.5));
-          const i1 = Math.min(W - 1, Math.floor((xs[k + 1] - x0) / C - 0.5));
-          for (let i = i0; i <= i1; i++) grid[j * W + i] = 1;
-        }
-      }
-      continue;
-    }
-    const r = widthOf(f, f.kind === "runway" ? RUNWAY_W : TAXI_W) / 2;
-    for (let n = 0; n + 1 < f.path.length; n++) {
-      const [ax, ay] = f.path[n], [bx, by] = f.path[n + 1];
-      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
-      const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - r - x0) / C)), i1 = Math.min(W - 1, Math.floor((Math.max(ax, bx) + r - x0) / C));
-      const j0 = Math.max(0, Math.floor((Math.min(ay, by) - r - y0) / C)), j1 = Math.min(H - 1, Math.floor((Math.max(ay, by) + r - y0) / C));
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-        const px = x0 + (i + 0.5) * C - ax, py = y0 + (j + 0.5) * C - ay;
-        const t = Math.max(0, Math.min(1, (px * dx + py * dy) / l2));
-        if (Math.hypot(px - t * dx, py - t * dy) <= r) grid[j * W + i] = 1;
-      }
-    }
-  }
+  for (const f of pave) rasterize(grid, W, H, x0, y0, C, f, widthOf(f, f.kind === "runway" ? RUNWAY_W : TAXI_W) / 2);
   const maxCells = ISLAND_MAX_M2 / (C * C);
   const stack: number[] = [];
   for (let s0 = 0; s0 < grid.length; s0++) {
@@ -303,7 +310,7 @@ export function drawInkHolds(g: InkGround, features: GeoFeature[]) {
 
 // ---------- puestos ----------
 
-export interface StandBox { corners: [Pt, Pt, Pt, Pt]; nose: Pt; ux: number; uy: number; half: number }
+export interface StandBox { corners: [Pt, Pt, Pt, Pt]; mid: Pt; nose: Pt; ux: number; uy: number; half: number }
 const boxCache = new WeakMap<GeoFeature[], StandBox[]>();
 
 // Caja del puesto: a lo largo de la linea de guia, con la trompa del lado
@@ -332,7 +339,7 @@ export function standBoxes(all: GeoFeature[]): StandBox[] {
     const at = (along: number, side: number): Pt =>
       [nose[0] + ux * along - uy * side, nose[1] + uy * along + ux * side];
     const back = -Math.max(26, Math.min(52, half * 2.2));
-    out.push({ corners: [at(4, half), at(4, -half), at(back, -half), at(back, half)], nose, ux, uy, half });
+    out.push({ corners: [at(4, half), at(4, -half), at(back, -half), at(back, half)], mid: mids[n], nose, ux, uy, half });
   });
   boxCache.set(all, out);
   return out;

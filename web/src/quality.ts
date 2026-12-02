@@ -74,7 +74,8 @@ export interface TierParams {
 
 export const TIER_PARAMS: Record<QualityTier, TierParams> = {
   alta: {
-    pixelRatioCap: 2,
+    // Fase 21: resolucion nativa de la pantalla.
+    pixelRatioCap: 4,
     // Fase 17: sombras 4096 y tope de 120 fps (sigue a la pantalla:
     // ProMotion en iPad, monitores rapidos en PC; en una de 60 Hz
     // el vsync manda y queda en 60). Antes: 2048 y 60 (Fase 12.2,

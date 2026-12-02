@@ -1,0 +1,14 @@
+{
+  "KIAD": [
+    { "name": "Washington-Dulles International Airport, Main Terminal", "height": 20, "estimate": false, "source": "Columnas del frente de 20 m (Docomomo US, registro de Dulles)" },
+    { "name": "IAD Air Traffic Control Tower", "height": 99, "estimate": false, "source": "building:part de OSM" },
+    { "name": "IAD Historic Air Traffic Control Tower", "height": 58.8, "estimate": false, "source": "building:part de OSM" },
+    { "name": "Dulles Airport Ramp Tower", "height": 30, "estimate": true, "source": "60 m era el valor generico de torre; estimado por su huella" },
+    { "name": "Building 16/Observer Tower", "height": 20, "estimate": true, "source": "60 m era el valor generico de torre; estimado por su huella" },
+    { "name": "Concourse A", "height": 13, "estimate": true, "source": "Dos niveles de pasajeros" },
+    { "name": "Concourse A & B", "height": 13, "estimate": true, "source": "Dos niveles de pasajeros" },
+    { "name": "Concourses C & D", "height": 13, "estimate": true, "source": "Dos niveles de pasajeros" },
+    { "name": "United Airlines Hangar", "height": 22, "estimate": true, "source": "Hangar de fuselaje ancho" },
+    { "name": "Signature North", "height": 12, "estimate": true, "source": "Hangar de aviacion ejecutiva" }
+  ]
+}

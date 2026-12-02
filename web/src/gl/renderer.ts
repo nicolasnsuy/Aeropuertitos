@@ -122,6 +122,7 @@ import {
 import { parkedAnchorTransform } from "../parkedAnchor";
 import { createLoungeFleet, type LoungeFleet } from "../lounges";
 import { LoungeLayer, ServiceLayer, VansLayer } from "./vehicles";
+import { PUSHBACK_MAX_KT } from "../servicePlan";
 import { vehicleScaleForAircraft } from "../vehicleModels";
 import {
   FLASHER_MAX_PX,
@@ -152,10 +153,19 @@ import {
   makeRoofTexture,
 } from "./facadeTexture";
 import { collectBuildingGeos, mergeBuildingGeos } from "./buildingGeos";
+import { buildHeroes, heroKind } from "../heroes";
+import { HeroKit } from "../heroes/kit";
+import { inkRoof } from "../heroes/roofs";
+import { JetBridgeLayer } from "./jetBridgeLayer";
+import { LifeLayer } from "./lifeLayer";
+import { CloudRing, HoldLamps, RouteRibbon } from "./fieldMarks";
+import { buildHolds, occupiedRunways, type HoldModel } from "../holdLights";
+import { standBoxes } from "../inkGround";
 import { terminalLoopCanopy } from "../terminalFront";
 import { streetlightPoints } from "../roads";
 import {
   deriveStandOrientations,
+  headingFromVector,
   renderedParkedHeading,
   standPointKey,
   type StandOrientation,
@@ -185,6 +195,8 @@ export interface GlAircraftState {
   ground: boolean;
   vertRate: number | null;
   speedKt: number | null;
+  // Recordado: estacionado sin transponder (Fase 22).
+  remembered?: boolean;
 }
 
 // Una placa de la escena tal como la entrega App: un aeropuerto con
@@ -213,6 +225,8 @@ export interface GlBridge {
   getPlates(): GlPlateData[];
   getSelectedHex(): string | null;
   getAircraft(): GlAircraftState[];
+  // Ruta de rodaje a dibujar (marco de la escena), o null (Fase 22).
+  getRoute(): [number, number][] | null;
   // maxPx (Fase 11): tope del lado largo de ESTA textura; en Regional
   // el renderer pide 2048 por placa para no duplicar memoria de GPU.
   // Sin el parametro manda el tope de calidad, como siempre.
@@ -306,6 +320,10 @@ interface AircraftNode {
   // (viewCulling.shouldUpdateNode): su estado es funcion pura del
   // tiempo, asi que al reentrar caen exactos con el dt acumulado.
   lastUpdateMs: number;
+  // Fase 22: marca de parada vigente y cuanto pesa sobre la posicion
+  // reportada (0 a 1), para entrar y salir del puesto sin saltos.
+  stop: { x: number; y: number } | null;
+  park: number;
 }
 
 // Fase 16: un chunk de puntos de luz del aerodromo: todas las luces
@@ -333,13 +351,7 @@ interface FlasherChunk {
 
 interface BridgeNode {
   fsm: JetBridgeFSM;
-  group: THREE.Group;
-  segA: THREE.Mesh;
-  segB: THREE.Mesh;
-  cab: THREE.Mesh;
-  column: THREE.Group;
-  standPt: Pt;
-  anchorPt: Pt;
+  index: number; // instancia en la capa de puentes de la placa
 }
 
 // Estado three.js de UNA placa (Fase 11): su suelo con su resolucion
@@ -379,9 +391,19 @@ interface PlateState {
   papiMesh: THREE.Mesh | null;
   bridgeDefs: { key: string; standPt: Pt; anchorPt: Pt }[];
   bridges: Map<string, BridgeNode>;
+  bridgeLayer: JetBridgeLayer | null;
   loungeFleet: LoungeFleet | null;
   loungeLayer: LoungeLayer | null;
   vansLayer: VansLayer | null;
+  life: PlateLife | null;
+}
+
+// Vida de una placa (Fase 22): se rehace solo si cambia la geometria.
+interface PlateLife {
+  features: GeoFeature[];
+  layer: LifeLayer;
+  holds: HoldModel;
+  lamps: HoldLamps;
 }
 
 // Puntos de stands para derivar docks y rutas de servicio: los del vivo
@@ -522,6 +544,8 @@ export class GlRenderer {
   // makeLightSpriteTexture) y constantes de calificacion nocturna.
   private lightSpriteTex: THREE.Texture | null = null;
   private ink: InkPass | null = null;
+  private route: RouteRibbon | null = null;
+  private clouds: CloudRing | null = null;
   private ring: THREE.Mesh;
   private aircraft = new Map<string, AircraftNode>();
   private sceneSig = "";
@@ -592,6 +616,8 @@ export class GlRenderer {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
       this.ink = new InkPass();
+      this.route = new RouteRibbon(this.scene);
+      this.clouds = new CloudRing(this.scene);
     } else {
       this.setupEnvironment();
     }
@@ -727,6 +753,8 @@ export class GlRenderer {
       this.scene.environment = null;
     }
     this.ink?.dispose();
+    this.route?.dispose();
+    this.clouds?.dispose();
     this.disposePlates(true);
     this.clearVehicles();
     this.clearTiles();
@@ -912,13 +940,14 @@ export class GlRenderer {
       try { this.serviceLayer?.dispose(); } catch { /* defensivo */ }
       this.serviceLayer = null;
     }
-    const carry = new Map<string, Pick<PlateState, "loungeFleet" | "loungeLayer" | "vansLayer">>();
+    const carry = new Map<string, Pick<PlateState, "loungeFleet" | "loungeLayer" | "vansLayer" | "life">>();
     if (!sceneChanged) {
       for (const p of this.plates) {
         carry.set(p.icao, {
           loungeFleet: p.loungeFleet,
           loungeLayer: p.loungeLayer,
           vansLayer: p.vansLayer,
+          life: p.life,
         });
       }
     }
@@ -938,10 +967,12 @@ export class GlRenderer {
         plate.loungeFleet = c.loungeFleet;
         plate.loungeLayer = c.loungeLayer;
         plate.vansLayer = c.vansLayer;
+        plate.life = c.life;
       }
       return plate;
     });
     this.applyPalette(night);
+    this.clouds?.set(this.plates.flatMap((p) => groundExtent(p.data.features) ?? []), night);
   }
 
   private buildPlate(
@@ -970,9 +1001,11 @@ export class GlRenderer {
       papiMesh: null,
       bridgeDefs: [],
       bridges: new Map(),
+      bridgeLayer: null,
       loungeFleet: null,
       loungeLayer: null,
       vansLayer: null,
+      life: null,
     };
     this.buildGround(plate, night, texMax, plateCount);
     this.buildBuildings(plate, flat);
@@ -1035,10 +1068,14 @@ export class GlRenderer {
       (plate.papiMesh.material as THREE.Material).dispose();
       plate.papiMesh = null;
     }
-    for (const b of plate.bridges.values()) this.scene.remove(b.group);
+    plate.bridgeLayer?.dispose();
+    plate.bridgeLayer = null;
     plate.bridges.clear();
     plate.bridgeDefs = [];
-    if (withVehicles) this.clearPlateVehicles(plate);
+    if (withVehicles) {
+      this.clearPlateVehicles(plate);
+      this.clearLife(plate);
+    }
   }
 
   private disposePlates(withVehicles: boolean): void {
@@ -1348,6 +1385,7 @@ export class GlRenderer {
     // gl/buildingGeos.ts, pura y testeable sin WebGL; aca solo se
     // fusiona y se viste cada grupo con sus materiales. Las
     // terminales llevan la textura de techo con tragaluces.
+    if (INK && !flat) buildings = this.buildHeroMeshes(plate, buildings);
     const { cellM, groups } = collectBuildingGeos(buildings, plateStandPts(plate.data), flat);
     plate.buildingCellM = cellM;
     if (!groups.length) return;
@@ -1370,19 +1408,75 @@ export class GlRenderer {
     // prismas son huellas, no edificios. Fase 18: el frente de la
     // placa (marquesina y postes) tampoco aplica en plano.
     if (!flat) {
-      this.buildRoofFittings(plate);
+      if (!INK) this.buildRoofFittings(plate);
       this.buildFrontage(plate);
     }
   }
 
+  // Modelos a mano y azoteas de la tinta (Fase 21): una malla de solidos y
+  // una de vidrio por sector. Devuelve los edificios que siguen siendo caja.
+  private heroMat = surface({ vertexColors: true, roughness: 0.9 });
+  private buildHeroMeshes(plate: PlateState, buildings: PrecompBuilding[]): PrecompBuilding[] {
+    const { kit, replaced } = buildHeroes(plate.data.features);
+    const left = buildings.filter((b) => !replaced.has(b.feature));
+    const stands = plateStandPts(plate.data);
+    for (const b of buildings) {
+      const hero = replaced.has(b.feature);
+      if (hero && heroKind(b.feature) !== "concourse") continue;
+      const near = stands.reduce((d, s) => Math.min(d, Math.hypot(s.x - b.cx, s.y - b.cy)), Infinity);
+      const kind = facadeKindFor(b, near);
+      if (hero) inkRoof(kit, b.feature.path, Math.max(13, Math.min(16, b.heightM)), "concourse");
+      else inkRoof(kit, b.feature.path, Math.max(2.5, effectiveHeightM(b, kind)), kind);
+    }
+    const group = new THREE.Group();
+    const add = (geos: HeroKit["solid"], mat: THREE.Material) => {
+      const bySector = new Map<string, THREE.BufferGeometry[]>();
+      for (const g of geos) {
+        g.computeBoundingBox();
+        const c = g.boundingBox!.getCenter(new THREE.Vector3());
+        const key = cellKey(cellIndex(c.x, 600), cellIndex(c.z, 600));
+        const arr = bySector.get(key);
+        if (arr) arr.push(g); else bySector.set(key, [g]);
+      }
+      for (const list of bySector.values()) {
+        const merged = mergeGeometries(list);
+        for (const g of list) g.dispose();
+        if (!merged) continue;
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+      }
+    };
+    add(kit.solid, this.heroMat);
+    add(kit.glass, this.wallMatFor("terminal"));
+    this.scene.add(group);
+    plate.roofFittingsMesh = group;
+    return left;
+  }
+
   // Fase 12.1: orientaciones de stand derivadas por placa (cache por
   // identidad de datos de geometria: se derivan una sola vez).
-  private standOrientationCache = new WeakMap<GlPlateData, Map<string, StandOrientation>>();
+  private standOrientationCache = new WeakMap<GeoFeature[], Map<string, StandOrientation>>();
   private standOrientationsFor(data: GlPlateData): Map<string, StandOrientation> {
-    let table = this.standOrientationCache.get(data);
+    let table = this.standOrientationCache.get(data.features);
     if (!table) {
       table = deriveStandOrientations(data.features).byPoint;
-      this.standOrientationCache.set(data, table);
+      this.standOrientationCache.set(data.features, table);
+    }
+    return table;
+  }
+
+  // Marca de parada de cada puesto por su punto (Fase 22): la punta de la
+  // linea de guia, la misma que usa la caja pintada.
+  private standStopCache = new WeakMap<GeoFeature[], Map<string, { x: number; y: number; headingDeg: number }>>();
+  private standStopsFor(data: GlPlateData): Map<string, { x: number; y: number; headingDeg: number }> {
+    let table = this.standStopCache.get(data.features);
+    if (!table) {
+      table = new Map(standBoxes(data.features).map((b) => [standPointKey(b.mid[0], b.mid[1]), {
+        x: b.nose[0], y: b.nose[1], headingDeg: headingFromVector(b.ux, b.uy),
+      }]));
+      this.standStopCache.set(data.features, table);
     }
     return table;
   }
@@ -1951,57 +2045,11 @@ export class GlRenderer {
       if (!stand.ref) continue;
       const anchor = standBridgeAnchor([stand.x, stand.y], polygons);
       if (!anchor) continue;
+      // Puestos que comparten esquina: un solo puente, no un racimo.
+      if (INK && plate.bridgeDefs.some((d) => Math.hypot(d.anchorPt[0] - anchor[0], d.anchorPt[1] - anchor[1]) < 9)) continue;
       const key = `${stand.ref}|${Math.round(stand.x)}|${Math.round(stand.y)}`;
       plate.bridgeDefs.push({ key, standPt: [stand.x, stand.y], anchorPt: anchor });
     }
-  }
-
-  private makeBridgeNode(def: { key: string; standPt: Pt; anchorPt: Pt }): BridgeNode {
-    const group = new THREE.Group();
-    const ribbed = makeRibbedMaterial();
-    const solid = surface({ color: "#b9bfc2", roughness: 0.8 });
-    // Rotonda fija junto a la terminal
-    const rotunda = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.6, 4.9, 12), solid);
-    rotunda.position.y = 2.45;
-    rotunda.castShadow = true;
-    group.add(rotunda);
-    // Segmento A (fijo a la rotonda) y B (telescopico), origen al inicio
-    const geoA = new THREE.BoxGeometry(1, 2.3, 2.05);
-    geoA.translate(0.5, 0, 0);
-    const segA = new THREE.Mesh(geoA, ribbed);
-    segA.position.y = 3.55;
-    segA.castShadow = true;
-    group.add(segA);
-    const geoB = new THREE.BoxGeometry(1, 2.05, 1.8);
-    geoB.translate(0.5, 0, 0);
-    const segB = new THREE.Mesh(geoB, ribbed);
-    segB.position.y = 3.5;
-    segB.castShadow = true;
-    group.add(segB);
-    // Cabina en la puerta
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(3.1, 2.5, 2.8), solid);
-    cab.position.y = 3.5;
-    cab.castShadow = true;
-    group.add(cab);
-    // Columna con bogie cerca de la cabina
-    const column = new THREE.Group();
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.55, 3.4, 0.55), solid);
-    post.position.y = 1.7;
-    column.add(post);
-    const bogie = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.7, 1.15), solid);
-    bogie.position.y = 0.35;
-    column.add(bogie);
-    group.add(column);
-    group.position.set(def.anchorPt[0], 0, -def.anchorPt[1]);
-    group.visible = false;
-    this.scene.add(group);
-    this.disposables.push(geoA, geoB);
-    return {
-      fsm: new JetBridgeFSM(),
-      group, segA, segB, cab, column,
-      standPt: def.standPt,
-      anchorPt: def.anchorPt,
-    };
   }
 
   private updateBridges(
@@ -2034,10 +2082,12 @@ export class GlRenderer {
       if (!s.ref) continue;
       standByKey.set(`${s.ref}|${Math.round(s.x)}|${Math.round(s.y)}`, s);
     }
+    if (!plate.bridgeLayer) plate.bridgeLayer = new JetBridgeLayer(this.scene, plate.bridgeDefs.length, makeRibbedMaterial());
+    const layer = plate.bridgeLayer;
     for (const def of plate.bridgeDefs) {
       let node = plate.bridges.get(def.key);
       if (!node) {
-        node = this.makeBridgeNode(def);
+        node = { fsm: new JetBridgeFSM(), index: plate.bridges.size };
         plate.bridges.set(def.key, node);
       }
       const stand = standByKey.get(def.key);
@@ -2046,8 +2096,16 @@ export class GlRenderer {
         !!stand?.occupied && !!ac && ac.ground && (ac.speedKt ?? 0) < 2;
       node.fsm.update(dt, present, nowMs);
       const ext = node.fsm.extension;
-      node.group.visible = ext > 0.02;
-      if (!node.group.visible || !ac) continue;
+      // Retraido: en la clasica no se dibuja; en la tinta queda recogido.
+      const parked: Pt = [
+        def.anchorPt[0] + (def.standPt[0] - def.anchorPt[0]) * 0.22,
+        def.anchorPt[1] + (def.standPt[1] - def.anchorPt[1]) * 0.22,
+      ];
+      if (ext <= 0.02 || !ac) {
+        if (INK) layer.set(node.index, def.anchorPt, parked, 13);
+        else layer.hide(node.index);
+        continue;
+      }
       const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
       // Fase 8.3: la puerta se calcula sobre el fuselaje DIBUJADO
       // (largo y radio por el factor de tamano), para que la cabina
@@ -2060,26 +2118,13 @@ export class GlRenderer {
         xf?.x ?? ac.x, xf?.y ?? ac.y, xf?.headingDeg ?? ac.headingDeg ?? 0,
         params.length * sizeF, params.fuselageRadius * sizeF
       );
-      // Posicion retraida: tocon corto apuntando al stand
-      const parked: Pt = [
-        def.anchorPt[0] + (def.standPt[0] - def.anchorPt[0]) * 0.22,
-        def.anchorPt[1] + (def.standPt[1] - def.anchorPt[1]) * 0.22,
-      ];
       const head: Pt = [
         parked[0] + (door[0] - parked[0]) * ext,
         parked[1] + (door[1] - parked[1]) * ext,
       ];
-      const dx = head[0] - def.anchorPt[0];
-      const dy = head[1] - def.anchorPt[1];
-      const len = Math.max(2, Math.hypot(dx, dy));
-      const dirZ = -dy; // a coordenadas three (Z = -Y local)
-      node.group.rotation.y = Math.atan2(-dirZ, dx);
-      node.segA.scale.x = len * 0.58;
-      node.segB.position.x = len * 0.48;
-      node.segB.scale.x = len * 0.54;
-      node.cab.position.x = len;
-      node.column.position.x = len * 0.74;
+      layer.set(node.index, def.anchorPt, head, 2);
     }
+    layer.commit();
   }
 
   // ---------- vehiculos de superficie (Fase 8.3) ----------
@@ -2094,6 +2139,34 @@ export class GlRenderer {
     plate.loungeLayer = null;
     plate.loungeFleet = null;
     plate.vansLayer = null;
+  }
+
+  private clearLife(plate: PlateState): void {
+    plate.life?.layer.dispose();
+    plate.life?.lamps.dispose();
+    plate.life = null;
+  }
+
+  // Arboles, autos, transito, tren y barras de espera (Fase 22).
+  private updateLife(nowMs: number, view: ViewState, traffic: GlAircraftState[]): void {
+    const tSec = nowMs / 1000;
+    for (const plate of this.plates) {
+      const features = plate.data.features;
+      if (plate.life?.features !== features) {
+        this.clearLife(plate);
+        const holds = buildHolds(features);
+        plate.life = {
+          features, holds,
+          layer: new LifeLayer(this.scene, features),
+          lamps: new HoldLamps(this.scene, holds),
+        };
+        this.shadowKey = "";
+      }
+      plate.life.layer.update(tSec, view.scale, this.night);
+      plate.life.lamps.set(occupiedRunways(plate.life.holds, traffic), view.scale);
+    }
+    this.route?.set(this.bridge.getRoute(), view.scale);
+    this.clouds?.update(tSec);
   }
 
   private clearVehicles(): void {
@@ -2219,6 +2292,7 @@ export class GlRenderer {
     this.updateFlashers(nowMs / 1000);
     this.updateBridges(dt, nowMs, byHex);
     this.updateVehicles(dt, nowMs, byHex, view);
+    if (INK) this.updateLife(nowMs, view, snapshot);
     this.updateRing(byHex);
     this.updateAnchors(W, H);
 
@@ -2303,7 +2377,6 @@ export class GlRenderer {
     // ~5 cm, suficiente para los tiles a +15 cm con polygonOffset.
     const reach = Math.hypot(halfW, halfH / Math.max(0.3, orbit.tiltFactor));
     cam.near = 100;
-    cam.far = Math.max(26000, CAM_DIST + reach + 2500);
     // Posicion sobre la esfera alrededor del centro: el factor es el
     // seno de la elevacion y el acimut rota el desplazamiento horizontal
     // (en default: camara al sur y arriba, mirando al norte, como
@@ -2312,10 +2385,14 @@ export class GlRenderer {
     const sinEl = orbit.tiltFactor;
     const cosEl = Math.sqrt(Math.max(0, 1 - sinEl * sinEl));
     const az = (orbit.azimuthDeg * Math.PI) / 180;
+    // Muy de lejos (Regional) el borde de abajo quedaba detras de la camara
+    // y el plano cercano lo cortaba: la camara se aleja lo que haga falta.
+    const dist = Math.max(CAM_DIST, (halfH * cosEl) / Math.max(0.3, sinEl) + 1500);
+    cam.far = Math.max(26000, dist + reach + 2500);
     cam.position.set(
-      tx + CAM_DIST * cosEl * Math.sin(az),
-      CAM_DIST * sinEl,
-      tz + CAM_DIST * cosEl * Math.cos(az)
+      tx + dist * cosEl * Math.sin(az),
+      dist * sinEl,
+      tz + dist * cosEl * Math.cos(az)
     );
     cam.lookAt(tx, 0, tz);
     cam.updateProjectionMatrix();
@@ -2424,8 +2501,21 @@ export class GlRenderer {
     const standHeadingByHex = new Map<string, number>();
     for (const p of this.plates) {
       const orientations = this.standOrientationsFor(p.data);
+      const stops = INK ? this.standStopsFor(p.data) : null;
       for (const s of p.data.stands) {
         if (s.occupied && s.hex) {
+          const stop = stops?.get(standPointKey(s.x, s.y));
+          if (stops) {
+            // Solo el que ya esta detenido cerca de la marca: al que
+            // todavia entra, o ya sale, lo mueve el ADS-B.
+            const ac = this.byHex.get(s.hex);
+            if (!stop || !ac || (ac.speedKt ?? 0) >= 2) continue;
+            const reach = Math.max(45, Math.hypot(stop.x - s.x, stop.y - s.y) + 10);
+            if (Math.hypot(stop.x - ac.x, stop.y - ac.y) > reach) continue;
+            standByHex.set(s.hex, stop);
+            standHeadingByHex.set(s.hex, stop.headingDeg);
+            continue;
+          }
           standByHex.set(s.hex, { x: s.x, y: s.y });
           const o = orientations.get(standPointKey(s.x, s.y));
           if (o) standHeadingByHex.set(s.hex, o.headingDeg);
@@ -2485,12 +2575,13 @@ export class GlRenderer {
         this.scene.add(outer);
         node = {
           outer, inner, props: built.props, gear: built.gear, propBlades: built.propBlades, paramsKey: key,
-          heading: ac.headingDeg ?? 0, bank: 0, pitch: 0, lastSeenAt: nowMs,
+          heading: (INK ? standHeadingByHex.get(ac.hex) : null) ?? ac.headingDeg ?? 0, bank: 0, pitch: 0, lastSeenAt: nowMs,
           lod, phase: phaseForId(ac.hex), lights: built.lights,
           sizeF: 0, // se aplica abajo, junto con el resto del frame
           glow: null,
           lightsNight: null,
           lastUpdateMs: 0, // la pone el cierre de esta actualizacion
+          stop: null, park: standByHex.has(ac.hex) ? 1 : 0,
         };
         this.aircraft.set(ac.hex, node);
       }
@@ -2525,11 +2616,18 @@ export class GlRenderer {
       // derivada, el rumbo objetivo es el de la puerta (el suavizado
       // del nodo lo gira en unos frames, sin saltos); en cualquier
       // otro caso manda el ADS-B, como siempre.
-      const targetHeading =
+      const stopMark = ac.ground ? standByHex.get(ac.hex) ?? null : null;
+      let targetHeading =
         renderedParkedHeading(
           ac.headingDeg,
           ac.ground ? standHeadingByHex.get(ac.hex) ?? null : null
         ) ?? node.heading;
+      // Pushback: el avion va marcha atras y el feed da la direccion del
+      // movimiento; no se da vuelta en el lugar.
+      if (
+        INK && ac.ground && !stopMark && (ac.speedKt ?? 0) < PUSHBACK_MAX_KT &&
+        Math.abs(angleDeltaDeg(node.heading, targetHeading)) > 110
+      ) targetHeading = (targetHeading + 180) % 360;
       const dHead = angleDeltaDeg(node.heading, targetHeading);
       const turnRate = dtN > 0 ? dHead / Math.max(dtN, 0.001) : 0;
       node.heading += dHead * Math.min(1, dtN * 6);
@@ -2548,15 +2646,25 @@ export class GlRenderer {
       // punto reportado si no (ver parkedAnchor.ts). El rumbo de la
       // correccion es el suavizado del nodo, el mismo con el que se
       // dibuja. En el aire, la posicion es la reportada, sin tocar.
-      const xf = parkedAnchorTransform({
+      const anchorAt = (stand: { x: number; y: number } | null) => parkedAnchorTransform({
         x: ac.x,
         y: ac.y,
-        headingDeg: ac.headingDeg == null ? null : node.heading,
+        headingDeg: ac.headingDeg == null && !stand ? null : node.heading,
         ground: ac.ground,
         lengthM: params.length,
         sizeF,
-        stand: ac.ground ? standByHex.get(ac.hex) ?? null : null,
+        stand,
       });
+      let xf = anchorAt(INK ? null : stopMark);
+      if (INK) {
+        if (stopMark) node.stop = stopMark;
+        node.park += ((stopMark ? 1 : 0) - node.park) * Math.min(1, dtN * 0.9);
+        if (node.park < 0.005 || !ac.ground) { node.park = 0; node.stop = null; }
+        if (node.stop) {
+          const at = anchorAt(node.stop);
+          xf = { x: xf.x + (at.x - xf.x) * node.park, y: xf.y + (at.y - xf.y) * node.park, snapped: at.snapped };
+        }
+      }
       this.renderXforms.set(ac.hex, { x: xf.x, y: xf.y, headingDeg: node.heading });
       node.outer.position.set(xf.x, altY, -xf.y);
       node.outer.rotation.y = headingToRotY(node.heading);

@@ -822,7 +822,7 @@ La vista nueva es la de entrada. La anterior sigue en `?clasico=1` hasta que la 
 - **Vista reproducible:** `?demo=1&view=field|terminal|ab|cd|runway|gate&t=day|night` usa una foto grabada de `/api/live/KIAD` (`web/src/fixtures/`). La foto casi no trae aviones en puerta, así que la demo completa puertas con aviones **sintéticos** (hex `demoN`); no son datos reales y solo existen ahí.
 - **Cámara fija:** 45 grados, acimut 28, zoom hasta 8 px/m. Sin gestos ni botones de giro.
 - **Tinta (`gl/ink.ts`):** materiales de tres tonos, sin curva de tonos ni reflejos, y un pase final que traza el contorno por quiebre de profundidad y de normal. Paleta en `palette.ts`. Aviones a tamaño real (1,0). Noche en índigo con ventanas encendidas.
-- **Aviones estacionados recordados (servidor):** `parkedMemory.ts` guarda el avión detenido en un stand cuando apaga el transponder y lo suelta si se lo escucha en otro lado, si otro toma el stand o a las 36 h. Persiste en `DATA_DIR`; `/api/live` suma `parked[]`. El cliente todavía no lo dibuja.
+- **Aviones estacionados recordados (servidor):** `parkedMemory.ts` guarda el avión detenido en un stand cuando apaga el transponder y lo suelta si se lo escucha en otro lado, si otro toma el stand o a las 36 h. Persiste en `DATA_DIR`; `/api/live` suma `parked[]`. El cliente lo dibuja desde la Fase 22.
 
 ### Errores previos encontrados y corregidos
 
@@ -865,6 +865,66 @@ La vista nueva es la de entrada. La anterior sigue en `?clasico=1` hasta que la 
 ### No verificado
 
 - `npm run geometry` completo contra Overpass después de sumar los tipos nuevos (sí la corrida suelta de cada aeropuerto). iPad y memoria de GPU con los dos niveles.
+
+## Fase 21: edificios de IAD
+
+### Lo que se despachó
+
+- **Modelos a mano (`web/src/heroes/`), solo código:** terminal principal (techo colgante, columnas de 20 m y 12 m), torre histórica y torre nueva con sus partes de OSM, concourses, garages, hangares grandes, viaducto y estación de Metro. Se eligen por nombre y reemplazan la caja; si un modelo falla, queda la caja.
+- **Azoteas:** parapeto, equipos, lucernarios, paneles solares y casillas de escalera por reglas, iguales en cada carga.
+- **Puentes (`gl/jetBridgeLayer.ts`):** instanciados; rotonda, tres tramos, cabina, columna y ruedas. En la tinta el puente libre queda recogido y los puestos con la misma esquina comparten uno.
+- **Alturas:** `scripts/height-overrides.json`, con fuente y marca de estimado. No se usó lidar.
+- **Sin topes de iPad:** Alta va a resolución nativa, fachadas de 1024 px con anisotropía 16 y hasta el 60 % del tope de tiles para el nivel fino.
+
+### Errores previos encontrados y corregidos
+
+- **Concourse B no existía:** en OSM es una relación y el importador solo leía vías. Ahora las relaciones de edificio entran, salvo las repetidas.
+- **Torre de rampa tapada:** un segundo edificio sin nombre, de 60 m, ocupaba su lugar; se descarta.
+- **Torres de 60 m por defecto:** la torre de rampa y la Observer Tower llevaban el valor genérico, no un dato.
+
+### Pendiente
+
+- AeroTrain es subterráneo: no hay estación en superficie que modelar. El viaducto de salidas de la terminal no está modelado.
+- Alturas estimadas: rampa, Observer Tower, concourses y dos hangares. El resto de los edificios conserva el valor de OSM o el genérico.
+- DCA recibe modelos genéricos; los suyos son de la Fase 7.
+- Concourse E sale sobre pasto: OSM todavía no trae su plataforma.
+
+### No verificado
+
+- Cuadros por segundo reales (el panel del navegador estaba oculto) y `npm run geometry` completo.
+
+## Fase 22: vida
+
+Solo en la vista de tinta, salvo los aviones recordados, la ocupación de puestos y la cuadrilla de pushback, que también cambian en la clásica.
+
+### Lo que se despachó
+
+- **Aviones recordados en el mapa (`parked.ts`):** los de `parked[]` se dibujan quietos en su puesto, con etiqueta en itálica y "Última señal" en la ficha. No llevan camiones de servicio. En el servidor, la línea de guía manda sobre la cercanía para decidir quién ocupa cada puesto.
+- **Etiquetas (`labels.ts`, `LabelOverlay.tsx`):** canvas aparte sobre WebGL; no se pisan entre sí y el orden es seleccionado, en movimiento, detenido, recordado. Muy de lejos solo queda la del seleccionado.
+- **Ruta de rodaje en 3D**, con el botón Ruta de siempre.
+- **Puestos:** la trompa va a la marca de parada (la punta de la línea de guía, la misma de la caja pintada) y el avión entra y sale de ella sin saltos.
+- **Rodaje (`taxiSnap.ts`):** el que rueda a menos de 14 m de una línea y con su mismo rumbo se corre hacia ella. Es un ajuste visual: la ficha no cambia.
+- **Barras de espera (`holdLights.ts`):** rojas mientras la pista está ocupada o hay alguien en final corta. Sale de las posiciones de los aviones; no es dato de control.
+- **Pushback:** tractor y dos señaleros de punta de ala hasta 45 s o 8 kt. El avión va marcha atrás sin darse vuelta.
+- **Entorno (`life.ts`, `gl/lifeLayer.ts`), todo instanciado:** IAD 48.823 árboles, 10.184 autos estacionados, 109 torres de luz y 154 km de vías con tránsito; DCA 2.250 árboles, 5.345 autos y 49 torres. Cuesta unos 0,6 ms de CPU por cuadro en la vista de terminal.
+- **Tren de Metro** sobre el viaducto, con parada en la estación de IAD. **Simulado, como los autos, camiones y lounges;** lo dicen los créditos. Reemplaza al AeroTrain del plan, que es subterráneo.
+- **Nubes** alrededor del mapa, con deriva lenta. **Lounges:** techo y vidrio claros, ya no son manchas negras de noche.
+
+### Errores previos encontrados y corregidos
+
+- **Regional:** la cámara quedaba demasiado cerca y el plano cercano cortaba la mitad de abajo de la pantalla, con DCA adentro.
+- **Orientación de puestos:** el caché usaba como clave un objeto nuevo por cuadro y se recalculaba siempre.
+
+### Pendiente
+
+- Sin archivo de excepciones de marcas de parada: no apareció ninguna equivocada, pero no se revisaron los 170 puestos.
+- Los árboles son por zona (bosque y borde de calle de OSM), no árboles reales uno por uno.
+- Las alas del B789 se ven demasiado anchas; es del modelo de avión, no de esta fase.
+
+### No verificado
+
+- Un pushback y un ajuste de rodaje reales de principio a fin (el ajuste tiene tests; la cuadrilla no). Las barras de espera sí se vieron con tráfico real en IAD.
+- 60 cuadros por segundo: el panel del navegador topa en unos 32. La vista del campo entero usa 19 a 22 ms de CPU por cuadro, casi todo en dibujar aviones, y no llega a 60.
 
 ## Ideas futuras (sin fecha)
 

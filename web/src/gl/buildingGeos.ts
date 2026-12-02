@@ -95,7 +95,7 @@ export function collectBuildingGeos(
       // Fase 18: espina central de las terminales grandes, sobre el
       // techo y en el mismo grupo (sector, clase): la masa pasa a
       // dos niveles sin una sola malla nueva.
-      if (!flat) {
+      if (!flat && !INK) {
         const spine = terminalSpineFor(b, kind, heightM);
         if (spine) {
           const sgeo = extrudePath(spine.path, spine.extraM);

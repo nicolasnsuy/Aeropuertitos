@@ -1,0 +1,80 @@
+// Que huella lleva modelo propio y con que reglas (Fase 21).
+import type { GeoFeature } from "../types";
+import { ccw, Frame, HeroKit, inside, signedArea, type P2 } from "./kit";
+import {
+  concourse, garage, hangar, mainTerminal, metroStation, railViaduct, simpleTower, towerFromParts,
+} from "./models";
+
+const CONCOURSE_H = 13;
+const HANGAR_MIN_M2 = 1500;
+
+export type HeroKind = "main" | "concourse" | "garage" | "hangar" | "tower";
+
+export function heroKind(f: GeoFeature): HeroKind | null {
+  if (!f.polygon || f.path.length < 4) return null;
+  const name = f.name ?? "";
+  if (f.kind === "terminal" && /Dulles.*Main Terminal/i.test(name)) return "main";
+  if (f.kind === "terminal" && /concourse|gates|arrivals|terminal/i.test(name)) return "concourse";
+  if (/^(garage|parking) \w+$/i.test(name) && f.kind === "building") return "garage";
+  if (/(ramp|control) tower|torre de control/i.test(name)) return "tower";
+  if (f.kind === "hangar" && Math.abs(signedArea(f.path)) >= HANGAR_MIN_M2) return "hangar";
+  return null;
+}
+
+const mid = (path: P2[]): P2 => {
+  const r = ccw(path);
+  return [r.reduce((s, p) => s + p[0], 0) / r.length, r.reduce((s, p) => s + p[1], 0) / r.length];
+};
+
+// Arma los modelos de una placa. `replaced` son las huellas que ya no se
+// extruyen como cajas.
+export function buildHeroes(features: GeoFeature[]): { kit: HeroKit; replaced: Set<GeoFeature> } {
+  const kit = new HeroKit();
+  const replaced = new Set<GeoFeature>();
+  const parts = features.filter((f) => f.kind === "part" && f.polygon);
+  const aprons = features.filter((f) => f.kind === "apron" && f.polygon).map((f) => mid(f.path));
+  const nearestApron = (p: P2): P2 | null => aprons.reduce<P2 | null>((b, q) =>
+    !b || Math.hypot(q[0] - p[0], q[1] - p[1]) < Math.hypot(b[0] - p[0], b[1] - p[1]) ? q : b, null);
+
+  for (const f of features) {
+    const kind = heroKind(f);
+    if (!kind) continue;
+    // Un modelo que falla deja su caja de siempre.
+    const before = [kit.solid.length, kit.glass.length];
+    try {
+      const h = f.height ?? 8;
+      if (kind === "main") mainTerminal(kit, f.path);
+      else if (kind === "concourse") concourse(kit, f.path, Math.max(CONCOURSE_H, Math.min(16, h)));
+      else if (kind === "garage") garage(kit, f.path, Math.max(9.6, h));
+      else if (kind === "hangar") hangar(kit, f.path, Math.max(11, Math.min(24, h)), nearestApron(mid(f.path)));
+      else {
+        const own = parts.filter((p) => inside(...mid(p.path), f.path));
+        if (own.length) towerFromParts(kit, own);
+        else simpleTower(kit, f.path, h);
+      }
+      replaced.add(f);
+    } catch {
+      kit.solid.length = before[0];
+      kit.glass.length = before[1];
+    }
+  }
+
+  const elevated = features.filter((f) => f.kind === "rail" && f.bridge);
+  for (const f of elevated) railViaduct(kit, f.path);
+  const platform = features.find((f) => f.kind === "platform");
+  if (platform) {
+    const a = platform.path[0], b = platform.path[platform.path.length - 1];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    metroStation(kit, new Frame(a, (b[0] - a[0]) / len, (b[1] - a[1]) / len), len);
+    // El edificio OSM de la estacion queda dentro de la boveda.
+    for (const f of features) {
+      if (f.kind === "building" && f.polygon && platform.path.length && !heroKind(f)) {
+        const c = mid(f.path);
+        const t = (c[0] - a[0]) * (b[0] - a[0]) / len + (c[1] - a[1]) * (b[1] - a[1]) / len;
+        const d = Math.abs((c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0])) / len;
+        if (t > 0 && t < len && d < 10 && Math.abs(signedArea(f.path)) > 1000) replaced.add(f);
+      }
+    }
+  }
+  return { kit, replaced };
+}

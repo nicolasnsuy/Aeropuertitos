@@ -39,9 +39,9 @@ function fakeStorage(): StorageLike & { map: Map<string, string> } {
 }
 
 describe("TIER_PARAMS (mapeo de escalones)", () => {
-  it("alta: pixelRatio 2, sombras 4096, 120 fps, textura 4096 (Fase 17)", () => {
+  it("alta: pixelRatio nativo, sombras 4096, 120 fps, textura 4096 (Fase 17)", () => {
     const p = TIER_PARAMS.alta;
-    expect(p.pixelRatioCap).toBe(2);
+    expect(p.pixelRatioCap).toBe(4);
     expect(p.shadowMapSize).toBe(4096);
     expect(p.fpsCap).toBe(120);
     expect(p.groundTextureMaxPx).toBe(4096);
@@ -69,8 +69,8 @@ describe("TIER_PARAMS (mapeo de escalones)", () => {
     expect(TIER_PARAMS.alta.liverySideMaxPx).toBe(2048);
     expect(TIER_PARAMS.media.liverySideMaxPx).toBe(2048);
     expect(TIER_PARAMS.baja.liverySideMaxPx).toBe(1024);
-    // Los topes de DPR no cambian: 2 es el nativo del iPad.
-    expect(TIER_PARAMS.alta.pixelRatioCap).toBe(2);
+    // Fase 21: Alta va a la resolucion nativa de la pantalla.
+    expect(TIER_PARAMS.alta.pixelRatioCap).toBe(4);
     expect(TIER_PARAMS.media.pixelRatioCap).toBe(1.5);
     expect(TIER_PARAMS.baja.pixelRatioCap).toBe(1);
   });

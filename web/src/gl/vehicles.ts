@@ -24,12 +24,14 @@
 // apunta a los grupos de aviones.
 import * as THREE from "three";
 import { NO_OUTLINE_LAYER, surface } from "./ink";
+import { INK } from "../mode";
 import { prefixForCallsign } from "../liveries";
 import {
   LOUNGE_TRAVEL_FLOOR_M,
   type LoungeFleet,
 } from "../lounges";
 import {
+  PUSHBACK_MAX_KT,
   PushbackTracker,
   SERVICE_BASE_SEC,
   roadPosition,
@@ -60,8 +62,9 @@ function headingToRotY(headingDeg: number): number {
 const MAT = {
   white: surface({ color: "#e9eae6", roughness: 0.7 }),
   grey: surface({ color: "#9aa0a3", roughness: 0.85 }),
-  dark: surface({ color: "#2c3136", roughness: 0.9 }),
-  glass: surface({ color: "#22303c", roughness: 0.35, metalness: 0.2 }),
+  // En tinta el gris oscuro de la clasica se volvia una mancha negra.
+  dark: surface({ color: INK ? "#565c70" : "#2c3136", roughness: 0.9 }),
+  glass: surface({ color: INK ? "#5f7d9c" : "#22303c", roughness: 0.35, metalness: 0.2 }),
   accent: surface({ color: "#d97b29", roughness: 0.7 }),
   canvasCover: surface({ color: "#7a7f6d", roughness: 1 }),
   tank: surface({ color: "#c8cbcc", roughness: 0.35, metalness: 0.45 }),
@@ -81,10 +84,10 @@ const HEADLIGHT_MAT = surface({
 // menos reflejo de entorno, TECHO mas oscuro, franja de acento bajo la
 // banda y banda de ventanillas con emision nocturna.
 const LOUNGE_BODY = surface({ color: "#d6d8d2", roughness: 0.65, envMapIntensity: 0.5 });
-const LOUNGE_ROOF = surface({ color: "#9ea29c", roughness: 0.85, envMapIntensity: 0.4 });
+const LOUNGE_ROOF = surface({ color: INK ? "#e6e2d6" : "#9ea29c", roughness: 0.85, envMapIntensity: 0.4 });
 const LOUNGE_STRIPE = surface({ color: "#3f5a78", roughness: 0.6, envMapIntensity: 0.5 });
 const LOUNGE_BAND = surface({
-  color: "#22303c",
+  color: INK ? "#5f7d9c" : "#22303c",
   roughness: 0.4,
   emissive: "#ffb45e",
   emissiveIntensity: 0.04,
@@ -665,6 +668,32 @@ export function applyVehicleScale(mesh: THREE.Group, kind: ServiceKind, f: numbe
 interface TugNode {
   tracker: PushbackTracker;
   mesh: THREE.Group | null;
+  walkers: THREE.Group[];
+}
+
+const HI_VIS = surface({ color: "#d9e84a", roughness: 0.9 });
+const LEGS = surface({ color: "#3f4a6b", roughness: 0.9 });
+const SKIN = surface({ color: "#d8a988", roughness: 0.9 });
+const walkerGeo = {
+  legs: new THREE.CylinderGeometry(0.2, 0.18, 0.85, 8),
+  vest: new THREE.CylinderGeometry(0.28, 0.24, 0.65, 8),
+  head: new THREE.SphereGeometry(0.17, 10, 8),
+  wand: new THREE.CylinderGeometry(0.05, 0.05, 0.7, 6),
+};
+
+// Senalero de punta de ala: persona con chaleco y baston.
+function buildWalker(): THREE.Group {
+  const g = new THREE.Group();
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, 0);
+    g.add(m);
+  };
+  add(walkerGeo.legs, LEGS, 0, 0.43);
+  add(walkerGeo.vest, HI_VIS, 0, 1.17);
+  add(walkerGeo.head, SKIN, 0, 1.68);
+  add(walkerGeo.wand, MAT.accent, 0.36, 1.5);
+  return g;
 }
 
 function standKey(s: StandInfo): string {
@@ -698,7 +727,8 @@ export class ServiceLayer {
     for (const s of stands) {
       if (!s.occupied || !s.hex) continue;
       const ac = byHex.get(s.hex);
-      if (!ac || !ac.ground || (ac.speedKt ?? 0) >= 2) continue;
+      // Un recordado puede llevar horas apagado: sin camiones alrededor.
+      if (!ac || !ac.ground || ac.remembered || (ac.speedKt ?? 0) >= 2) continue;
       nowParked.set(standKey(s), { stand: s, ac });
     }
     for (const [key, v] of nowParked) {
@@ -769,7 +799,7 @@ export class ServiceLayer {
     // 4) Pushback: un tracker por avion que tuvo set.
     for (const node of this.sets.values()) {
       if (!this.tugs.has(node.hex)) {
-        this.tugs.set(node.hex, { tracker: new PushbackTracker(), mesh: null });
+        this.tugs.set(node.hex, { tracker: new PushbackTracker(), mesh: null, walkers: [] });
       }
       this.tugs.get(node.hex)!.tracker.update(true, false, nowMs);
     }
@@ -777,17 +807,18 @@ export class ServiceLayer {
       const ac = byHex.get(hex);
       const hasSet = [...this.sets.values()].some((n) => n.hex === hex);
       if (!ac) {
-        if (tug.mesh) this.scene.remove(tug.mesh);
+        this.removeCrew(tug);
         this.tugs.delete(hex);
         continue;
       }
       if (hasSet) continue;
       const moving = ac.ground && (ac.speedKt ?? 0) >= 2;
-      const visible = tug.tracker.update(false, moving, nowMs);
+      const visible = tug.tracker.update(false, moving, nowMs) && (ac.speedKt ?? 0) < PUSHBACK_MAX_KT;
       if (visible) {
         if (!tug.mesh) {
           tug.mesh = instantiateVehicle("tug");
-          this.scene.add(tug.mesh);
+          tug.walkers = [buildWalker(), buildWalker()];
+          this.scene.add(tug.mesh, ...tug.walkers);
         }
         tug.mesh.scale.setScalar(vehF);
         const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
@@ -796,14 +827,25 @@ export class ServiceLayer {
         const ny = ac.y + Math.cos(h) * (params.length / 2 + 2.6);
         tug.mesh.position.set(nx, 0, -ny);
         tug.mesh.rotation.y = headingToRotY(ac.headingDeg ?? 0);
+        tug.walkers.forEach((w, i) => {
+          const side = (i ? 1 : -1) * (params.span / 2 + 2.5);
+          const back = params.length * 0.08;
+          w.position.set(
+            ac.x - Math.sin(h) * back + Math.cos(h) * side, 0,
+            -(ac.y - Math.cos(h) * back - Math.sin(h) * side));
+          w.rotation.y = headingToRotY(ac.headingDeg ?? 0);
+        });
       } else {
-        if (tug.mesh) {
-          this.scene.remove(tug.mesh);
-          tug.mesh = null;
-        }
+        this.removeCrew(tug);
         if (!moving) this.tugs.delete(hex);
       }
     }
+  }
+
+  private removeCrew(tug: TugNode): void {
+    for (const o of [tug.mesh, ...tug.walkers]) if (o) this.scene.remove(o);
+    tug.mesh = null;
+    tug.walkers = [];
   }
 
   private removeSet(key: string): void {
@@ -815,9 +857,7 @@ export class ServiceLayer {
 
   clear(): void {
     for (const key of [...this.sets.keys()]) this.removeSet(key);
-    for (const tug of this.tugs.values()) {
-      if (tug.mesh) this.scene.remove(tug.mesh);
-    }
+    for (const tug of this.tugs.values()) this.removeCrew(tug);
     this.tugs.clear();
     this.parked.clear();
   }

@@ -4,6 +4,9 @@ import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrD
 import { airlineForCallsign } from "./airlines";
 import { buildAirfieldLights, lightDotOpacity, type AirfieldLight } from "./airfieldLights";
 import { parkedAnchorTransform } from "./parkedAnchor";
+import { rememberedAircraft } from "./parked";
+import LabelOverlay from "./LabelOverlay";
+import { buildTaxiIndex, taxiOffset, type TaxiIndex } from "./taxiSnap";
 import {
   KT_TO_MS,
   createMotionSample,
@@ -220,7 +223,8 @@ function fmtAge(sec: number | null | undefined): string {
   if (sec == null) return "sin datos";
   if (sec < 5) return "ahora";
   if (sec < 90) return `hace ${sec} s`;
-  return `hace ${Math.round(sec / 60)} min`;
+  if (sec < 5400) return `hace ${Math.round(sec / 60)} min`;
+  return `hace ${Math.round(sec / 3600)} h`;
 }
 
 function localTime(cfg: AirportConfig): string {
@@ -640,6 +644,32 @@ export default function App() {
     arr: [],
     byHex: new Map(),
   });
+  // Fase 22: corrimiento vigente hacia la linea de rodaje, por avion.
+  const taxiIndexRef = useRef(new WeakMap<GeoFeature[], TaxiIndex>());
+  const snapRef = useRef({ at: 0, off: new Map<string, [number, number]>() });
+  const snapToTaxi = (s: GlAircraftState, dt: number) => {
+    const off = snapRef.current.off;
+    let tx = 0, ty = 0;
+    if (s.ground && (s.speedKt ?? 0) >= 3 && s.headingDeg != null) {
+      for (const ap of sceneAirportsRef.current) {
+        let index = taxiIndexRef.current.get(ap.features);
+        if (!index) taxiIndexRef.current.set(ap.features, (index = buildTaxiIndex(ap.features)));
+        const [dx, dy] = taxiOffset(index, s.x, s.y, s.headingDeg);
+        if (dx || dy) { tx = dx; ty = dy; break; }
+      }
+    }
+    let cur = off.get(s.hex);
+    if (!cur) {
+      if (!tx && !ty) return;
+      off.set(s.hex, (cur = [0, 0]));
+    }
+    const k = Math.min(1, dt * 1.5);
+    cur[0] += (tx - cur[0]) * k;
+    cur[1] += (ty - cur[1]) * k;
+    if (!tx && !ty && Math.hypot(cur[0], cur[1]) < 0.05) { off.delete(s.hex); return; }
+    s.x += cur[0];
+    s.y += cur[1];
+  };
   const glSnapshotRef = useRef<() => GlAircraftState[]>(() => []);
   glSnapshotRef.current = () => {
     const now = performance.now();
@@ -648,6 +678,8 @@ export default function App() {
     out.length = 0;
     const seenHex = new Set<string>();
     const delayed = timeModeRef.current === "retraso";
+    const snapDt = Math.min(0.5, (now - snapRef.current.at) / 1000);
+    snapRef.current.at = now;
     for (const t of tracksRef.current.values()) {
       const a = t.data;
       // Fase 13: posicion, rumbo y altitud del modelo predictivo
@@ -680,12 +712,14 @@ export default function App() {
       // del renderer consumen el estado corrido, no el vivo).
       s.ground = delayed ? smp.ground : a.ground;
       s.vertRate = delayed ? smp.vertRateFpm : a.vertRate;
+      s.remembered = !!a.remembered;
       s.speedKt = delayed ? Math.round(smp.speedMs / KT_TO_MS) : a.speedKt;
+      if (INK) snapToTaxi(s, snapDt);
       out.push(s);
       seenHex.add(a.hex);
     }
     for (const hex of [...pool.byHex.keys()]) {
-      if (!seenHex.has(hex)) pool.byHex.delete(hex);
+      if (!seenHex.has(hex)) { pool.byHex.delete(hex); snapRef.current.off.delete(hex); }
     }
     return out;
   };
@@ -786,6 +820,7 @@ export default function App() {
       },
       getSelectedHex: () => selectedRef.current,
       getAircraft: () => glSnapshotRef.current(),
+      getRoute: () => (routeOnRef.current && selectedRef.current ? routeRef.current?.points ?? null : null),
       // Fase 6: calidad vigente y medidor de FPS para el renderer GL.
       getQuality: () => qualityRef.current,
       getAircraftSizeFactor: () => aircraftSizeFactorRef.current,
@@ -1230,8 +1265,9 @@ export default function App() {
       const newMap: Record<string, LiveData> = { ...liveMapRef.current };
       results.forEach((res, i) => {
         if (res.status === "fulfilled") {
-          newMap[sceneIcaos[i]] = res.value;
-          lists.push({ icao: sceneIcaos[i], aircraft: res.value.aircraft });
+          const aircraft = [...res.value.aircraft, ...rememberedAircraft(res.value)];
+          newMap[sceneIcaos[i]] = { ...res.value, aircraft };
+          lists.push({ icao: sceneIcaos[i], aircraft });
         }
       });
       if (!lists.length) return;
@@ -2409,6 +2445,9 @@ export default function App() {
       {glEnabled && glBridgeRef.current && (
         <GlView bridge={glBridgeRef.current} onStatus={setGlStatus} onUnmount={onGlUnmount} />
       )}
+      {INK && glEnabled && glStatus === "ready" && glBridgeRef.current && (
+        <LabelOverlay bridge={glBridgeRef.current} byHex={glPoolRef.current.byHex} />
+      )}
       {glEnabled && glStatus === "failed" && !glNoteDismissed && (
         <div className="gl-note">
           <span>WebGL no disponible, vista clásica</span>
@@ -2708,7 +2747,7 @@ export default function App() {
           </p>
           {showAbout && (
             <div className="sub">
-              <p>Mapa: © OpenStreetMap contributors (ODbL). Aviones: adsb.fi (uso personal, no comercial) con respaldo de adsb.lol. ATIS: atis.info. Datos de pistas y luces: FAA NASR. METAR: aviationweather.gov.</p>
+              <p>Mapa: © OpenStreetMap contributors (ODbL). Aviones: adsb.fi (uso personal, no comercial) con respaldo de adsb.lol. ATIS: atis.info. Datos de pistas y luces: FAA NASR. METAR: aviationweather.gov. Trenes, autos, camiones y mobile lounges: simulados.</p>
               <p>Proyecto interno de fan, sin afiliación con IAD, DCA, MWAA, adsb.fi, atis.info ni ninguna de las fuentes. Sin login, para uso en la red local.</p>
             </div>
           )}
@@ -2739,6 +2778,9 @@ export default function App() {
           <div className="row"><span>Rumbo</span><b>{selInfo.headingDeg != null ? `${selInfo.headingDeg}°` : "?"}</b></div>
           {selInfo.vertRateFpm != null && (
             <div className="row"><span>Vertical</span><b>{selInfo.vertRateFpm} ft/min</b></div>
+          )}
+          {selInfo.lastHeardSec != null && (
+            <div className="row"><span>Última señal</span><b>{fmtAge(selInfo.lastHeardSec)}</b></div>
           )}
           {selInfo.squawk && (
             <div className="row"><span>Squawk</span><b>{selInfo.squawk}</b></div>

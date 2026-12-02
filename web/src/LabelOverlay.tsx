@@ -1,0 +1,67 @@
+// Etiquetas de los aviones sobre el canvas WebGL (Fase 22). Va en un canvas
+// aparte: el texto queda nitido y no pasa por el trazo de tinta.
+import { useEffect, useRef } from "react";
+import { LABEL_H, placeLabels, type LabelJob } from "./labels";
+import { aircraftSize } from "./aircraftTypes";
+import type { GlAircraftState, GlBridge } from "./gl/renderer";
+
+// Por debajo de esta escala (px por metro) solo se rotula el seleccionado.
+const MIN_SCALE = 0.28;
+
+export default function LabelOverlay({ bridge, byHex }: { bridge: GlBridge; byHex: Map<string, GlAircraftState> }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current, ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    const widths = new Map<string, number>();
+    let raf = 0;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      const W = window.innerWidth, H = window.innerHeight, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.round(W * dpr), h = Math.round(H * dpr);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      const { scale } = bridge.getView();
+      const selected = bridge.getSelectedHex(), night = bridge.getNight();
+      const jobs: LabelJob[] = [];
+      for (const [hex, [x, y]] of bridge.anchors) {
+        const a = byHex.get(hex);
+        if (!a || (scale < MIN_SCALE && hex !== selected)) continue;
+        const text = a.callsign || a.reg || hex, italic = !!a.remembered;
+        const font = `${italic ? "italic " : ""}600 10.5px system-ui, sans-serif`;
+        const key = font + text;
+        let tw = widths.get(key);
+        if (tw === undefined) {
+          ctx.font = font;
+          widths.set(key, (tw = ctx.measureText(text).width));
+        }
+        const size = aircraftSize(a.type, a.category);
+        const moving = !a.ground || (a.speedKt ?? 0) >= 2;
+        jobs.push({
+          id: hex, text, italic, x, y, w: tw + 10,
+          gap: Math.max(size.length, size.span) * scale * 0.4 * bridge.getAircraftSizeFactor() + 5,
+          priority: hex === selected ? 3 : moving ? 2 : italic ? 0 : 1,
+        });
+      }
+      ctx.textBaseline = "middle";
+      for (const { job, left, top } of placeLabels(jobs, W, H)) {
+        ctx.font = `${job.italic ? "italic " : ""}600 10.5px system-ui, sans-serif`;
+        ctx.globalAlpha = job.italic ? 0.82 : 1;
+        ctx.fillStyle = job.priority === 3 ? "#ffd54a" : night ? "#2b3358" : "#fffdf7";
+        ctx.strokeStyle = night ? "#8b95c4" : "#2b3150";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(left + 0.5, top + 0.5, job.w - 1, LABEL_H - 1, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = job.priority === 3 || !night ? "#2b3150" : "#eef1ff";
+        ctx.fillText(job.text, left + 5, top + LABEL_H / 2 + 0.5);
+      }
+      ctx.globalAlpha = 1;
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [bridge, byHex]);
+  return <canvas ref={ref} className="map glmap" aria-hidden="true" />;
+}

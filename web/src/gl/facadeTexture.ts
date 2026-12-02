@@ -14,7 +14,7 @@ import { INK } from "../mode";
 
 export const FACADE_TILE_M = 12;
 export const ROOF_TILE_M = 24;
-const TEX_PX = 256;
+const TEX_PX = INK ? 1024 : 256;
 
 // Color del material de techo WebGL (Fase 18): el diagnostico midio
 // la separacion de luminancia entre el techo renderizado (material
@@ -301,7 +301,7 @@ function canvasTexture(paint: (ctx: Ctx, size: number) => void, tileM: number): 
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(1 / tileM, 1 / tileM);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = INK ? 16 : 4;
   return tex;
 }
 

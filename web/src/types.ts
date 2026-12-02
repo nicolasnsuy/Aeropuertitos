@@ -48,6 +48,23 @@ export interface LiveAircraft {
   squawk: string | null;
   seenSec: number | null;
   stand?: string | null;
+  // Recordado por el server: ya no transmite (Fase 22).
+  remembered?: boolean;
+}
+
+export interface ParkedAircraft {
+  hex: string;
+  callsign: string | null;
+  reg: string | null;
+  type: string | null;
+  desc: string | null;
+  year: number | null;
+  category: string | null;
+  stand: string | null;
+  x: number;
+  y: number;
+  heading: number | null;
+  lastHeardAt: number;
 }
 
 export interface StandInfo {
@@ -93,6 +110,7 @@ export interface LiveData {
   airport: AirportConfig;
   aircraft: LiveAircraft[];
   stands?: { total: number; occupied: number; list: StandInfo[] };
+  parked?: ParkedAircraft[];
   atis: {
     code: string | null;
     text: string;

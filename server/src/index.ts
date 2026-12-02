@@ -89,23 +89,25 @@ app.get("/api/live/:icao", async (req, reply) => {
       return { hex: a.hex, x, y };
     });
   const occ = computeOccupancy(statik.stands, groundPts);
-  // Ocupacion por memoria: los recordados (con hex) y los escuchados que
-  // matchean por linea. A estos no se les pone hex: el cliente ancla la
-  // nariz al punto medio del stand y los dibujaria corridos.
+  // Ocupacion por memoria: los recordados y los escuchados que matchean por
+  // linea. El cliente ancla la nariz a la marca de parada del stand.
   const parkedState = parkedByIcao.get(cfg.icao)!;
   const heard = new Set(rawAircraft.map((a) => a.hex));
   const parked = remembered(parkedState, heard, now);
   const rememberedHex = new Map(parked.map((r) => [r.standKey, r.hex]));
-  const heardKeys = new Set([...parkedState.values()].filter((r) => heard.has(r.hex)).map((r) => r.standKey));
+  const heardRecords = [...parkedState.values()].filter((r) => heard.has(r.hex));
+  const lineHex = new Map(heardRecords.map((r) => [r.standKey, r.hex]));
+  const lineStand = new Map(heardRecords.map((r) => [r.hex, r.stand]));
   const standList = occ.list.map((s) => {
     const key = standKey(s);
-    const memHex = rememberedHex.get(key) ?? null;
-    const occupied = s.occupied || memHex !== null || heardKeys.has(key);
-    return { ref: s.ref, x: s.x, y: s.y, occupied, hex: s.hex ?? memHex };
+    // La linea de guia manda sobre la cercania al punto medio.
+    const nearHex = s.hex && !lineStand.has(s.hex) ? s.hex : null;
+    const hex = lineHex.get(key) ?? nearHex ?? rememberedHex.get(key) ?? null;
+    return { ref: s.ref, x: s.x, y: s.y, occupied: hex !== null, hex };
   });
   const aircraft = rawAircraft.map((a) => ({
     ...a,
-    stand: a.ground ? occ.byHex.get(a.hex) ?? null : null,
+    stand: a.ground ? lineStand.get(a.hex) ?? occ.byHex.get(a.hex) ?? null : null,
   }));
   return {
     now,

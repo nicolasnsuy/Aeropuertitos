@@ -10,10 +10,11 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const R = 6371000;
 const DEG = Math.PI / 180;
-export const EXTRA_KINDS = ["service", "hold", "rail", "part", "crossing"];
+export const EXTRA_KINDS = ["service", "hold", "rail", "part", "crossing", "platform"];
 
 const SERVICE_WIDTH = { service: 6, unclassified: 7, tertiary: 8, residential: 7, tertiary_link: 6 };
 const NEAR_FIELD_M = 350;
+const BUILDING_KINDS = ["building", "terminal", "hangar"];
 const SKIP_SERVICE = new Set(["parking_aisle", "driveway", "drive-through"]);
 
 // Segmento mas cercano a un punto entre varias polilineas.
@@ -34,6 +35,20 @@ function nearestSegment(p, paths) {
     }
   }
   return best;
+}
+
+// Une vias por sus puntas hasta cerrar el anillo mas largo posible.
+export function joinRing(parts) {
+  const rest = parts.map((p) => [...p]);
+  let ring = rest.shift() ?? [];
+  while (rest.length && ring[0] !== ring.at(-1)) {
+    const i = rest.findIndex((p) => p[0] === ring.at(-1) || p.at(-1) === ring.at(-1));
+    if (i < 0) break;
+    const [p] = rest.splice(i, 1);
+    if (p[0] !== ring.at(-1)) p.reverse();
+    ring = [...ring, ...p.slice(1)];
+  }
+  return ring;
 }
 
 const round = (v) => Math.round(v * 10) / 10;
@@ -57,6 +72,14 @@ export function buildExtras(data, center, features) {
     if (pts.length < 2 || t.tunnel) continue;
     if (t.highway in SERVICE_WIDTH && !SKIP_SERVICE.has(t.service)) {
       out.push(feat("service", t, pts, { width: SERVICE_WIDTH[t.highway] }));
+    } else if (t.railway === "platform") {
+      // Anden: se guarda su eje, entre los dos puntos mas lejanos.
+      let best = [pts[0], pts[1], 0];
+      for (const p of pts) for (const q of pts) {
+        const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+        if (d > best[2]) best = [p, q, d];
+      }
+      if (best[2] > 80) out.push(feat("platform", t, [best[0], best[1]], { width: 8 }));
     } else if (t.railway) {
       out.push(feat("rail", t, pts, { width: 3, bridge: !!t.bridge }));
     } else if (t["building:part"] && pts.length >= 4) {
@@ -64,6 +87,24 @@ export function buildExtras(data, center, features) {
       const height = num(t.height) ?? (num(t["building:levels"]) ? round(num(t["building:levels"]) * 3.2) : null);
       if (height) out.push(feat("part", t, pts, { polygon: true, height, minHeight: num(t.min_height) ?? 0 }));
     }
+  }
+
+  // Edificios mapeados como relacion (Concourse A & B de IAD): el anillo
+  // exterior se arma uniendo sus vias; los patios internos se ignoran.
+  const wayById = new Map(data.elements.filter((e) => e.type === "way").map((w) => [w.id, w]));
+  for (const rel of data.elements.filter((e) => e.type === "relation" && e.tags?.building)) {
+    const t = rel.tags;
+    const ring = joinRing(rel.members.filter((m) => m.type === "way" && m.role !== "inner")
+      .map((m) => wayById.get(m.ref)?.nodes).filter(Boolean));
+    const pts = ptsOf(ring);
+    // El primer anillo ya puede venir como via suelta en la base.
+    const known = features.some((f) => BUILDING_KINDS.includes(f.kind) && f.path.some((p) => p[0] === pts[0]?.[0] && p[1] === pts[0]?.[1]));
+    if (pts.length < 4 || known) continue;
+    const levels = parseFloat(t["building:levels"]);
+    out.push(feat(t.aeroway === "terminal" ? "terminal" : t.building === "hangar" ? "hangar" : "building", t, pts, {
+      polygon: true, extra: true,
+      height: parseFloat(t.height) || (levels ? round(levels * 3.2) : t.aeroway === "terminal" ? 16 : 8),
+    }));
   }
 
   const taxis = features.filter((f) => f.kind === "taxiway" && !f.polygon);
@@ -109,7 +150,8 @@ export function dropDuplicateTowers(features) {
   };
   const named = features.filter((f) => f.kind === "building" && /tower/i.test(f.name || "")).map(mid);
   return features.filter((f) => {
-    if (f.kind !== "building" || f.name !== "Torre de control") return true;
+    const generic = f.name === "Torre de control" || (!f.name && f.height === 60); // 60: man_made=tower sin nombre
+    if (f.kind !== "building" || !generic) return true;
     const [x, y] = mid(f);
     return !named.some(([a, b]) => Math.hypot(a - x, b - y) < 40);
   });
@@ -133,12 +175,26 @@ export function mergeRunways(features) {
   return out;
 }
 
+// Alturas revisadas a mano (height-overrides.json): OSM casi nunca las trae
+// y los valores genericos dan torres de 60 m donde no las hay.
+export async function applyHeightOverrides(icao, features) {
+  const all = JSON.parse(await readFile(path.join(__dirname, "height-overrides.json"), "utf8"));
+  for (const o of all[icao] ?? []) {
+    const hits = features.filter((f) => BUILDING_KINDS.includes(f.kind) && f.name === o.name);
+    if (!hits.length) console.warn(`altura sin edificio: ${o.name}`);
+    for (const f of hits) f.height = o.height;
+  }
+  return features;
+}
+
 export async function fetchExtras(center, features) {
   const near = [center.lat - 0.032, center.lon - 0.042, center.lat + 0.032, center.lon + 0.042].join(",");
   const query = `[out:json][timeout:180];
 (
   way["highway"~"^(${Object.keys(SERVICE_WIDTH).join("|")})$"](${near});
   way["railway"~"^(rail|subway|light_rail|monorail|people_mover)$"](${near});
+  way["railway"="platform"](${near});
+  rel["building"]["type"="multipolygon"](${near});
   way["building:part"](${near});
   node["aeroway"="holding_position"](${near});
   node["highway"="crossing"](${near});
@@ -161,9 +217,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const icao = (process.argv[2] || "KIAD").toUpperCase();
   const file = path.join(__dirname, "..", "web", "public", "geometry", `${icao}.json`);
   const geo = JSON.parse(await readFile(file, "utf8"));
-  const base = mergeRunways(dropDuplicateTowers(geo.features.filter((f) => !EXTRA_KINDS.includes(f.kind))));
+  const base = mergeRunways(dropDuplicateTowers(geo.features.filter((f) => !EXTRA_KINDS.includes(f.kind) && !f.extra)));
   const extras = await fetchExtras(geo.origin, base);
-  geo.features = [...base, ...extras];
+  geo.features = await applyHeightOverrides(icao, [...base, ...extras]);
   geo.extrasAt = new Date().toISOString();
   const counts = {};
   for (const f of extras) counts[f.kind] = (counts[f.kind] || 0) + 1;

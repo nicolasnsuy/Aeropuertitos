@@ -985,8 +985,6 @@ export function drawGroundLayer(
     }
   }
 
-  if (INK) drawInkRail(inkG, byKind(["rail"]).filter((f) => f.bridge));
-
   // Iluminacion de plataforma (Fase 12, solo de noche): charcos de luz
   // calida de los mastiles de floodlight, horneados sobre el pavimento
   // ya dibujado (la luz cae sobre marcas y manchas tambien, como en la

@@ -57,7 +57,7 @@ export const FINE_ENTER_SCALE = 3.2;
 export const FINE_EXIT_SCALE = 2.6;
 export const FINE_PREFIX = "f";
 // Parte del tope del escalon que puede ocupar el nivel fino.
-export const FINE_CAP_SHARE = 0.3;
+export const FINE_CAP_SHARE = 0.6;
 
 export function nextFineActive(wasActive: boolean, scale: number): boolean {
   return wasActive ? scale >= FINE_EXIT_SCALE : scale > FINE_ENTER_SCALE;

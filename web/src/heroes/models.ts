@@ -1,0 +1,271 @@
+// Edificios modelados a mano (Fase 21). Cada uno reemplaza una huella OSM,
+// asi queda ubicado con ella (tambien en Regional, donde la placa se corre).
+import type { GeoFeature } from "../types";
+import { C, ccw, Frame, frameOf, HeroKit, inside, signedArea, type P2, type P3 } from "./kit";
+
+// ---------- terminal principal de Dulles ----------
+// Columnas de 20 m del lado tierra y 12 m del lado aire, cada 40 pies
+// (12,2 m); entre ellas cuelga el techo curvo. Detras, el cuerpo bajo.
+const BAY_M = 12.2;
+
+export function mainTerminal(k: HeroKit, path: P2[]) {
+  const { f, len, wid } = frameOf(path);
+  const hall0 = wid * 0.45, hall1 = wid - 4;
+  const e0 = hall0 - 7, e1 = hall1 + 10;
+  const z = (t: number) => {
+    const q = (t - e0) / (e1 - e0);
+    return 15 + 8.5 * q - 22 * q * (1 - q);
+  };
+  const p = (s: number, t: number, h: number): P3 => [...f.at(s, t), h];
+
+  // Cuerpo bajo del lado aire.
+  const low: P2[] = [f.at(4, 0), f.at(len - 4, 0), f.at(len - 4, hall0), f.at(4, hall0)];
+  k.prism(low, 0, 3.6, C.base);
+  k.glassWall(low, 3.6, 8.2);
+  k.prism(low, 8.2, 9, C.fascia, C.roof);
+  k.rim(low, 9, 0.6);
+  for (let s = 24; s < len - 20; s += 36) {
+    k.box(...f.at(s, hall0 * 0.32), 9, 12, 5, 2, f.angle, C.plant, C.metal);
+    k.box(...f.at(s + 16, hall0 * 0.62), 9, 14, 3, 0.8, f.angle, C.metal, C.glass);
+  }
+
+  // Salon: vidrio en las cuatro caras, hasta la curva del techo.
+  k.glassEdge(f.at(0, hall0), f.at(len, hall0), 8, z(hall0) - 0.9, z(hall0) - 0.9);
+  k.glassEdge(f.at(len, hall1), f.at(0, hall1), 0, z(hall1) - 0.9, z(hall1) - 0.9);
+  const N = 24;
+  for (let i = 0; i < N; i++) {
+    const ta = hall0 + ((hall1 - hall0) * i) / N, tb = hall0 + ((hall1 - hall0) * (i + 1)) / N;
+    k.glassEdge(f.at(len, ta), f.at(len, tb), 0, z(ta) - 0.9, z(tb) - 0.9);
+    k.glassEdge(f.at(0, tb), f.at(0, ta), 0, z(tb) - 0.9, z(ta) - 0.9);
+  }
+
+  // Techo colgante de 1,1 m de canto, con un nervio por columna.
+  const s0 = -3, s1 = len + 3, T = 1.1;
+  for (let i = 0; i < N; i++) {
+    const ta = e0 + ((e1 - e0) * i) / N, tb = e0 + ((e1 - e0) * (i + 1)) / N;
+    k.quad(p(s0, ta, z(ta)), p(s1, ta, z(ta)), p(s1, tb, z(tb)), p(s0, tb, z(tb)), C.roof);
+    k.quad(p(s0, tb, z(tb) - T), p(s1, tb, z(tb) - T), p(s1, ta, z(ta) - T), p(s0, ta, z(ta) - T), C.concrete);
+    k.quad(p(s1, ta, z(ta) - T), p(s1, tb, z(tb) - T), p(s1, tb, z(tb)), p(s1, ta, z(ta)), C.fascia);
+    k.quad(p(s0, tb, z(tb) - T), p(s0, ta, z(ta) - T), p(s0, ta, z(ta)), p(s0, tb, z(tb)), C.fascia);
+  }
+  k.quad(p(s0, e0, z(e0) - T), p(s1, e0, z(e0) - T), p(s1, e0, z(e0)), p(s0, e0, z(e0)), C.fascia);
+  k.quad(p(s1, e1, z(e1) - T), p(s0, e1, z(e1) - T), p(s0, e1, z(e1)), p(s1, e1, z(e1)), C.fascia);
+
+  const bays = Math.round(len / BAY_M);
+  for (let i = 0; i <= bays; i++) {
+    const s = (len * i) / bays;
+    for (let n = 0; n < N; n++) {
+      const ta = e0 + ((e1 - e0) * n) / N, tb = e0 + ((e1 - e0) * (n + 1)) / N;
+      const za = z(ta) + 0.18, zb = z(tb) + 0.18;
+      k.quad(p(s - 0.25, ta, za), p(s + 0.25, ta, za), p(s + 0.25, tb, zb), p(s - 0.25, tb, zb), C.fascia);
+    }
+    // Columna inclinada hacia afuera que atraviesa el techo.
+    const column = (tb: number, tt: number, z0: number, w0: number, w1: number) => {
+      const zt = z(tt) + 1.2;
+      const ring = (t: number, h: number, ws: number, wt: number): [P3, P3, P3, P3] =>
+        [p(s - ws, t - wt, h), p(s + ws, t - wt, h), p(s + ws, t + wt, h), p(s - ws, t + wt, h)];
+      k.hexa(ring(tb, z0, w0, w0 * 1.3), ring(tt, zt, w1, w1), C.white);
+    };
+    column(hall1 + 3.5, hall1 + 7.5, 0, 1.2, 0.7);
+    column(hall0 - 2, hall0 - 5, 8, 0.9, 0.6);
+  }
+}
+
+// ---------- concourses ----------
+// Planta baja de servicio, piso de salas vidriado, cornisa y lucernario
+// corrido sobre el eje.
+export function concourse(k: HeroKit, path: P2[], h: number) {
+  const ring = ccw(path);
+  k.prism(ring, 0, 4, C.base);
+  k.glassWall(ring, 4, h - 1);
+  k.prism(ring, h - 1, h, C.fascia, C.roof);
+  k.rim(ring, h, 0.6);
+  const { f, len, wid } = frameOf(ring);
+  const STEP = 8;
+  for (let s = STEP; s < len - STEP; s += STEP) {
+    // Tramo mas ancho del corte a esta altura del eje.
+    let best: [number, number] | null = null, from: number | null = null;
+    for (let t = 0; t <= wid + 1; t += 1) {
+      const on = t <= wid && inside(...f.at(s + STEP / 2, t), ring) && inside(...f.at(s, t), ring) && inside(...f.at(s + STEP, t), ring);
+      if (on && from === null) from = t;
+      if (!on && from !== null) {
+        if (!best || t - from > best[1] - best[0]) best = [from, t];
+        from = null;
+      }
+    }
+    if (!best || best[1] - best[0] < 14) continue;
+    const mid = Math.round((best[0] + best[1]) / 2);
+    const half = Math.min(9, Math.max(3, Math.round(((best[1] - best[0]) * 0.2) / 2) * 2));
+    const M = 6;
+    const arc = (i: number): [number, number] => {
+      const a = Math.PI - (Math.PI * i) / M;
+      return [mid + Math.cos(a) * -half, h + 0.6 + Math.sin(a) * half * 0.42];
+    };
+    for (let i = 0; i < M; i++) {
+      const [tb, zb] = arc(i), [ta, za] = arc(i + 1);
+      const q = (sv: number, t: number, zz: number): P3 => [...f.at(sv, t), zz];
+      k.quad(q(s, ta, za), q(s + STEP, ta, za), q(s + STEP, tb, zb), q(s, tb, zb),
+        i % 3 === 1 ? C.glass : C.white);
+    }
+    k.box(...f.at(s + STEP / 2, mid), h, STEP, half * 2, 0.6, f.angle, C.fascia);
+  }
+}
+
+// ---------- garajes ----------
+export function garage(k: HeroKit, path: P2[], h: number) {
+  const ring = ccw(path);
+  const levels = Math.max(2, Math.round(h / 3.2));
+  const lv = h / levels;
+  for (let i = 0; i < levels; i++) {
+    // Hueco oscuro y, encima, antepecho claro de cada piso.
+    k.prism(ring, i * lv, i * lv + lv * 0.55, C.dark);
+    k.prism(ring, i * lv + lv * 0.55, (i + 1) * lv, C.concrete, "#c9c4bd");
+  }
+  k.rim(ring, h, 1, C.concrete, 0.4);
+  const { f, len, wid } = frameOf(ring);
+  // Filas de boxes pintadas en la azotea.
+  for (let t = 8; t < wid - 6; t += 17) {
+    for (let s = 6; s < len - 6; s += 2.7) {
+      const [x, y] = f.at(s, t);
+      if (inside(...f.at(s, t - 6), ring) && inside(...f.at(s, t + 6), ring)) k.box(x, y, h, 0.14, 10.4, 0.05, f.angle, C.white);
+    }
+  }
+  for (const s of [10, len - 10]) {
+    const q = f.at(s, wid / 2);
+    if (inside(...q, ring)) k.box(...q, h, 7, 6, 3.4, f.angle, C.concrete, C.roof);
+  }
+}
+
+// ---------- hangares ----------
+// Portones en el lado largo que mira a la plataforma y techo a dos aguas
+// bajo; las huellas muy recortadas quedan con techo plano.
+export function hangar(k: HeroKit, path: P2[], h: number, doorsTo: P2 | null) {
+  const ring = ccw(path);
+  k.prism(ring, 0, h, "#e2ddd6", C.roof);
+  k.rim(ring, h, 0.5, C.metal);
+  const { f, len, wid } = frameOf(ring);
+  const full = Math.abs(signedArea(ring)) / (len * wid);
+  if (full > 0.82) {
+    const rise = Math.min(4.5, wid * 0.06);
+    const p = (s: number, t: number, zz: number): P3 => [...f.at(s, t), zz];
+    k.quad(p(0, 0, h), p(len, 0, h), p(len, wid / 2, h + rise), p(0, wid / 2, h + rise), C.roof);
+    k.quad(p(0, wid / 2, h + rise), p(len, wid / 2, h + rise), p(len, wid, h), p(0, wid, h), C.fascia);
+    for (const s of [0, len]) {
+      const a = p(s, 0, h), b = p(s, wid, h), c = p(s, wid / 2, h + rise);
+      if (s === 0) k.quad(b, a, c, c, "#e2ddd6");
+      else k.quad(a, b, c, c, "#e2ddd6");
+    }
+  }
+  let door: { a: P2; b: P2; l: number; score: number } | null = null;
+  ring.forEach((a, i) => {
+    const b = ring[(i + 1) % ring.length];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    // Afuera queda a la derecha de a->b.
+    const face = doorsTo ? ((doorsTo[0] - mx) * (b[1] - a[1]) - (doorsTo[1] - my) * (b[0] - a[0])) / (l || 1) : 1;
+    const score = l * (face > 0 ? 1 : 0.2);
+    if (!door || score > door.score) door = { a, b, l, score };
+  });
+  const d = door as { a: P2; b: P2; l: number } | null;
+  if (!d || d.l < 24) return;
+  const ux = (d.b[0] - d.a[0]) / d.l, uy = (d.b[1] - d.a[1]) / d.l;
+  const n = Math.floor((d.l - 8) / 9);
+  const off = (d.l - n * 9) / 2;
+  for (let i = 0; i < n; i++) {
+    const s = off + i * 9 + 4.5;
+    k.box(d.a[0] + ux * s + uy * 0.25, d.a[1] + uy * s - ux * 0.25, 0, 8.6, 0.7, h * 0.78,
+      Math.atan2(uy, ux), i % 2 ? "#b9c3cf" : "#c9d2db");
+  }
+}
+
+// ---------- torres ----------
+// Por partes OSM (altura y base de cada cuerpo): el tramo vidriado es el
+// ultimo, la cabina.
+export function towerFromParts(k: HeroKit, parts: GeoFeature[]) {
+  const top = Math.max(...parts.map((p) => p.height ?? 0));
+  for (const p of parts) {
+    const z0 = p.minHeight ?? 0, z1 = p.height ?? 0;
+    if (z1 === top) {
+      k.prism(p.path, z0, z0 + 1.1, C.concrete);
+      k.prism(p.path, z0 + 1.1, z1 - 1, C.deepGlass);
+      k.prism(p.path, z1 - 1, z1, C.white, C.roof);
+      const ring = ccw(p.path);
+      const cx = ring.reduce((s, q) => s + q[0], 0) / ring.length, cy = ring.reduce((s, q) => s + q[1], 0) / ring.length;
+      k.cyl(cx, cy, z1, 2.2, 1.6, 1.2, C.metal);
+      k.cyl(cx, cy, z1 + 2.2, 7, 0.16, 0.08, C.dark, 6);
+    } else {
+      k.prism(p.path, z0, z1, C.concrete, C.roof);
+      // Franjas verticales de vidrio en el fuste.
+      if (z1 - z0 > 30) {
+        const ring = ccw(p.path);
+        ring.forEach((a, i) => {
+          const b = ring[(i + 1) % ring.length];
+          const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (l < 5) return;
+          k.box((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, z0 + 3, 1.6, 0.4, z1 - z0 - 6, Math.atan2(b[1] - a[1], b[0] - a[0]), C.deepGlass);
+        });
+      }
+    }
+  }
+}
+
+// Torre sin partes mapeadas: fuste, anillo y cabina.
+export function simpleTower(k: HeroKit, path: P2[], h: number) {
+  const ring = ccw(path);
+  const cx = ring.reduce((s, q) => s + q[0], 0) / ring.length, cy = ring.reduce((s, q) => s + q[1], 0) / ring.length;
+  const r = Math.min(7, Math.sqrt(Math.abs(signedArea(ring)) / Math.PI));
+  k.cyl(cx, cy, 0, h - 8, r * 0.75, r * 0.6, C.concrete, 8);
+  k.cyl(cx, cy, h - 8, 2, r * 0.6, r, C.fascia, 8);
+  k.cyl(cx, cy, h - 6, 1, r, r, C.white, 8);
+  k.cyl(cx, cy, h - 5, 3.6, r * 0.9, r * 1.02, C.deepGlass, 8);
+  k.cyl(cx, cy, h - 1.4, 1.2, r * 1.1, r * 1.1, C.white, 8);
+  k.cyl(cx, cy, h - 0.2, 6, 0.15, 0.08, C.dark, 6);
+}
+
+// ---------- tren ----------
+export const RAIL_DECK_M = 8;
+
+export function railViaduct(k: HeroKit, path: P2[]) {
+  let acc = 10;
+  for (let i = 0; i + 1 < path.length; i++) {
+    const [a, b] = [path[i], path[i + 1]];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (l < 0.3) continue;
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const ux = (b[0] - a[0]) / l, uy = (b[1] - a[1]) / l;
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    k.box(mx, my, RAIL_DECK_M - 1.2, l + 0.4, 5, 1.2, ang, C.fascia, C.deck);
+    for (const off of [-2.4, 2.4]) k.box(mx - uy * off, my + ux * off, RAIL_DECK_M, l + 0.4, 0.2, 0.8, ang, C.concrete);
+    for (const off of [-0.75, 0.75]) k.box(mx - uy * off, my + ux * off, RAIL_DECK_M, l + 0.2, 0.16, 0.14, ang, C.dark);
+    for (; acc < l; acc += 28) {
+      k.cyl(a[0] + ux * acc, a[1] + uy * acc, 0, RAIL_DECK_M - 1.2, 0.9, 0.9, C.concrete, 10);
+    }
+    acc -= l;
+  }
+}
+
+// Estacion elevada de la linea plateada: anden central y boveda.
+export function metroStation(k: HeroKit, f: Frame, len: number) {
+  const z = RAIL_DECK_M;
+  k.box(...f.at(len / 2, 0), z - 1, len, 7, 2, f.angle, C.fascia, C.deck);
+  const s0 = len * 0.22, s1 = len * 0.78, half = 13, M = 10;
+  const arc = (i: number): [number, number] => {
+    const a = (Math.PI * i) / M;
+    return [Math.cos(a) * half, z + 2.5 + Math.sin(a) * 6.5];
+  };
+  for (let i = 0; i < M; i++) {
+    const [ta, za] = arc(i), [tb, zb] = arc(i + 1);
+    const n = Math.round((s1 - s0) / 12);
+    for (let j = 0; j < n; j++) {
+      const a = s0 + ((s1 - s0) * j) / n, b = s0 + ((s1 - s0) * (j + 1)) / n;
+      const q = (s: number, t: number, zz: number): P3 => [...f.at(s, t), zz];
+      k.quad(q(a, ta, za), q(a, tb, zb), q(b, tb, zb), q(b, ta, za), j % 2 || i === 0 || i === M - 1 ? C.white : C.glass);
+    }
+  }
+  for (const t of [-half, half]) k.box(...f.at((s0 + s1) / 2, t), 0, s1 - s0, 0.6, z + 2.5, f.angle, C.concrete);
+  // Techos planos en las puntas del anden, sobre postes.
+  for (const [a, b] of [[4, s0 - 2], [s1 + 2, len - 4]]) {
+    k.box(...f.at((a + b) / 2, 0), z + 4.6, b - a, 7, 0.4, f.angle, C.white);
+    for (let s = a + 3; s < b; s += 9) k.box(...f.at(s, 0), z + 1, 0.4, 0.4, 3.6, f.angle, C.metal);
+  }
+}

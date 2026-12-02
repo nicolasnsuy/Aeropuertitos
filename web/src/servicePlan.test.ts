@@ -119,7 +119,7 @@ describe("PushbackTracker", () => {
     expect(t.update(false, true, 1000)).toBe(false);
   });
 
-  it("con set, al moverse aparece y se suelta a los 6 s", () => {
+  it("con set, al moverse aparece y se suelta a los PUSHBACK_SEC", () => {
     const t = new PushbackTracker();
     expect(t.update(true, false, 0)).toBe(false); // estacionado: se arma
     expect(t.update(false, true, 1000)).toBe(true); // empieza a moverse

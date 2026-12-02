@@ -20,9 +20,10 @@ export type SizeClass = "wide" | "narrow" | "regional" | "turboprop";
 // frame en que se acopla el puente.
 export const SERVICE_BASE_SEC = 15;
 export const SERVICE_STAGGER_MAX_SEC = 9;
-// El remolcador de pushback acompana los primeros segundos de
-// movimiento de un avion que tenia set de servicio.
-export const PUSHBACK_SEC = 6;
+// El remolcador de pushback acompana el comienzo del movimiento de un
+// avion que tenia set de servicio.
+export const PUSHBACK_SEC = 45;
+export const PUSHBACK_MAX_KT = 8; // mas rapido ya rueda solo
 
 export function sizeClass(p: Pick<ModelParams, "family">): SizeClass {
   switch (p.family) {
