@@ -703,7 +703,7 @@ El detalle de Rendimiento suma dos filas (y el overlay `?perf=1` las abrevia): "
 
 La ganancia real de fps en la Pi y el iPad: sin navegador ni acceso a la red cerrada de Nico, se mide tras redesplegar en Coolify con el detalle de Rendimiento (a zoom cercano de noche, los puntos de luz dibujados deberían caer a una fracción del total y los aviones actualizados a los visibles + ticks).
 
-## Fase 17 (hecha): memoria del servidor visible en el panel
+## Fase 17 (hecha): la salud del servidor, visible en el panel
 
 Pedido de Nico (2026-12-01): en Coolify el container no parecía consumir RAM. Es normal para este servidor: no hay base de datos, los datos en vivo son snapshots chicos en memoria, la geometría se sirve de disco y la caché satelital vive en disco (tope 200 MB); todo el trabajo pesado (3D, texturas) lo hace el navegador, no el container. Lo esperable es un RSS de decenas a ~150 MB.
 
@@ -772,6 +772,46 @@ Fallo real tras redesplegar la Fase 17: el navegador de Nico mostro la pagina en
 Detalle de implementacion: las reglas de cache se aplican en un hook `onSend` (funcion pura `cacheControlForResponse`: solo respuestas 200, HTML => no-cache, `/assets/*` => immutable, la API no se toca) y no en el `setHeaders` de @fastify/static, porque en la version instalada ese hook escribe sobre la respuesta cruda y el plugin despues pisa `Cache-Control` con su default (`public, max-age=0`) al aplicar los headers via Fastify; quedo comprobado por test que el default ganaba.
 
 Verificacion: 16 tests nuevos (531 en total: 53 de servidor + 478 de web; antes 515), entre ellos la URL exacta del error (`/assets/index-aCVX7tJ7.js` => 404 `application/json`) y el bundle real referenciado por el `dist` construido servido immutable. En vivo contra el build de produccion: `/` 200 text/html con `no-cache`, el asset real 200 con el header immutable, `/api/health` y `/api/live/KIAD` 200. Nota de despliegue: tras subir esta fase puede hacer falta UN refresco fuerte (hard refresh) para desalojar el `index.html` viejo ya cacheado; de ahi en mas los redeploys son transparentes.
+
+## Fase 18 (hecha): la terminal y las calles
+
+Pedido de Nico (2026-12-02, captura de dia de la plataforma de IAD): "a la terminal y calles les falta trabajo". En la captura la terminal se leia como un CONTORNO plano dibujado en el suelo (las lineas de la huella, sin masa visible), el frente de plataforma estaba pelado y las calles del entorno eran cintas grises sin pintar.
+
+### Diagnostico primero (medido, no a ojo)
+
+1. **Alturas: la terminal mas ancha era de las mas bajas.** La terminal principal de IAD ("Washington-Dulles International Airport", 45.081 m2 de huella) trae `height` OSM de 6,4 m y asi se despachaba (el tope por huella de 16 m no se alcanzaba): un muro cortina de 12 m de tile vertical ni siquiera completaba UNA repeticion en 6,4 m de pared. Los satelites C&D: 41.937 m2 a 9,6 m. En DCA la Terminal 2 (46.119 m2) ya venia a 16,0 m, sana. La clasificacion de fachada era correcta en ambos (14 edificios clase terminal en IAD, 5 en DCA): el problema era altura, no clase. No existia piso de altura por clase.
+2. **El techo ERA la plataforma.** Luminancia efectiva del techo renderizado (material #f0ead9 x textura de paneles x tono por edificio): 0,619. Luminancia de la plataforma (#a6956e de la paleta de suelo): 0,587. Separacion: **0,033 (5,6%)**, antes de que la iluminacion y el ACES lo compriman mas. A angulo rasante el plano del techo se funde con el hormigon y del edificio solo queda el borde de la huella: exactamente la captura.
+3. **El descarte por sectores de la Fase 16 NO era el problema.** Replicando la fusion del renderer sobre la geometria real (celda 1.800 m, 47 mallas en IAD): el exceso maximo de cualquier vertice fuera de la esfera envolvente de su malla es 0,0000 m, y una camara ortografica construida como la del renderer centrada en la terminal principal intersecta su sector ("0,0|terminal", esfera de radio 1.022 m); el control negativo a 20 km descarta correctamente. La fusion de three 0.170 respeta los 2 grupos del extruido (tapas/material de techo, paredes/material de fachada). Queda fijado como test permanente.
+4. **Fachada:** la textura de muro cortina tenia estructura real (desviacion de luminancia 0,125 medida) pero vivia en una pared de 6,4 m; a la distancia del encuadre amplio lo que se lee es el valor medio y el ritmo, y ambos quedaban lavados.
+5. **Calles:** el histograma de anchos OSM es rico (IAD: 8/10/11/15/22/26 m; DCA parecido) pero TODAS las calles llevaban la misma raya central. Los loops de terminal existen como calles nombradas tocando la huella (IAD: "Saarinen Circle - Arrivals/Departures", traza mas larga 406 m; DCA: "T2 - Arrivals/Departures - Aviation Circle", 492 m). Lotes de estacionamiento como poligonos: 82 en IAD (69 de 800 m2 o mas), 903 en DCA (398 grandes).
+
+### Lo que se despacho
+
+**Terminal (WebGL):**
+- **Piso de altura por clase** (`buildingStyle.TERMINAL_MIN_HEIGHT_M = 12`): todo edificio de clase terminal se levanta al menos a 12 m, sin pasar el tope por huella. La principal de IAD pasa de 6,4 a 12 m; C&D de 9,6 a 12 m; DCA no cambia (16 m).
+- **Masa en dos niveles**: las terminales de 9.000 m2 o mas ganan una **espina central** elevada (huella insetada 30% hacia el centroide, +45% de la altura del cuerpo; la principal queda 12 + 5,4 = 17,4 m). La espina se extruye y se fusiona en el MISMO grupo (sector, clase) que su edificio: **cero mallas nuevas**. Si el inset no queda entero dentro de la huella (huellas muy concavas), no hay espina. Las unidades de techo apoyan donde caen: sobre la espina si el punto esta dentro de su huella, sobre el cuerpo si no.
+- **Techo que se separa de la plataforma**: el color del material de techo baja de #f0ead9 a #b0aa9c (`ROOF_MATERIAL_DAY`). Separacion efectiva medida por test: **media 0,135, peor tono 0,105** (antes 0,033). Las terminales ademas llevan textura de techo propia con dos franjas de tragaluces corridos.
+- **Fachada con mas contraste**: vidrio del muro cortina mas oscuro (#5d707a a #47606c), montantes mas fuertes (alfa 0,55 a 0,72), antepecho mas frio, y **zocalo oscuro de 1,1 m** al pie (la fila inferior del tile es la base en las UV del extruido; las repeticiones superiores quedan como bandas de entrepiso).
+- **Jet bridges**: la textura acanalada baja de #ccd1d3 a #b4babe con franja inferior oscura, para que el puente se recorte contra el vidrio nuevo. Sin remodelar.
+- La coleccion de geometrias de edificios salio del renderer a `gl/buildingGeos.ts` (pura, testeable sin WebGL); el renderer solo fusiona y viste.
+
+**Frente de plataforma (ambos motores, via la textura de suelo):**
+- **Calle de servicio blanca** a lo largo del frente de las terminales (`terminalFront.ts`, derivacion pura con la disciplina de los docks de la Fase 8.3): por cada borde largo de un edificio clase terminal cuyo lado exterior mira a stands cercanos, un tramo paralelo corrido 13 m hacia la plataforma, muestreado cada 4 m y recortado a lo que queda sobre plataforma y fuera de todo edificio. Resultado sobre el dato real: **IAD 53 tramos, 2.416 m; DCA 8 tramos, 324 m**. Banda de 7 m con bordes tenues; los lead-ins y las manchas de los stands quedan como estaban.
+
+**Calles (textura de suelo, ambos motores):**
+- **Marcas graduadas por ancho OSM** (`roads.ts`): bordes solidos desde 14 m, raya central desde 10 m (las calles de 8 m quedan lisas, como en la foto satelital). Hasta esta fase la raya era para todas igual.
+- **Cordon en el loop de la terminal**: banda clara bajo el asfalto en las calles de llegadas/partidas (por nombre) y en las que pasan a 60 m o menos de una terminal.
+- **Rayado de lotes**: los lotes de 800 m2 o mas llevan filas cada 5,2 m paralelas a su eje largo, solo al acercar (puerta de detalle de losas); en la base quedan como relleno.
+- **Marquesina del loop (WebGL + banda en 2D)**: la calle mas larga que sirve a la terminal principal por el lado TIERRA (el opuesto al centroide de los stands cercanos) lleva la marquesina: en IAD, Saarinen Circle - Arrivals (406 m); en DCA, T2 - Departures (492 m). En WebGL es una losa de 0,35 m a 5,4 m sobre postes cada ~13 m; en 2D, la banda clara sobre la calle.
+- **Postes de alumbrado (WebGL)**: sobre las avenidas de acceso (ancho 22 m o mas), cada 45 m alternando vereda, con brazo hacia la calzada, solo dentro de la extension de suelo de la placa; fusionados en una malla por placa. Sin puntos de luz nocturnos nuevos: el sistema de luces es el del aerodromo (posiciones NASR); el alumbrado vial es solo geometria, queda dicho.
+
+**Deltas de mallas:** edificios SIN cambios de conteo (la espina vive dentro de las mallas existentes; IAD sigue en 47 mallas, bajo el tope de 96 de la Fase 16); frente: como maximo +2 mallas por placa (marquesina y postes). Los presupuestos de la Fase 17 no se tocan. Sin cambios de comportamiento: stands, puentes, lounges y servicios intactos.
+
+**Verificacion:** 564 tests (531 de la 17.1 + 33 nuevos), todos verdes: piso y espina en `buildingStyle.test.ts`; separacion techo/plataforma, tragaluces y zocalo en `gl/facadeTexture.test.ts` (rasterizador de grilla); calle de servicio y marquesina sinteticas y sobre la geometria real de ambos aeropuertos en `terminalFront.test.ts`; clases de marcas, corridas, rayado y postes en `roads.test.ts`; esferas en coordenadas de mundo y frustum en `gl/buildingGeos.test.ts`. Checklist de suelo de las Fases 12/12.1 re-corrido tras los cambios de textura: **KIAD 28/28, KDCA 28/28**. Build limpio; en vivo contra el build local: `/`, `/api/live/KIAD`, `/api/live/KDCA` y `/api/health` en 200.
+
+### No verificable desde el entorno de desarrollo
+
+El look final en la pantalla de Nico (iPad/PC) tras redesplegar: aca no hay navegador ni WebGL real, y la red de la Pi es cerrada. El diagnostico y las separaciones son numeros medidos sobre el codigo y el dato reales; que la terminal "se lea" como masa es confirmacion visual suya.
 
 ## Ideas futuras (sin fecha)
 

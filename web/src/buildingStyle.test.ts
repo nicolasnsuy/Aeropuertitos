@@ -3,12 +3,16 @@ import { precomputeBuilding } from "./buildings";
 import {
   ROOF_RIMS_CAP,
   ROOF_UNITS_CAP,
+  SPINE_EXTRA_FRAC,
+  TERMINAL_MIN_HEIGHT_M,
   buildingAreaM2,
   effectiveHeightM,
   facadeKindFor,
   maxHeightForFootprintM,
+  pointInPoly,
   roofFittingsPlan,
   roofUnitsFor,
+  terminalSpineFor,
 } from "./buildingStyle";
 import type { GeoFeature } from "./types";
 
@@ -97,6 +101,58 @@ describe("roofFittingsPlan", () => {
       const inBar = u.x >= 0 && u.x <= 90 && u.y >= 0 && u.y <= 30;
       const inLeg = u.x >= 0 && u.x <= 30 && u.y >= 30 && u.y <= 90;
       expect(inBar || inLeg).toBe(true);
+    }
+  });
+});
+
+describe("Fase 18: piso de terminal y espina central", () => {
+  it("la clase terminal levanta el piso a 12 m (el caso IAD: 6,4 m OSM)", () => {
+    const b = precomputeBuilding(rect("terminal", 0, 0, 300, 150, 6.4))!;
+    expect(effectiveHeightM(b)).toBe(6.4); // sin clase: la regla de siempre
+    expect(effectiveHeightM(b, "terminal")).toBe(TERMINAL_MIN_HEIGHT_M);
+    expect(TERMINAL_MIN_HEIGHT_M).toBe(12);
+  });
+
+  it("el piso no pasa el tope por huella ni baja alturas sanas", () => {
+    const capped = precomputeBuilding(rect("terminal", 0, 0, 300, 150, 60))!;
+    expect(effectiveHeightM(capped, "terminal")).toBe(16); // tope de huella grande
+    const mid = precomputeBuilding(rect("building", 0, 0, 100, 40, 14))!;
+    expect(effectiveHeightM(mid, "terminal")).toBe(14);
+  });
+
+  it("otras clases no reciben piso", () => {
+    const b = precomputeBuilding(rect("hangar", 0, 0, 300, 150, 6.4))!;
+    expect(effectiveHeightM(b, "hangar")).toBe(6.4);
+  });
+
+  it("espina: la terminal grande rectangular la tiene, entera dentro de la huella", () => {
+    const b = precomputeBuilding(rect("terminal", 0, 0, 300, 150))!;
+    const spine = terminalSpineFor(b, "terminal", 12);
+    expect(spine).not.toBeNull();
+    expect(spine!.extraM).toBeCloseTo(12 * SPINE_EXTRA_FRAC, 5);
+    expect(spine!.path).toHaveLength(4);
+    for (const [x, y] of spine!.path) expect(pointInPoly(x, y, b.feature.path)).toBe(true);
+  });
+
+  it("espina: no aplica a otras clases ni a huellas chicas", () => {
+    const big = precomputeBuilding(rect("terminal", 0, 0, 300, 150))!;
+    expect(terminalSpineFor(big, "hangar", 12)).toBeNull();
+    const small = precomputeBuilding(rect("terminal", 0, 0, 60, 60))!; // 3.600 m2
+    expect(terminalSpineFor(small, "terminal", 12)).toBeNull();
+  });
+
+  it("espina: una huella en L (centroide fuera) no produce espina invalida", () => {
+    const lShape: GeoFeature = {
+      kind: "terminal", ref: null, name: null, width: null, polygon: true, height: null,
+      path: [[0, 0], [300, 0], [300, 120], [120, 120], [120, 300], [0, 300]],
+    };
+    const b = precomputeBuilding(lShape)!;
+    expect(buildingAreaM2(b)).toBeGreaterThan(9000);
+    const spine = terminalSpineFor(b, "terminal", 12);
+    if (spine) {
+      for (const [x, y] of spine.path) expect(pointInPoly(x, y, b.feature.path)).toBe(true);
+    } else {
+      expect(spine).toBeNull();
     }
   });
 });

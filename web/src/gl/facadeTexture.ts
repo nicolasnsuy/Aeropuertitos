@@ -15,6 +15,17 @@ export const FACADE_TILE_M = 12;
 export const ROOF_TILE_M = 24;
 const TEX_PX = 256;
 
+// Color del material de techo WebGL (Fase 18): el diagnostico midio
+// la separacion de luminancia entre el techo renderizado (material
+// x textura x tono por edificio) y la plataforma en 0,033 (5,6%):
+// el techo ERA la plataforma y el edificio se leia como contorno.
+// El color baja de #f0ead9 a un gris calido mas oscuro y frio para
+// que el plano del techo se separe del hormigon por un margen claro
+// (>= 0,12 de luminancia media, ver el test de facadeTexture). La
+// variante nocturna ya venia calificada aparte y no cambia.
+export const ROOF_MATERIAL_DAY = "#b0aa9c";
+export const ROOF_MATERIAL_NIGHT = "#6b665b";
+
 // RNG determinista local (mulberry32): la misma textura en cada carga.
 function rng(seed: number) {
   let a = seed >>> 0;
@@ -38,19 +49,32 @@ export function paintFacadeDay(ctx: Ctx, kind: FacadeKind, size = TEX_PX): void 
   if (kind === "terminal") {
     // Muro cortina: bandas de vidrio por piso (3 m) con antepecho
     // metalico, montantes verticales cada 1,5 m.
-    ctx.fillStyle = "#aeb6b4";
+    // Fase 18: el vidrio baja y los montantes suben de contraste (a
+    // la distancia del encuadre amplio la textura se promedia: lo
+    // que se lee es el valor medio y el ritmo, no el detalle), y el
+    // piso de planta baja lleva ZOCALO oscuro: en las UV del
+    // extruido la fila inferior del tile es el suelo (v = 0 en la
+    // base), asi que la banda de abajo del canvas es el plinto del
+    // edificio y las repeticiones superiores quedan como bandas de
+    // entrepiso.
+    ctx.fillStyle = "#a3aca9";
     ctx.fillRect(0, 0, size, size);
     for (let band = 0; band < size / (16 * u); band++) {
       const y = band * 16 * u;
-      ctx.fillStyle = "#5d707a";
+      ctx.fillStyle = "#47606c";
       ctx.fillRect(0, y + 2 * u, size, 10 * u);
       ctx.fillStyle = "rgba(255,255,255,0.20)";
       ctx.fillRect(0, y + 2 * u, size, 2 * u);
-      ctx.fillStyle = "rgba(30,40,46,0.55)";
+      ctx.fillStyle = "rgba(24,34,40,0.72)";
       for (let x = 0; x < size; x += 4 * u) ctx.fillRect(x, y + 2 * u, Math.max(1, u * 0.5), 10 * u);
-      ctx.fillStyle = "#8f9794";
+      ctx.fillStyle = "#78858c";
       ctx.fillRect(0, y + 13 * u, size, 3 * u);
     }
+    // Zocalo: 1,1 m oscuros al pie (abajo del canvas = base).
+    ctx.fillStyle = "#3d434a";
+    ctx.fillRect(0, size - 6 * u, size, 6 * u);
+    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.fillRect(0, size - 6 * u, size, Math.max(1, u * 0.5));
     return;
   }
   if (kind === "hangar") {
@@ -184,6 +208,28 @@ export function paintRoof(ctx: Ctx, size = TEX_PX): void {
   }
 }
 
+// Techo de TERMINAL (Fase 18): el techo comun mas dos franjas de
+// tragaluces corridos (vidrio oscuro con marcos) que cruzan el tile.
+// Las terminales son los techos mas grandes y mas mirados del campo;
+// el tragaluz les da una lectura instantanea de "terminal" desde el
+// aire que el panel liso no tiene. Solo cambia la textura: el
+// material es el mismo y las mallas no crecen.
+export function paintRoofTerminal(ctx: Ctx, size = TEX_PX): void {
+  paintRoof(ctx, size);
+  const u = size / 96; // 96 px = 6 m, como paintRoof
+  for (const fy of [0.3, 0.62]) {
+    const y = size * fy;
+    const h = 12 * u; // franja de ~3 m
+    ctx.fillStyle = "#57666e";
+    ctx.fillRect(0, y, size, h);
+    ctx.fillStyle = "rgba(230,238,240,0.35)";
+    ctx.fillRect(0, y, size, Math.max(1, u * 0.6));
+    ctx.fillRect(0, y + h - Math.max(1, u * 0.6), size, Math.max(1, u * 0.6));
+    ctx.fillStyle = "rgba(28,36,42,0.6)";
+    for (let x = 0; x < size; x += 12 * u) ctx.fillRect(x, y, Math.max(1, u * 0.6), h);
+  }
+}
+
 // ---------- Fabricas three (compartidas, cache del renderer) ----------
 function canvasTexture(paint: (ctx: Ctx, size: number) => void, tileM: number): THREE.CanvasTexture {
   const c = document.createElement("canvas");
@@ -208,4 +254,7 @@ export function makeFacadeNightTexture(kind: FacadeKind): THREE.CanvasTexture {
 }
 export function makeRoofTexture(): THREE.CanvasTexture {
   return canvasTexture((ctx, size) => paintRoof(ctx, size), ROOF_TILE_M);
+}
+export function makeRoofTerminalTexture(): THREE.CanvasTexture {
+  return canvasTexture((ctx, size) => paintRoofTerminal(ctx, size), ROOF_TILE_M);
 }

@@ -127,14 +127,22 @@ import { buildingSeedKey, buildingTint } from "../buildings";
 import {
   effectiveHeightM,
   facadeKindFor,
+  pointInPoly,
   roofFittingsPlan,
+  terminalSpineFor,
   type FacadeKind,
 } from "../buildingStyle";
 import {
+  ROOF_MATERIAL_DAY,
+  ROOF_MATERIAL_NIGHT,
   makeFacadeDayTexture,
   makeFacadeNightTexture,
+  makeRoofTerminalTexture,
   makeRoofTexture,
 } from "./facadeTexture";
+import { collectBuildingGeos } from "./buildingGeos";
+import { terminalLoopCanopy } from "../terminalFront";
+import { streetlightPoints } from "../roads";
 import {
   deriveStandOrientations,
   renderedParkedHeading,
@@ -343,6 +351,9 @@ interface PlateState {
   // placa. Fase 16: fusionado POR SECTOR (un grupo con una malla
   // por sector), para que el frustum lo descarte como a los muros.
   roofFittingsMesh: THREE.Group | null;
+  // Fase 18: frente de la placa (marquesina del loop y postes de
+  // alumbrado), un grupo con hasta dos mallas fusionadas.
+  frontageMesh: THREE.Group | null;
   // Fase 10.1: los puntos estaticos van separados POR CATEGORIA
   // (tamano y fundido por escala son por categoria). Fase 16: dentro
   // de cada categoria van partidos por celda de grilla en chunks
@@ -443,7 +454,18 @@ export class GlRenderer {
   // solido). Se acabo el speckle como mapa difuso de la Fase 5: su
   // fondo oscuro multiplicaba la pared y dejaba la terminal como un
   // bloque marron con ruido de estatica.
-  private roofMat = new THREE.MeshStandardMaterial({ color: "#f0ead9", roughness: 0.95, vertexColors: true });
+  // Fase 18: el color del material de techo baja (ROOF_MATERIAL_DAY
+  // de facadeTexture): medido, el techo renderizado quedaba a 0,033
+  // de luminancia de la plataforma y el volumen se perdia.
+  private roofMat = new THREE.MeshStandardMaterial({ color: ROOF_MATERIAL_DAY, roughness: 0.95, vertexColors: true });
+  // Fase 18: las terminales llevan su propia textura de techo
+  // (paneles + franjas de tragaluces) sobre el mismo color.
+  private roofTerminalMat = new THREE.MeshStandardMaterial({ color: ROOF_MATERIAL_DAY, roughness: 0.95, vertexColors: true });
+  private roofTerminalTex: THREE.Texture | null = null;
+  // Fase 18: materiales del frente (marquesina y postes), propios
+  // porque applyPalette los califica dia/noche como a los techos.
+  private canopyMat = new THREE.MeshStandardMaterial({ color: "#ded7c3", roughness: 0.85 });
+  private poleMat = new THREE.MeshStandardMaterial({ color: "#3f4448", roughness: 0.7, metalness: 0.35 });
   // Fase 12.1 (R3): materiales de pared POR TIPO DE FACHADA (cuatro
   // como maximo, compartidos por todos los edificios de la escena):
   // mapa difuso diurno con la estructura de la fachada (grilla de
@@ -682,6 +704,10 @@ export class GlRenderer {
     disposeAircraftCaches();
     this.roofMat.dispose();
     this.roofTex?.dispose();
+    this.roofTerminalMat.dispose();
+    this.roofTerminalTex?.dispose();
+    this.canopyMat.dispose();
+    this.poleMat.dispose();
     for (const mat of this.wallMats.values()) mat.dispose();
     for (const tex of this.facadeDayTex.values()) tex.dispose();
     for (const tex of this.facadeNightTex.values()) tex.dispose();
@@ -894,6 +920,7 @@ export class GlRenderer {
       buildingsMesh: null,
       buildingCellM: 0,
       roofFittingsMesh: null,
+      frontageMesh: null,
       lightChunks: [],
       lightMats: new Map(),
       lightCats: [],
@@ -934,6 +961,13 @@ export class GlRenderer {
         if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
       });
       plate.roofFittingsMesh = null;
+    }
+    if (plate.frontageMesh) {
+      this.scene.remove(plate.frontageMesh);
+      plate.frontageMesh.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
+      });
+      plate.frontageMesh = null;
     }
     // Fase 16: las geometrias son por chunk; los materiales, uno por
     // categoria (compartido entre chunks) y uno de destelladores.
@@ -1232,85 +1266,32 @@ export class GlRenderer {
       this.roofMat.map = this.roofTex;
       this.roofMat.needsUpdate = true;
     }
+    if (!this.roofTerminalTex) {
+      this.roofTerminalTex = makeRoofTerminalTexture();
+      this.roofTerminalMat.map = this.roofTerminalTex;
+      this.roofTerminalMat.needsUpdate = true;
+    }
     // Fase 12.1 (R3): cada edificio se clasifica por tipo de fachada
-    // (buildingStyle: kind, huella y cercania al stand mas cercano) y
-    // los extruidos se fusionan, cada grupo con su material de pared
-    // texturado. La altura pasa por el saneamiento por huella
-    // (effectiveHeightM): nada de terminales-torre de 60 m.
-    // Fase 16: la fusion ya no es solo por tipo: es por SECTOR de
-    // grilla y tipo, para que el frustum descarte los sectores fuera
-    // de vista al acercar (con la fusion por placa entera, el
-    // aeropuerto completo se dibujaba mirando una sola terminal). El
-    // tamano de celda sale de la regla adaptativa pura
-    // (chooseBuildingCellM: la menor celda de la escalera cuyo
-    // conteo de mallas entra en el tope por placa; a zoom amplio
-    // dibujan todas y son pocas decenas, a zoom cercano casi todas
-    // quedan fuera del frustum).
-    const standPts = plateStandPts(plate.data);
-    const nearestStandM = (cx: number, cy: number): number | null => {
-      let best: number | null = null;
-      for (const s of standPts) {
-        const d = Math.hypot(s.x - cx, s.y - cy);
-        if (best === null || d < best) best = d;
-      }
-      return best;
-    };
-    interface BuiltOne { geo: THREE.BufferGeometry; kind: FacadeKind; cx: number; cy: number }
-    const built: BuiltOne[] = [];
-    for (const b of buildings) {
-      try {
-        const shape = new THREE.Shape();
-        b.feature.path.forEach(([x, y], i) => {
-          if (i === 0) shape.moveTo(x, y);
-          else shape.lineTo(x, y);
-        });
-        shape.closePath();
-        const geo = new THREE.ExtrudeGeometry(shape, {
-          // Fase 11: en modo plano (fallback por conteo combinado, ver
-          // plates.ts) la extrusion es una huella chata: conserva la
-          // planta y la oclusion contra el suelo, sin paredes reales.
-          depth: flat ? FLAT_BUILDING_HEIGHT_M : Math.max(2.5, effectiveHeightM(b)),
-          bevelEnabled: false,
-        });
-        geo.rotateX(-Math.PI / 2); // huella a XZ (Z = -Y local), altura a +Y
-        // Fase 10.1: tono por edificio horneado como color de vertice
-        // (multiplica el color solido del material): los vertices con
-        // normal vertical son techo (tapas del extruido), el resto
-        // pared. Determinista por edificio (buildings.buildingTint).
-        const tint = buildingTint(buildingSeedKey(b));
-        const posAttr = geo.getAttribute("position");
-        const norAttr = geo.getAttribute("normal");
-        const colArr = new Float32Array(posAttr.count * 3);
-        for (let i = 0; i < posAttr.count; i++) {
-          const t = Math.abs(norAttr.getY(i)) > 0.5 ? tint.roof : tint.wall;
-          colArr[i * 3] = t[0];
-          colArr[i * 3 + 1] = t[1];
-          colArr[i * 3 + 2] = t[2];
-        }
-        geo.setAttribute("color", new THREE.BufferAttribute(colArr, 3));
-        built.push({ geo, kind: facadeKindFor(b, nearestStandM(b.cx, b.cy)), cx: b.cx, cy: b.cy });
-      } catch {
-        // un poligono roto no tumba el resto de los edificios
-      }
-    }
-    if (!built.length) return;
-    const cellPick = chooseBuildingCellM(
-      built.map((o) => ({ x: o.cx, y: o.cy, kind: o.kind }))
-    );
-    plate.buildingCellM = cellPick.cellM;
-    const bySectorKind = new Map<string, { kind: FacadeKind; geos: THREE.BufferGeometry[] }>();
-    for (const o of built) {
-      const key = `${cellKey(cellIndex(o.cx, cellPick.cellM), cellIndex(o.cy, cellPick.cellM))}|${o.kind}`;
-      const arr = bySectorKind.get(key);
-      if (arr) arr.geos.push(o.geo);
-      else bySectorKind.set(key, { kind: o.kind, geos: [o.geo] });
-    }
+    // y los extruidos se fusionan, cada grupo con su material de
+    // pared texturado. Fase 16: la fusion es por SECTOR de grilla y
+    // tipo (celda adaptativa de chooseBuildingCellM), para que el
+    // frustum descarte los sectores fuera de vista. Fase 18: la
+    // coleccion de geometrias (alturas por clase con piso de
+    // terminal, espina central de las terminales grandes fusionada
+    // en el mismo grupo, tono por edificio) vive en
+    // gl/buildingGeos.ts, pura y testeable sin WebGL; aca solo se
+    // fusiona y se viste cada grupo con sus materiales. Las
+    // terminales llevan la textura de techo con tragaluces.
+    const { cellM, groups } = collectBuildingGeos(buildings, plateStandPts(plate.data), flat);
+    plate.buildingCellM = cellM;
+    if (!groups.length) return;
     const group = new THREE.Group();
-    for (const { kind, geos } of bySectorKind.values()) {
-      const merged = mergeGeometries(geos, true);
-      for (const g of geos) g.dispose();
+    for (const g of groups) {
+      const merged = mergeGeometries(g.geos, true);
+      for (const geo of g.geos) geo.dispose();
       if (!merged) continue;
-      const mesh = new THREE.Mesh(merged, [this.roofMat, this.wallMatFor(kind)]);
+      const roof = g.kind === "terminal" ? this.roofTerminalMat : this.roofMat;
+      const mesh = new THREE.Mesh(merged, [roof, this.wallMatFor(g.kind)]);
       mesh.castShadow = !flat;
       mesh.receiveShadow = true;
       group.add(mesh);
@@ -1319,9 +1300,13 @@ export class GlRenderer {
     this.scene.add(group);
     plate.buildingsMesh = group;
     // Fase 12.1 (R4): detalle de techo fusionado (unidades HVAC y
-    // parapetos) en UNA malla mas por placa. En modo plano (fallback
-    // regional) no aplica: los prismas son huellas, no edificios.
-    if (!flat) this.buildRoofFittings(plate);
+    // parapetos). En modo plano (fallback regional) no aplica: los
+    // prismas son huellas, no edificios. Fase 18: el frente de la
+    // placa (marquesina y postes) tampoco aplica en plano.
+    if (!flat) {
+      this.buildRoofFittings(plate);
+      this.buildFrontage(plate);
+    }
   }
 
   // Fase 12.1: orientaciones de stand derivadas por placa (cache por
@@ -1350,6 +1335,29 @@ export class GlRenderer {
     try {
       if (!this.bridge.getQuality().aircraftShadows) return;
       const plan = roofFittingsPlan(plate.data.buildings);
+      // Fase 18: las alturas de apoyo salen de la misma regla que
+      // los extruidos (piso de terminal por clase). En las
+      // terminales con espina, cada unidad apoya donde cae: sobre
+      // la espina si el punto esta dentro de su huella, sobre el
+      // cuerpo si no (nada flota). Los parapetos quedan en el borde
+      // del cuerpo principal.
+      const standPtsF = plateStandPts(plate.data);
+      const nearestF = (cx: number, cy: number): number | null => {
+        let best: number | null = null;
+        for (const s of standPtsF) {
+          const d = Math.hypot(s.x - cx, s.y - cy);
+          if (best === null || d < best) best = d;
+        }
+        return best;
+      };
+      const bodyTopFor = (b: PrecompBuilding): number => {
+        const kind = facadeKindFor(b, nearestF(b.cx, b.cy));
+        return Math.max(2.5, effectiveHeightM(b, kind));
+      };
+      const spineFor = (b: PrecompBuilding) => {
+        const kind = facadeKindFor(b, nearestF(b.cx, b.cy));
+        return terminalSpineFor(b, kind, bodyTopFor(b));
+      };
       const boxes: { geo: THREE.BufferGeometry; cx: number; cy: number }[] = [];
       const pushBox = (cx: number, cy: number, cz: number, w: number, d: number, h: number) => {
         const g = new THREE.BoxGeometry(w, h, d);
@@ -1357,11 +1365,15 @@ export class GlRenderer {
         boxes.push({ geo: g, cx, cy });
       };
       for (const [b, units] of plan.unitsByBuilding) {
-        const top = Math.max(2.5, effectiveHeightM(b));
-        for (const u of units) pushBox(u.x, u.y, top, u.w, u.d, u.h);
+        const bodyTop = bodyTopFor(b);
+        const spine = spineFor(b);
+        for (const u of units) {
+          const top = spine && pointInPoly(u.x, u.y, spine.path) ? bodyTop + spine.extraM : bodyTop;
+          pushBox(u.x, u.y, top, u.w, u.d, u.h);
+        }
       }
       for (const b of plan.rimBuildings) {
-        const top = Math.max(2.5, effectiveHeightM(b));
+        const top = bodyTopFor(b);
         const path = b.feature.path;
         for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
           const [x1, y1] = path[j];
@@ -1404,6 +1416,102 @@ export class GlRenderer {
     } catch {
       // El detalle de techo es un realce: si algo falla, los
       // edificios quedan como estaban, sin romper la escena.
+    }
+  }
+
+  // Frente de la placa (Fase 18): la marquesina del loop de la
+  // terminal principal (losa corrida de 0,35 m a 5,4 m sobre postes,
+  // siguiendo la traza derivada por terminalFront.terminalLoopCanopy)
+  // y los postes de alumbrado de las avenidas de acceso
+  // (roads.streetlightPoints, solo dentro de la extension de suelo
+  // de la placa: fuera de ella la calle ni se dibuja en WebGL). Dos
+  // mallas fusionadas como maximo por placa. Los postes NO suman
+  // puntos de luz nocturnos: el sistema de luces es el del
+  // aerodromo (airfieldLights, posiciones NASR); el alumbrado vial
+  // es solo geometria, queda documentado.
+  private buildFrontage(plate: PlateState): void {
+    try {
+      const group = new THREE.Group();
+      const standPts = plateStandPts(plate.data).map((s) => [s.x, s.y] as [number, number]);
+      const canopy = terminalLoopCanopy(plate.data.features, standPts);
+      if (canopy) {
+        const geos: THREE.BufferGeometry[] = [];
+        const H = 5.4, T = 0.35;
+        for (let i = 0; i < canopy.path.length - 1; i++) {
+          const [x1, y1] = canopy.path[i];
+          const [x2, y2] = canopy.path[i + 1];
+          const len = Math.hypot(x2 - x1, y2 - y1);
+          if (len < 2) continue;
+          const g = new THREE.BoxGeometry(len + 1.2, T, canopy.widthM + 3);
+          g.rotateY(Math.atan2(y2 - y1, x2 - x1));
+          g.translate((x1 + x2) / 2, H + T / 2, -((y1 + y2) / 2));
+          geos.push(g);
+        }
+        // Postes cada ~13 m a ambos lados de la losa.
+        let acc = 6;
+        for (let i = 0; i < canopy.path.length - 1; i++) {
+          const [x1, y1] = canopy.path[i];
+          const [x2, y2] = canopy.path[i + 1];
+          const segLen = Math.hypot(x2 - x1, y2 - y1);
+          if (segLen < 1) continue;
+          const ux = (x2 - x1) / segLen, uy = (y2 - y1) / segLen;
+          let d = acc;
+          while (d < segLen) {
+            for (const sideSign of [-1, 1]) {
+              const off = sideSign * (canopy.widthM / 2 + 1.1);
+              const post = new THREE.BoxGeometry(0.28, H, 0.28);
+              post.translate(x1 + ux * d - uy * off, H / 2, -(y1 + uy * d + ux * off));
+              geos.push(post);
+            }
+            d += 13;
+          }
+          acc = d - segLen;
+          if (acc < 0) acc = 0;
+        }
+        if (geos.length) {
+          const merged = mergeGeometries(geos);
+          for (const g of geos) g.dispose();
+          if (merged) {
+            const mesh = new THREE.Mesh(merged, this.canopyMat);
+            mesh.castShadow = false;
+            mesh.receiveShadow = true;
+            group.add(mesh);
+          }
+        }
+      }
+      const ext = groundExtent(plate.data.features);
+      if (ext) {
+        const pts = streetlightPoints(plate.data.features, ext);
+        if (pts.length) {
+          const geos: THREE.BufferGeometry[] = [];
+          for (const p of pts) {
+            const post = new THREE.BoxGeometry(0.22, 9, 0.22);
+            post.translate(p.x, 4.5, -p.y);
+            geos.push(post);
+            // Brazo de 1,8 m hacia la calzada (el poste esta
+            // corrido `side` sobre la normal izquierda de la calle).
+            const nx = -Math.sin(p.angleRad), ny = Math.cos(p.angleRad);
+            const arm = new THREE.BoxGeometry(1.8, 0.18, 0.18);
+            arm.rotateY(Math.atan2(ny, nx));
+            arm.translate(p.x - nx * p.side * 0.9, 8.9, -(p.y - ny * p.side * 0.9));
+            geos.push(arm);
+          }
+          const merged = mergeGeometries(geos);
+          for (const g of geos) g.dispose();
+          if (merged) {
+            const mesh = new THREE.Mesh(merged, this.poleMat);
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+            group.add(mesh);
+          }
+        }
+      }
+      if (!group.children.length) return;
+      this.scene.add(group);
+      plate.frontageMesh = group;
+    } catch {
+      // El frente es un realce: si algo falla, la placa queda como
+      // estaba, sin romper la escena.
     }
   }
 
@@ -1567,7 +1675,9 @@ export class GlRenderer {
     const bg = new THREE.Color(night ? "#243528" : "#749c49");
     this.scene.background = bg;
     (this.underMesh.material as THREE.MeshStandardMaterial).color.set(night ? "#243528" : "#749c49");
-    this.roofMat.color.set(night ? "#6b665b" : "#f0ead9");
+    this.roofMat.color.set(night ? ROOF_MATERIAL_NIGHT : ROOF_MATERIAL_DAY);
+    this.roofTerminalMat.color.set(night ? ROOF_MATERIAL_NIGHT : ROOF_MATERIAL_DAY);
+    this.canopyMat.color.set(night ? "#4c4a44" : "#ded7c3");
     // Fase 12.1 (R3): cada material de pared lleva su fachada como
     // mapa difuso (la estructura se ve de dia) y su variante nocturna
     // como mapa EMISIVO (negro = sin emision): de dia la intensidad
@@ -2438,10 +2548,16 @@ function makeRibbedMaterial(): THREE.Material {
   c.width = 128;
   c.height = 64;
   const ctx = c.getContext("2d")!;
-  ctx.fillStyle = "#ccd1d3";
+  // Fase 18: la base baja de #ccd1d3 a un gris mas cerrado y el pie
+  // lleva franja oscura: contra el muro cortina nuevo (vidrio mas
+  // oscuro) el puente casi blanco se fundia con la fachada; ahora se
+  // recorta por valor y por el borde inferior.
+  ctx.fillStyle = "#b4babe";
   ctx.fillRect(0, 0, 128, 64);
   ctx.fillStyle = "rgba(70,80,88,0.35)";
   for (let x = 0; x < 128; x += 10) ctx.fillRect(x, 0, 3, 64);
+  ctx.fillStyle = "rgba(38,44,50,0.55)";
+  ctx.fillRect(0, 56, 128, 8);
   ctx.fillStyle = "#22303c";
   ctx.fillRect(0, 14, 128, 15);
   ctx.fillStyle = "rgba(255,255,255,0.25)";

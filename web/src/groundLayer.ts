@@ -19,6 +19,15 @@ import {
   standStain,
   valueNoise,
 } from "./groundDetail";
+import { offsetPolyline, parkingStripeLines, roadMarkings } from "./roads";
+import {
+  SERVICE_ROAD_WIDTH_M,
+  distToPolygon,
+  polygonArea,
+  serviceRoadSegments,
+  terminalLoopCanopy,
+  type Pt,
+} from "./terminalFront";
 
 // Aeropuerto ya ubicado en el marco de la escena: features con el offset
 // aplicado (en vista simple el offset es [0,0] y se reusa el array original).
@@ -45,6 +54,11 @@ export const PALETTES = {
     // encuadre 88-140, dispersion p90-p10 >= 52.
     grass: "#749c49", forest: "#4f7a34", water: "#3d7d9b", waterEdge: "#7fb2c9",
     parking: "#71736a", road: "#767b84", roadDash: "rgba(255,255,255,0.55)",
+    // Fase 18: vialidades y frente de terminal.
+    roadEdge: "rgba(242,240,232,0.5)", curb: "#b7ae99",
+    serviceRoad: "#d8d1bc", serviceRoadEdge: "rgba(62,58,48,0.55)",
+    canopy: "#ded7c3", canopyEdge: "rgba(61,71,83,0.45)",
+    parkingStripe: "rgba(238,236,228,0.32)",
     apron: "#a6956e", taxiway: "#736a56", taxiCenter: "#d9ba3c",
     runway: "#4c5054", runwayMark: "#f4f4f0",
     roof: "#e9e1cd", wall: "#a3987f", wallDark: "#877d66",
@@ -54,6 +68,10 @@ export const PALETTES = {
   night: {
     grass: "#2a3d2a", forest: "#1e3020", water: "#274b5c", waterEdge: "#31586a",
     parking: "#454540", road: "#3d4348", roadDash: "rgba(255,255,255,0.16)",
+    roadEdge: "rgba(242,240,232,0.16)", curb: "#403f39",
+    serviceRoad: "#53514a", serviceRoadEdge: "rgba(0,0,0,0.5)",
+    canopy: "#4c4a44", canopyEdge: "rgba(0,0,0,0.5)",
+    parkingStripe: "rgba(238,236,228,0.10)",
     apron: "#4c4c45", taxiway: "#40464a", taxiCenter: "rgba(217,186,60,0.45)",
     runway: "#33373b", runwayMark: "rgba(255,255,255,0.7)",
     roof: "#6b665b", wall: "#4c483f", wallDark: "#3a372e",
@@ -427,22 +445,126 @@ export function drawGroundLayer(
     ctx.globalAlpha = 1;
   }
 
-  // Rutas: banda gris y raya central al acercar
+  // Rayado de lotes (Fase 18): los lotes grandes llevan filas de
+  // boxes al acercar (en la base quedan como relleno: a 0,5 px/m el
+  // rayado seria ruido). Las lineas salen de roads.parkingStripeLines
+  // y se recortan al poligono del lote.
+  if (zs >= DETAIL_GATES.JOINT) {
+    ctx.strokeStyle = pal.parkingStripe;
+    ctx.lineWidth = Math.max(0.6, 0.15 * s);
+    for (const f of byKind(["parking"])) {
+      if (!f.polygon || f.path.length < 3) continue;
+      if (!hitsVis(bboxOf(f.path))) continue;
+      const lines = parkingStripeLines(f.path, polygonArea(f.path));
+      if (!lines.length) continue;
+      ctx.save();
+      tracePath(ctx, f.path, toScreen);
+      ctx.closePath();
+      ctx.clip();
+      ctx.beginPath();
+      for (const ln of lines) {
+        const [ax, ay] = toScreen(ln.a[0], ln.a[1]);
+        const [bx, by] = toScreen(ln.b[0], ln.b[1]);
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Rutas (Fase 18): la cinta gris gana estructura por clase. El
+  // loop de la terminal lleva cordon (banda clara bajo el asfalto);
+  // las marcas se graduan por ancho OSM (roads.roadMarkings): bordes
+  // solidos en las anchas, raya central solo desde 10 m (las calles
+  // de barrio de 8 m quedan lisas, como en la foto satelital).
+  const terminalPolys: { path: Pt[]; minX: number; maxX: number; minY: number; maxY: number }[] = [];
+  for (const ap of airports) {
+    for (const f of ap.features) {
+      if (f.kind === "terminal" && f.polygon && f.path.length >= 3) {
+        terminalPolys.push({ path: f.path, ...bboxOf(f.path) });
+      }
+    }
+  }
+  const isLoopRoad = (f: GeoFeature): boolean => {
+    if (/arrivals|departures/i.test(f.name ?? "")) return true;
+    for (const p of f.path) {
+      for (const tp of terminalPolys) {
+        if (p[0] < tp.minX - 60 || p[0] > tp.maxX + 60 || p[1] < tp.minY - 60 || p[1] > tp.maxY + 60) continue;
+        if (distToPolygon(p, tp.path) <= 60) return true;
+      }
+    }
+    return false;
+  };
+  const roadW = (f: GeoFeature) => (f.width && f.width > 0 ? f.width : 10);
+  // Cordon del loop, bajo el asfalto.
   for (const f of byKind(["road"])) {
-    const wMeters = f.width && f.width > 0 ? f.width : 10;
+    if (!isLoopRoad(f)) continue;
+    tracePath(ctx, f.path, toScreen);
+    ctx.strokeStyle = pal.curb;
+    ctx.lineWidth = Math.max(1, (roadW(f) + 2.6) * s);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+  }
+  // Asfalto.
+  for (const f of byKind(["road"])) {
+    const wMeters = roadW(f);
     tracePath(ctx, f.path, toScreen);
     ctx.strokeStyle = pal.road;
     ctx.lineWidth = Math.max(1, wMeters * s);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.stroke();
-    if (zs >= 0.05) {
+  }
+  // Bordes solidos en las calles anchas.
+  if (zs >= DETAIL_GATES.PATCH) {
+    ctx.strokeStyle = pal.roadEdge;
+    ctx.lineWidth = Math.max(0.6, 0.35 * s);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const f of byKind(["road"])) {
+      const wMeters = roadW(f);
+      if (!roadMarkings(wMeters).edges) continue;
+      for (const off of [-(wMeters / 2 - 0.6), wMeters / 2 - 0.6]) {
+        tracePath(ctx, offsetPolyline(f.path, off), toScreen);
+        ctx.stroke();
+      }
+    }
+  }
+  // Raya central, graduada por ancho.
+  if (zs >= 0.05) {
+    ctx.strokeStyle = pal.roadDash;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([8, 9]);
+    for (const f of byKind(["road"])) {
+      if (!roadMarkings(roadW(f)).dash) continue;
       tracePath(ctx, f.path, toScreen);
-      ctx.strokeStyle = pal.roadDash;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([8, 9]);
       ctx.stroke();
-      ctx.setLineDash([]);
+    }
+    ctx.setLineDash([]);
+  }
+
+  // Marquesina del loop (Fase 18, banda 2D): la traza derivada de
+  // terminalFront se pinta como banda clara sobre la calle, con sus
+  // dos bordes. En WebGL la misma traza se levanta como losa.
+  for (const ap of airports) {
+    const standPts: Pt[] = ap.features
+      .filter((f) => f.kind === "parking_position" && f.path.length)
+      .map((f) => f.path[Math.floor(f.path.length / 2)] as Pt);
+    const canopy = terminalLoopCanopy(ap.features, standPts);
+    if (!canopy) continue;
+    tracePath(ctx, canopy.path, toScreen);
+    ctx.strokeStyle = pal.canopy;
+    ctx.lineWidth = Math.max(1, (canopy.widthM + 3) * s);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    ctx.strokeStyle = pal.canopyEdge;
+    ctx.lineWidth = Math.max(0.6, 0.3 * s);
+    for (const off of [-(canopy.widthM / 2 + 1.2), canopy.widthM / 2 + 1.2]) {
+      tracePath(ctx, offsetPolyline(canopy.path, off), toScreen);
+      ctx.stroke();
     }
   }
 
@@ -515,6 +637,46 @@ export function drawGroundLayer(
       }
       ctx.stroke();
       ctx.restore();
+    }
+  }
+
+  // Calle de servicio del frente (Fase 18): la calle blanca que
+  // corre entre la fachada de las terminales y los stands, derivada
+  // por terminalFront (borde de clase terminal corrido hacia la
+  // plataforma, recortado a la plataforma misma). Banda clara con
+  // bordes tenues; en WebGL es parte de la textura de suelo igual
+  // que aca.
+  for (const ap of airports) {
+    const standPts: Pt[] = ap.features
+      .filter((f) => f.kind === "parking_position" && f.path.length)
+      .map((f) => f.path[Math.floor(f.path.length / 2)] as Pt);
+    const runs = serviceRoadSegments(ap.features, standPts);
+    if (!runs.length) continue;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = pal.serviceRoad;
+    ctx.lineWidth = Math.max(1, SERVICE_ROAD_WIDTH_M * s);
+    ctx.beginPath();
+    for (const r of runs) {
+      const [ax, ay] = toScreen(r.a[0], r.a[1]);
+      const [bx, by] = toScreen(r.b[0], r.b[1]);
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+    }
+    ctx.stroke();
+    if (zs >= DETAIL_GATES.PATCH) {
+      ctx.strokeStyle = pal.serviceRoadEdge;
+      ctx.lineWidth = Math.max(0.6, 0.3 * s);
+      ctx.beginPath();
+      for (const r of runs) {
+        for (const off of [-(SERVICE_ROAD_WIDTH_M / 2 - 0.3), SERVICE_ROAD_WIDTH_M / 2 - 0.3]) {
+          const [p0, p1] = offsetPolyline([r.a, r.b], off);
+          const [ax, ay] = toScreen(p0[0], p0[1]);
+          const [bx, by] = toScreen(p1[0], p1[1]);
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(bx, by);
+        }
+      }
+      ctx.stroke();
     }
   }
 

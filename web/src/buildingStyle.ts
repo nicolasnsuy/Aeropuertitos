@@ -59,9 +59,69 @@ export function maxHeightForFootprintM(areaM2: number): number {
   return 16;
 }
 
-export function effectiveHeightM(b: PrecompBuilding): number {
+export function effectiveHeightM(b: PrecompBuilding, kind?: FacadeKind): number {
   const cap = maxHeightForFootprintM(buildingAreaM2(b));
-  return Math.min(Math.max(3, b.heightM), cap);
+  const h = Math.min(Math.max(3, b.heightM), cap);
+  // Fase 18: piso de altura para la clase terminal. El diagnostico
+  // sobre la geometria real mostro que la terminal principal de IAD
+  // trae height OSM de 6,4 m sobre 45.081 m2 (y los satelites C&D,
+  // 9,6 m): con ese sliver de pared y el techo casi del color de la
+  // plataforma, el edificio se leia como un contorno plano. El piso
+  // es de CLASE (no de kind OSM): todo lo que la fachada trata como
+  // terminal se levanta al menos a esto, sin pasar nunca el tope por
+  // huella (el tope minimo de la escalera es 16, asi que el piso de
+  // 12 siempre entra).
+  if (kind === "terminal") return Math.max(h, TERMINAL_MIN_HEIGHT_M);
+  return h;
+}
+
+export const TERMINAL_MIN_HEIGHT_M = 12;
+
+// ---------- Masa en dos niveles (Fase 18) ----------
+// Las terminales grandes dejan de ser una sola extrusion plana: un
+// bloque central elevado (la espina) corre sobre el techo, insetado
+// hacia el centroide. Es el gesto de las terminales reales (el lomo
+// de la de Dulles, los clerestorios de los satelites) y le da al
+// volumen un segundo plano que el angulo rasante puede leer. La
+// espina se fusiona en la MISMA malla del sector (sin draw calls
+// nuevos): sus tapas caen en el material de techo y sus paredes en
+// el de fachada, como el resto del edificio.
+export const SPINE_MIN_AREA_M2 = 9000;
+export const SPINE_INSET_FRAC = 0.3;
+export const SPINE_EXTRA_FRAC = 0.45;
+export const SPINE_MIN_AREA_FRAC = 0.18;
+
+export interface TerminalSpine {
+  path: [number, number][];
+  extraM: number;
+}
+
+// Espina de un edificio: null si no es clase terminal, si la huella
+// no alcanza el minimo o si el poligono insetado no queda entero
+// dentro de la huella (huellas muy concavas: sin espina, no se
+// inventa geometria flotando fuera del techo).
+export function terminalSpineFor(
+  b: PrecompBuilding,
+  kind: FacadeKind,
+  baseHeightM: number
+): TerminalSpine | null {
+  if (kind !== "terminal") return null;
+  const area = buildingAreaM2(b);
+  if (area < SPINE_MIN_AREA_M2) return null;
+  const f = 1 - SPINE_INSET_FRAC;
+  const path: [number, number][] = b.feature.path.map(([x, y]) => [
+    b.cx + (x - b.cx) * f,
+    b.cy + (y - b.cy) * f,
+  ]);
+  let spineArea = 0;
+  for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
+    spineArea += (path[j][0] + path[i][0]) * (path[j][1] - path[i][1]);
+  }
+  if (Math.abs(spineArea / 2) < area * SPINE_MIN_AREA_FRAC) return null;
+  for (const [x, y] of path) {
+    if (!pointInPoly(x, y, b.feature.path)) return null;
+  }
+  return { path, extraM: Math.max(2, baseHeightM * SPINE_EXTRA_FRAC) };
 }
 
 // ---------- Detalle de techo (R4) ----------
@@ -84,7 +144,7 @@ export interface RoofUnit {
   h: number;
 }
 
-function pointInPoly(x: number, y: number, path: [number, number][]): boolean {
+export function pointInPoly(x: number, y: number, path: [number, number][]): boolean {
   let inside = false;
   for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
     const [xi, yi] = path[i];
