@@ -42,6 +42,9 @@ export default function GlView({
       // Fase 6: picking por raycast contra los modelos 3D (App lo usa en
       // el click antes que el fallback por anclas proyectadas).
       bridge.pick = (x, y) => renderer?.pick(x, y) ?? null;
+      // Fase 12.2: estadisticas del renderer vivo para el detalle de
+      // Rendimiento del panel (draw calls, triangulos, memoria).
+      bridge.getPerfStats = () => renderer?.getPerfStats() ?? null;
       renderer.start();
       statusRef.current("ready");
     } catch (err) {
@@ -50,6 +53,7 @@ export default function GlView({
     }
     return () => {
       bridge.pick = null;
+      bridge.getPerfStats = null;
       try {
         renderer?.dispose();
       } catch {

@@ -44,6 +44,20 @@ export class SatGroundManager {
   onPlateFailed: ((icao: string) => void) | null = null;
 
   private images = new Map<string, HTMLImageElement>();
+  // Fase 12.2: tope de imagenes satelitales decodificadas en memoria,
+  // ajustable por escalon de calidad (App lo baja en Media/Baja: cada
+  // imagen son 256x256 px decodificados y en una GPU debil 1200
+  // imagenes residentes es memoria que compite con las texturas).
+  private imageCap = IMAGE_CACHE_CAP;
+
+  setImageCap(n: number): void {
+    this.imageCap = Math.max(50, Math.floor(n) || IMAGE_CACHE_CAP);
+    while (this.images.size > this.imageCap) {
+      const oldest = this.images.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.images.delete(oldest);
+    }
+  }
   private pending = new Map<string, Promise<boolean>>();
   private failedTiles = new Set<string>();
   private failedPlates = new Set<string>();
@@ -71,7 +85,7 @@ export class SatGroundManager {
         const img = new Image();
         img.onload = () => {
           this.images.set(key, img);
-          if (this.images.size > IMAGE_CACHE_CAP) {
+          if (this.images.size > this.imageCap) {
             const oldest = this.images.keys().next().value as string | undefined;
             if (oldest && oldest !== key) this.images.delete(oldest);
           }

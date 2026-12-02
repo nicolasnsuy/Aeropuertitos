@@ -36,6 +36,12 @@ import { NIGHT_VIS } from "./lights";
 
 export const textureCache = new LiveryTextureCache();
 
+// Fase 12.2: el renderer aplica el presupuesto de texturas del
+// escalon vigente (textureCacheMB) sobre la cache compartida.
+export function setLiveryTextureBudgetMB(mb: number): void {
+  textureCache.setBudgetMB(mb);
+}
+
 interface LiveryMaterials {
   fuselage: THREE.Material;
   decal: THREE.Material;
@@ -234,13 +240,17 @@ export function liveryMaterials(
   livery: Livery,
   reg: string | null,
   params: ModelParams,
-  lod: Lod
+  lod: Lod,
+  // Fase 12.2: lado maximo de la textura lateral segun el escalon
+  // (Media genera la FULL a 1024). Sin parametro, el maximo de siempre.
+  sideCap?: number
 ): LiveryMaterials {
   const texOpts = {
     reg,
     cargo: params.cargo,
     lengthM: params.length,
     lod,
+    sideCap,
     deckRows: params.profile.deckRows,
     cockpit: params.profile.cockpit,
     windowPitchM: params.profile.windowPitchM,

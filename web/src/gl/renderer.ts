@@ -65,6 +65,7 @@ import {
   TILE_BLEED_M,
   TILE_SIZE_M,
   TILE_Y_OFFSET_M,
+  TileGenBudget,
   TileLru,
   allocateTiles,
   expandRect,
@@ -78,12 +79,14 @@ import {
 } from "./groundTiles";
 import { geometryKey, modelParams, type ModelParams } from "./modelParams";
 import { TIER_PARAMS, type GroundSetting, type TierParams } from "../quality";
+import type { PerfStats } from "../perfBudget";
 import {
   buildAircraft,
   disposeAircraftCaches,
   applyLightsNightScale,
   disposeAircraftLights,
   liveryMaterials,
+  setLiveryTextureBudgetMB,
   setNightWindows,
   type AircraftLights,
 } from "./aircraftModel";
@@ -191,8 +194,13 @@ export interface GlBridge {
   // frame y aplica solo cuando cambian.
   getQuality(): TierParams;
   // Fase 6: aviso por frame efectivamente renderizado (medidor de FPS de
-  // App). Opcional.
-  onFrame?: () => void;
+  // App). Opcional. Fase 12.2: lleva la duracion medida del frame (ms)
+  // para el readout de tiempo de frame del panel.
+  onFrame?: (frameMs: number) => void;
+  // Fase 12.2: GlView escribe aca el lector de estadisticas del
+  // renderer vivo (renderer.info: draw calls, triangulos, texturas y
+  // geometrias en memoria) para el detalle de Rendimiento del panel.
+  getPerfStats?: (() => PerfStats | null) | null;
   // Fase 6: picking por raycast. GlView escribe aca la funcion del
   // renderer vivo; App la usa en el click antes que el fallback por
   // anclas. null mientras no hay renderer.
@@ -293,6 +301,9 @@ interface PlateState {
   // Fase 10.1: los puntos estaticos van separados POR CATEGORIA (cada
   // una con su Points: tamano y fundido por escala son por categoria).
   lightPoints: Partial<Record<LightCategory, THREE.Points>>;
+  // Fase 12.2: categorias presentes, cacheadas al construir las luces
+  // (updateLightStyle iteraba Object.keys por placa y por frame).
+  lightCats: LightCategory[];
   flasherPoints: THREE.Points | null;
   flasherData: { seq: number; total: number }[];
   papiMesh: THREE.Mesh | null;
@@ -359,6 +370,15 @@ export class GlRenderer {
   >();
   private tileLru = new TileLru();
   private tileQueue: string[] = [];
+  // Fase 12.2: presupuesto de tiempo de generacion de tiles (medido,
+  // ver TileGenBudget), instantes de encolado (para la guarda
+  // anti-inanicion), memo del ultimo conjunto objetivo (en reposo el
+  // calculo de tiles no se repite por frame) y set de trabajo
+  // reutilizable de updateAircraft (antes se asignaba por frame).
+  private tileGen = new TileGenBudget();
+  private tileQueueSince = new Map<string, number>();
+  private tileTargetMemo = "";
+  private seenScratch = new Set<string>();
   private tileFailed = new Set<string>();
   // Fase 12: en modo Satelital un tile sin canvas no es un fallo sino
   // una espera (la foto todavia esta bajando): se reintenta a los
@@ -560,7 +580,11 @@ export class GlRenderer {
       this.lastFrameAt = nowMs;
       try {
         this.frame();
-        this.bridge.onFrame?.();
+        // Fase 12.2: el aviso lleva la duracion real del frame para
+        // el medidor (fps + ms) y para el presupuesto de tiles.
+        const durMs = performance.now() - nowMs;
+        this.tileGen.noteFrame(durMs);
+        this.bridge.onFrame?.(durMs);
       } catch (err) {
         this.fail(err);
       }
@@ -626,9 +650,17 @@ export class GlRenderer {
       q.pixelRatioCap, q.shadowMapSize, q.fpsCap, q.groundTextureMaxPx,
       q.fullLodCap, q.envReflections, q.strobes, q.groundTileCap,
       q.serviceCap, q.loungeRaise,
+      // Fase 12.2: los presupuestos nuevos tambien disparan reaplicado
+      // (el factor de sprites entra por frame en updateLightStyle,
+      // pero el presupuesto de texturas y el capado de liveries
+      // conviene aplicarlos aca, una sola vez por cambio).
+      q.lightPointScale, q.textureCacheMB, q.liverySideMaxPx,
     ].join("|");
     if (sig === this.qualitySig) return;
     this.qualitySig = sig;
+    // Fase 12.2: presupuesto en MB de la cache de texturas de
+    // liveries del escalon (desaloja de inmediato si bajo).
+    try { setLiveryTextureBudgetMB(q.textureCacheMB); } catch { /* defensivo */ }
     // Fase 8.1: reflejos de entorno segun el escalon (Baja los apaga).
     if (this.envTex) {
       this.scene.environment = q.envReflections ? this.envTex : null;
@@ -668,6 +700,30 @@ export class GlRenderer {
       this.shadowKey = "";
     }
     this.sceneSig = "";
+  }
+
+  // Fase 12.2: estadisticas del renderer vivo para el detalle de
+  // Rendimiento del panel. renderer.info se lee DESPUES del render
+  // (autoReset deja los contadores del ultimo render); la memoria
+  // (texturas/geometrias) es acumulada del contexto. Sin GL no hay
+  // nada que leer: App muestra "-" en el motor 2D.
+  getPerfStats(): PerfStats | null {
+    try {
+      const info = this.renderer.info;
+      return {
+        fps: 0,
+        frameMs: 0,
+        tier: "media",
+        reliefLevel: 0,
+        dpr: this.renderer.getPixelRatio(),
+        drawCalls: info.render.calls,
+        triangles: info.render.triangles,
+        textures: info.memory.textures,
+        geometries: info.memory.geometries,
+      };
+    } catch {
+      return null;
+    }
   }
 
   // Picking por raycast (Fase 6): el click se resuelve contra los modelos
@@ -781,6 +837,7 @@ export class GlRenderer {
       buildingsMesh: null,
       roofFittingsMesh: null,
       lightPoints: {},
+      lightCats: [],
       flasherPoints: null,
       flasherData: [],
       papiMesh: null,
@@ -824,6 +881,7 @@ export class GlRenderer {
       (pts.material as THREE.Material).dispose();
     }
     plate.lightPoints = {};
+    plate.lightCats = [];
     if (plate.flasherPoints) {
       this.scene.remove(plate.flasherPoints);
       plate.flasherPoints.geometry.dispose();
@@ -899,6 +957,8 @@ export class GlRenderer {
     this.tileMeshes.clear();
     this.tileLru.clear();
     this.tileQueue = [];
+    this.tileQueueSince.clear();
+    this.tileTargetMemo = "";
     this.tileFailed.clear();
     this.tileRetryAt.clear();
     for (const p of this.plates) p.tilesActive = false;
@@ -1000,6 +1060,8 @@ export class GlRenderer {
       if (!ranges.length) {
         this.tileGroup.visible = false;
         this.tileQueue = [];
+        this.tileQueueSince.clear();
+        this.tileTargetMemo = "";
         return;
       }
       // Huella visible sobre el suelo: la calcula frame() con la
@@ -1010,33 +1072,82 @@ export class GlRenderer {
       // envolvente del rombo es conservadora (puede pedir un anillo de
       // tiles de mas, nunca de menos) y en default coincide con la
       // huella de siempre.
-      const target = allocateTiles(footprint, ranges, cap);
-      const targetSet = new Set(target);
-      this.tileGroup.visible = this.tileMeshes.size > 0 || target.length > 0;
-      for (const key of target) {
-        if (this.tileMeshes.has(key)) {
-          this.tileLru.touch(key);
-        } else if (!this.tileFailed.has(key) && !this.tileQueue.includes(key)) {
-          // Fase 12: un tile satelital en espera no se reencola hasta
-          // que vence su reintento.
-          const retryAt = this.tileRetryAt.get(key);
-          if (retryAt !== undefined && performance.now() < retryAt) continue;
-          this.tileQueue.push(key);
+      //
+      // Fase 12.2: allocateTiles ordena y asigna arrays por llamada;
+      // en reposo (misma huella cuantizada, misma escala, mismo tope
+      // y mismas placas activas) el conjunto objetivo no cambia y el
+      // calculo se salta entero: el memo corta las asignaciones por
+      // frame del estado estacionario. La generacion y el desalojo
+      // siguen corriendo por frame (la cola puede tener trabajo).
+      const memoKey = [
+        Math.round(footprint.minX / 50), Math.round(footprint.minY / 50),
+        Math.round(footprint.maxX / 50), Math.round(footprint.maxY / 50),
+        Math.round(view.scale * 2000), cap,
+        ranges.map((r) => `${r.i0},${r.i1},${r.j0},${r.j1}`).join(";"),
+        this.tileMeshes.size,
+      ].join("|");
+      // Con reintentos satelitales pendientes el memo no vale: su
+      // vencimiento depende del reloj, no de la huella, y la clave
+      // tiene que poder reencolarse cuando el reintento vence.
+      const memoHit =
+        memoKey === this.tileTargetMemo &&
+        this.tileQueue.length === 0 &&
+        this.tileRetryAt.size === 0;
+      if (!memoHit) {
+        const target = allocateTiles(footprint, ranges, cap);
+        const targetSet = new Set(target);
+        this.tileGroup.visible = this.tileMeshes.size > 0 || target.length > 0;
+        const nowMs = performance.now();
+        for (const key of target) {
+          if (this.tileMeshes.has(key)) {
+            this.tileLru.touch(key);
+          } else if (!this.tileFailed.has(key) && !this.tileQueue.includes(key)) {
+            // Fase 12: un tile satelital en espera no se reencola hasta
+            // que vence su reintento.
+            const retryAt = this.tileRetryAt.get(key);
+            if (retryAt !== undefined && nowMs < retryAt) continue;
+            this.tileQueue.push(key);
+            this.tileQueueSince.set(key, nowMs);
+          }
         }
+        // Desalojo LRU por encima del tope del escalon, protegiendo el
+        // conjunto vigente. Los residentes fuera de la huella quedan
+        // visibles (al panear aparecen al instante) hasta que el tope
+        // obliga a soltarlos.
+        for (const key of this.tileLru.evictable(cap, targetSet)) {
+          this.evictTile(key);
+        }
+        // El memo solo vale si no quedo trabajo encolado: con cola, el
+        // proximo frame reevalua (los reintentos satelitales dependen
+        // del reloj, no de la huella).
+        this.tileTargetMemo = this.tileQueue.length === 0 ? memoKey : "";
       }
-      // Generacion perezosa: 1 tile por frame como maximo.
-      while (this.tileQueue.length) {
-        const key = this.tileQueue.shift()!;
-        if (!targetSet.has(key) || this.tileMeshes.has(key)) continue;
-        this.generateTile(key);
-        break;
-      }
-      // Desalojo LRU por encima del tope del escalon, protegiendo el
-      // conjunto vigente. Los residentes fuera de la huella quedan
-      // visibles (al panear aparecen al instante) hasta que el tope
-      // obliga a soltarlos.
-      for (const key of this.tileLru.evictable(cap, targetSet)) {
-        this.evictTile(key);
+      // Generacion con presupuesto de TIEMPO (Fase 12.2): la regla
+      // vieja era 1 tile por frame, pero un tile cuesta decenas de ms
+      // en una CPU debil y eso era una fabrica de tirones al panear.
+      // Ahora TileGenBudget decide segun el costo medido de los tiles
+      // anteriores y la duracion del ultimo frame; la clave mas vieja
+      // de la cola marca la espera para la guarda anti-inanicion.
+      if (this.tileQueue.length) {
+        const nowMs = performance.now();
+        let oldestWait = 0;
+        for (const key of this.tileQueue) {
+          const since = this.tileQueueSince.get(key);
+          if (since !== undefined) oldestWait = Math.max(oldestWait, nowMs - since);
+        }
+        let allowance = this.tileGen.allowance(oldestWait);
+        while (allowance > 0 && this.tileQueue.length) {
+          const key = this.tileQueue.shift()!;
+          this.tileQueueSince.delete(key);
+          if (this.tileMeshes.has(key)) continue;
+          const t0 = performance.now();
+          this.generateTile(key);
+          this.tileGen.noteGeneration(performance.now() - t0);
+          allowance--;
+        }
+        // Claves que salieron de la cola sin generarse (ya residentes
+        // o fallidas) no dejan entradas huerfanas en el mapa de espera.
+        if (this.tileQueue.length === 0) this.tileQueueSince.clear();
       }
     } catch (err) {
       // Los tiles son un realce de nitidez, nunca un requisito: ante un
@@ -1253,6 +1364,7 @@ export class GlRenderer {
     }
     for (const [cat, list] of byCategory) {
       plate.lightPoints[cat] = makePoints(list, 1.4);
+      plate.lightCats.push(cat);
     }
     if (flashers.length) {
       plate.flasherPoints = makePoints(flashers, 2.1);
@@ -1423,19 +1535,25 @@ export class GlRenderer {
   private updateLightStyle(view: ViewState): void {
     const effS = view.scale * this.orbit.tiltFactor;
     const dpr = this.renderer.getPixelRatio();
+    // Fase 12.2: ultimo paso de la escalera de alivio automatica:
+    // sprites de luz mas chicos = menos overdraw en GPUs debiles.
+    const lightScale = this.bridge.getQuality().lightPointScale;
     for (const plate of this.plates) {
-      for (const cat of Object.keys(plate.lightPoints) as LightCategory[]) {
+      for (const cat of plate.lightCats) {
         const pts = plate.lightPoints[cat];
         if (!pts) continue;
         const mat = pts.material as THREE.PointsMaterial;
         const op = lightCategoryOpacity(cat, effS);
-        mat.size = lightPointSizePx(LIGHT_SIZE_WORLD_M[cat], view.scale) * dpr;
+        mat.size = lightPointSizePx(LIGHT_SIZE_WORLD_M[cat], view.scale) * dpr * lightScale;
         mat.opacity = 0.92 * op;
+        // Las categorias fundidas por el declutter salen del dibujo
+        // (visible=false), no quedan como puntos de opacidad 0:
+        // verificado en la auditoria de la Fase 12.2.
         pts.visible = this.night && op > 0.02;
       }
       if (plate.flasherPoints) {
         const mat = plate.flasherPoints.material as THREE.PointsMaterial;
-        mat.size = lightPointSizePx(FLASHER_SIZE_WORLD_M, view.scale, 3, FLASHER_MAX_PX) * dpr;
+        mat.size = lightPointSizePx(FLASHER_SIZE_WORLD_M, view.scale, 3, FLASHER_MAX_PX) * dpr * lightScale;
         plate.flasherPoints.visible = this.night;
       }
       if (plate.papiMesh) {
@@ -1733,9 +1851,23 @@ export class GlRenderer {
     // sus posiciones cuantizadas a metros, o un puente a mitad de
     // animacion. Escena quieta = cero costo de sombras.
     if (this.renderer.shadowMap.enabled) {
+      // Fase 12.2 (auditoria): la suma de posiciones incluia TODOS
+      // los aviones del feed, asi que un avion moviendose a 30 km
+      // (fuera de la camara de sombras, que cubre como maximo 6 km)
+      // forzaba un re-render del shadow map sin cambiar una sola
+      // sombra visible. Ahora solo cuentan los aviones dentro de la
+      // cobertura (la misma cuenta que updateSun: lado de la huella
+      // capado a [800, 6000]), cuantizados a 2 m, y el aporte de los
+      // puentes en animacion es numerico (antes concatenaba un string
+      // por frame).
+      const fpSide = Math.max(footprint.maxX - footprint.minX, footprint.maxY - footprint.minY);
+      const coverHalf = Math.min(6000, Math.max(800, fpSide)) / 2 + 100;
       let posSum = 0;
-      for (const a of snapshot) posSum += Math.round(a.x) * 3 + Math.round(a.y) * 7;
-      let bridgeAnim = "";
+      for (const a of snapshot) {
+        if (Math.abs(a.x - view.cx) > coverHalf || Math.abs(a.y - view.cy) > coverHalf) continue;
+        posSum += Math.round(a.x / 2) * 3 + Math.round(a.y / 2) * 7;
+      }
+      let bridgeAnim = 0;
       for (const p of this.plates) {
         for (const b of p.bridges.values()) {
           const e = b.fsm.extension;
@@ -1834,7 +1966,11 @@ export class GlRenderer {
   private lastCastShadows: boolean | null = null;
 
   private updateAircraft(snapshot: GlAircraftState[], dt: number, nowMs: number): void {
-    const seen = new Set<string>();
+    // Fase 12.2: el set de vistos se reutiliza entre frames (antes se
+    // asignaba uno nuevo por frame, como el resto de asignaciones que
+    // la auditoria marco en el loop).
+    const seen = this.seenScratch;
+    seen.clear();
     const quality = this.bridge.getQuality();
     const castShadows =
       quality.aircraftShadows &&
@@ -1907,7 +2043,7 @@ export class GlRenderer {
           this.scene.remove(node.outer);
           disposeAircraftLights(node.lights);
         }
-        const mats = liveryMaterials(livery, ac.reg, params, lod);
+        const mats = liveryMaterials(livery, ac.reg, params, lod, quality.liverySideMaxPx);
         const built = buildAircraft(params, mats, lod);
         built.group.traverse((o) => {
           if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = castShadows;

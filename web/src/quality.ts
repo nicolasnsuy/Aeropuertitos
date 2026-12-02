@@ -55,6 +55,19 @@ export interface TierParams {
   // de IAD. En Baja los lounges circulan pero la cabina queda a altura
   // de viaje (sin subir/bajar al atracar).
   loungeRaise: boolean;
+  // Fase 12.2: factor de tamano de los sprites de luz del aerodromo
+  // (1 = el tamano de la Fase 10.1). La escalera de alivio del modo
+  // automatico lo baja a 0,8 en su ultimo paso: menos overdraw.
+  lightPointScale: number;
+  // Fase 12.2: presupuesto en MB de la cache de texturas de liveries
+  // (lateral + cola + emisivo nocturno, con mipmaps). La cache de la
+  // Fase 8.1 no tenia tope y cada livery FULL cuesta ~10 MB de GPU.
+  textureCacheMB: number;
+  // Fase 12.2: lado maximo de la textura lateral FULL por escalon. En
+  // Media la FULL se genera a 1024 en vez de 2048: un cuarto de
+  // memoria y de costo de generacion, a cambio de liveries un poco
+  // mas suaves de cerca (la FULL de Media ya es un realce).
+  liverySideMaxPx: number;
 }
 
 export const TIER_PARAMS: Record<QualityTier, TierParams> = {
@@ -72,6 +85,9 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     groundTileCap: 24,
     serviceCap: 14,
     loungeRaise: true,
+    lightPointScale: 1,
+    textureCacheMB: 128,
+    liverySideMaxPx: 2048,
   },
   media: {
     pixelRatioCap: 1.5,
@@ -87,6 +103,9 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     groundTileCap: 14,
     serviceCap: 8,
     loungeRaise: true,
+    lightPointScale: 1,
+    textureCacheMB: 96,
+    liverySideMaxPx: 1024,
   },
   baja: {
     pixelRatioCap: 1,
@@ -102,6 +121,9 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     groundTileCap: 0,
     serviceCap: 0,
     loungeRaise: false,
+    lightPointScale: 1,
+    textureCacheMB: 48,
+    liverySideMaxPx: 1024,
   },
 };
 

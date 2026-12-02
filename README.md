@@ -509,6 +509,49 @@ Día: `PALETTES.day` en `groundLayer.ts`; sol y exposición en `gl/renderer.ts`.
 
 Sin navegador ni acceso a la red cerrada de la Pi: el render WebGL final (fachadas en pantalla, día legible, aviones de noche, orientaciones en vivo, fantasmas atenuados en el iPad) y el rendimiento en la Pi quedan sin verificar acá. La confirmación visual es de Nico tras redesplegar.
 
+## Fase 12.2 (hecha): rendimiento, la fase dedicada
+
+El usuario: "tenemos que mejorar mucho el rendimiento" (lento en el navegador de la Pi, su pantalla principal, y en iPad Safari). Método: medir primero en el código (auditoría estática: este entorno no tiene navegador ni Pi), presupuestos por escalón en un módulo puro (`web/src/perfBudget.ts`) y una Automática que sostiene el objetivo sin oscilar. Los fps reales en la Pi NO se pueden verificar acá: el panel ahora muestra los números para que Nico los lea y los reporte.
+
+### Auditoría: hallazgos y arreglos
+
+- **Caché de texturas de liveries sin tope (el hallazgo mayor).** La caché principal de la Fase 8.1 no tenía límite (solo la nocturna, FIFO de 48): cada livery FULL cuesta ~10,7 MB de GPU con mipmaps (lateral 2048×512 + cola 1024×1024) y las claves por matrícula (especiales, Frontier, jetBlue) la hacían crecer sin límite en sesiones largas. Ahora todo (lateral, cola y emisivo nocturno) se contabiliza en bytes en un libro LRU (`TextureByteLedger`) con el presupuesto del escalón (128/96/48 MB), y en Media la textura FULL se genera a 1024 de lado (cola a 512) vía `liverySideMaxPx`.
+- **Generación de tiles a 1 por frame.** Un tile cuesta decenas de ms en una CPU débil: a 30 fps sostenidos era una fábrica de tirones al panear. Ahora manda un presupuesto de TIEMPO (`TileGenBudget`, 6 ms por frame según el costo medido de los tiles anteriores, hasta 3 por frame si son baratos, 0 si el frame anterior fue lento, con guarda anti-inanición de 1,5 s). De yapa, el cálculo del conjunto objetivo (`allocateTiles`, que ordena y asigna arrays) se memoiza: en reposo no se repite por frame.
+- **La clave de sombras contaba aviones a 30 km.** La suma de posiciones que decide si el shadow map se re-renderiza incluía TODO el feed; un avión fuera de la cámara de sombras (cobertura máxima 6 km) forzaba re-renders sin cambiar una sombra visible. Ahora solo cuentan los aviones dentro de la cobertura, cuantizados a 2 m. El resto de la política bajo demanda ya era estricta (sol fijo, clave por vista/orbita/noche/puentes) y quedó como estaba.
+- **Asignaciones por frame en el loop GL.** `updateAircraft` asignaba un `Set` por frame (ahora reutilizable), el aporte de puentes a la clave de sombras concatenaba un string por frame (ahora numérico) y `updateLightStyle` iteraba `Object.keys` por placa y frame (ahora las categorías se cachean al construir las luces).
+- **Loop 2D (verificado y un arreglo).** La caché estática y su fix de DPR fraccionario (Fase 6.1) están correctos: el resize compara redondeado y la viñeta se cachea por (W, H, noche). El modo TV filtraba el mapa de tracks entero EN CADA FRAME solo para elegir avión cada 45 s: ahora la lista se arma solo al elegir. El medidor de FPS 2D contaba el frame al empezar el dibujo; ahora cuenta al completar, con su duración medida (el GL ya medía la suya: `onFrame` ahora lleva los ms en ambos motores).
+- **React y datos (verificado).** Nada de estado cambia por frame: el FPS y el detalle de rendimiento se publican a 1 Hz (con guarda de igualdad), la ficha del seleccionado a 2 Hz con su guarda, y la ocupación de stands/merge de tracks corre en el poll de 5 s, no por frame. Sin cambios.
+- **Luces (verificado).** Las categorías fundidas por el declutter de la Fase 10.1 ya salían del dibujo (`visible = opacidad > 0,02`), no quedaban como puntos de opacidad 0 pagando overdraw.
+- **Satelital en dispositivos débiles.** Sin precarga especulativa: las composiciones piden solo los tiles de la extensión/región visible, y en Baja los tiles de detalle están apagados por el propio escalón (`groundTileCap` 0), queda solo la base. La caché de imágenes decodificadas (antes 1200 fijas) ahora sigue al escalón: 1200/600/300.
+- **Disposal (verificado).** Los caminos de liberación al cambiar de escena/motor ya liberaban renderer, placas, tiles, vehículos y cachés de aviones; la caché de texturas ahora además descuenta su libro de bytes en `disposeAll`.
+
+### Presupuestos por escalón (TierParams + perfBudget)
+
+| Presupuesto | Alta | Media | Baja |
+| --- | --- | --- | --- |
+| DPR máximo | 2 | 1,5 | 1 |
+| Shadow map | 2048 | 1024 | apagado |
+| Tope de FPS | 60 | 30 | 30 |
+| Textura de suelo (lado) | 4096 | 3072 | 2048 |
+| Modelos FULL simultáneos | 25 | 12 | 0 |
+| Tiles de suelo residentes | 24 | 14 | 0 |
+| Sets de servicio | 14 | 8 | 0 |
+| Caché de texturas de liveries | 128 MB | 96 MB | 48 MB |
+| Lateral FULL generada a | 2048 px | 1024 px | 1024 px |
+| Imágenes satelitales en memoria | 1200 | 600 | 300 |
+
+### La Automática nueva (escalera de alivio)
+
+Antes la Automática solo bajaba el escalón entero (un salto grueso y visible). Ahora, evaluada en ventanas de 4 s: con promedio < 25 fps aplica UN paso de alivio reversible (permanencia mínima 5 s entre cambios): 1) DPR a 1,25; 2) shadow map a 1024; 3) tiles a la mitad; 4) modelos FULL a 6; 5) sombras apagadas + DPR a 1 + sprites de luz al 0,8. Recién agotada la escalera baja el escalón y la reinicia. Para subir exige 3 ventanas buenas seguidas (> 50 fps) y 10 s de permanencia: un paso por vez, sin oscilación. El escalón inicial sale de las señales del dispositivo (`initialAutoTier`: 2 núcleos o 1 GB de RAM arrancan en Baja; la Pi con 4 núcleos arranca en Media como siempre). Con un escalón manual elegido por el usuario el alivio NO se aplica: su elección manda.
+
+### Cómo reportar números desde la Pi
+
+El panel muestra "Detalle de rendimiento" (desplegable junto a la fila Rendimiento): fps, tiempo de frame en ms, escalón aplicado y nivel de alivio, DPR en uso y, en WebGL, draw calls, triángulos, texturas y geometrías en GPU (de `renderer.info`; en 2D se muestra "-"). Con `?perf=1` en la URL esos números quedan fijos en una esquina de la pantalla. Objetivo tras redesplegar: Automática sosteniendo ~30 fps en la vista inclinada de IAD con tráfico normal; si no lo logra, los números del detalle dicen dónde se va el tiempo.
+
+### No verificable desde el entorno de desarrollo
+
+Los fps y tiempos de frame reales en la Pi y en el iPad: no hay navegador ni acceso a la red cerrada de Nico en este entorno. Todo lo de arriba son presupuestos en código, auditoría y tests; la medición en hardware real la hace Nico con el readout nuevo tras redesplegar en Coolify.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

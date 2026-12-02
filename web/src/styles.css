@@ -26,6 +26,14 @@ canvas.glmap { z-index: 1; pointer-events: none; }
   background: rgb(20 26 34 / 0.55); color: rgb(255 255 255 / 0.85); padding: 2px 7px; border-radius: 5px;
   font-size: 10.5px; pointer-events: none;
 }
+/* Fase 12.2: overlay de rendimiento (?perf=1) y detalle en el panel. */
+.perf-overlay {
+  position: fixed; left: 10px; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 3;
+  background: rgb(20 26 34 / 0.72); color: #fff; padding: 3px 8px; border-radius: 5px;
+  font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.perf-details { margin: 2px 0 4px; }
+.perf-details summary { cursor: pointer; color: #5a6a76; font-size: 12px; padding: 2px 0; }
 .panel {
   position: fixed; z-index: 2; top: 12px; left: 12px; width: 288px; max-height: calc(100% - 24px);
   overflow-y: auto; background: rgb(255 255 255 / 0.94); border-radius: 12px;

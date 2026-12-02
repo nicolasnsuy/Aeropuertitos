@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  TILE_GEN_BUDGET_MS,
   TILE_SIZE_M,
+  TileGenBudget,
   TileLru,
   allocateTiles,
   expandRect,
@@ -239,5 +241,46 @@ describe("TileLru", () => {
     expect(lru.size).toBe(1);
     lru.clear();
     expect(lru.size).toBe(0);
+  });
+});
+
+describe("TileGenBudget (Fase 12.2)", () => {
+  it("sin mediciones deja generar 1 (el primer tile calibra)", () => {
+    const b = new TileGenBudget();
+    expect(b.allowance(0)).toBe(1);
+  });
+
+  it("con tiles baratos entran varios por frame, hasta el tope", () => {
+    const b = new TileGenBudget();
+    b.noteGeneration(1); // 1 ms por tile: entran 6 por presupuesto, tope 3
+    expect(b.allowance(0)).toBe(3);
+    const b2 = new TileGenBudget();
+    b2.noteGeneration(TILE_GEN_BUDGET_MS / 2);
+    expect(b2.allowance(0)).toBe(2);
+  });
+
+  it("con tiles caros en una maquina lenta no entra ninguno por frame", () => {
+    const b = new TileGenBudget();
+    b.noteGeneration(30); // 30 ms por tile: 6/30 = 0
+    expect(b.allowance(0)).toBe(0);
+  });
+
+  it("si el frame anterior fue lento no se genera, salvo inanicion", () => {
+    const b = new TileGenBudget();
+    b.noteGeneration(2);
+    b.noteFrame(50);
+    expect(b.allowance(0)).toBe(0);
+    expect(b.allowance(1499)).toBe(0);
+    expect(b.allowance(1500)).toBe(1);
+  });
+
+  it("la media exponencial sigue el costo medido", () => {
+    const b = new TileGenBudget();
+    b.noteGeneration(10);
+    expect(b.genCostMs).toBe(10);
+    b.noteGeneration(20);
+    expect(b.genCostMs).toBeCloseTo(13.5, 5);
+    b.noteGeneration(0); // mediciones invalidas no mueven la media
+    expect(b.genCostMs).toBeCloseTo(13.5, 5);
   });
 });

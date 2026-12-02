@@ -211,6 +211,55 @@ export function tileUvTransform(
   return { repeat: size / regionM, offset: bleed / regionM };
 }
 
+// Presupuesto de TIEMPO para generar tiles (Fase 12.2). Hasta la
+// Fase 12.1 la regla era "1 tile por frame": en una GPU/CPU debil un
+// solo render de tile (canvas de ~1540 px) puede costar decenas de ms,
+// asi que 1 por frame a 30 fps sostenidos era una fabrica de tirones
+// al panear. Ahora el renderer mide cuanto costo el ultimo tile
+// (media exponencial) y este planificador decide cuantos generar en
+// el frame: los que quepan en TILE_GEN_BUDGET_MS segun ese costo,
+// con dos guardas:
+//  - si el frame anterior ya fue lento (> TILE_GEN_SLOW_FRAME_MS),
+//    no se genera nada: el frame manda, el tile espera (la base
+//    cubre la zona mientras tanto);
+//  - guarda anti-inanicion: si la cola lleva esperando mas de
+//    TILE_GEN_STARVATION_MS, se genera 1 aunque el frame venga
+//    lento (un tiron aislado es preferible a un hueco eterno).
+export const TILE_GEN_BUDGET_MS = 6;
+export const TILE_GEN_SLOW_FRAME_MS = 34;
+export const TILE_GEN_STARVATION_MS = 1500;
+export const TILE_GEN_MAX_PER_FRAME = 3;
+
+export class TileGenBudget {
+  private emaGenMs = 0;
+  private lastFrameMs = 0;
+
+  noteFrame(ms: number): void {
+    if (Number.isFinite(ms) && ms > 0) this.lastFrameMs = ms;
+  }
+
+  noteGeneration(ms: number): void {
+    if (!Number.isFinite(ms) || ms <= 0) return;
+    this.emaGenMs = this.emaGenMs === 0 ? ms : this.emaGenMs * 0.65 + ms * 0.35;
+  }
+
+  get genCostMs(): number {
+    return this.emaGenMs;
+  }
+
+  // Cuantos tiles generar en este frame. queueWaitMs es la espera de
+  // la clave mas vieja de la cola (0 si la cola esta vacia o recien
+  // encolada).
+  allowance(queueWaitMs: number): number {
+    if (this.emaGenMs === 0) return 1;
+    if (this.lastFrameMs > TILE_GEN_SLOW_FRAME_MS) {
+      return queueWaitMs >= TILE_GEN_STARVATION_MS ? 1 : 0;
+    }
+    const n = Math.floor(TILE_GEN_BUDGET_MS / this.emaGenMs);
+    return Math.max(0, Math.min(TILE_GEN_MAX_PER_FRAME, n));
+  }
+}
+
 // Orden de residencia LRU para los tiles generados: el renderer toca
 // una clave cuando se usa y, al superar el tope del escalon de calidad,
 // desaloja las mas viejas que no esten protegidas (las del conjunto

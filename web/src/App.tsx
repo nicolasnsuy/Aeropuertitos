@@ -63,7 +63,6 @@ import {
   loadGroundSetting,
   loadMotor,
   loadQualitySetting,
-  nextAutoTier,
   resolveTier,
   saveAircraftSize,
   saveGroundSetting,
@@ -76,6 +75,16 @@ import {
   type QualityTier,
   type TierParams,
 } from "./quality";
+import {
+  collectDeviceSignals,
+  effectiveTierParams,
+  initialAutoPerf,
+  initialAutoTier,
+  nextAutoPerf,
+  perfOverlayEnabled,
+  type AutoPerfState,
+  type PerfStats,
+} from "./perfBudget";
 import { createLoungeFleet, type LoungeFleet } from "./lounges";
 import {
   PALETTES,
@@ -285,7 +294,14 @@ export default function App() {
   const [glNoteDismissed, setGlNoteDismissed] = useState(false);
   // Fase 6: selectores de rendimiento y menu plegable, persistidos.
   const [qualitySetting, setQualitySetting] = useState<QualitySetting>(() => loadQualitySetting());
-  const [autoTier, setAutoTier] = useState<QualityTier>("media");
+  // Fase 12.2: el modo automatico ahora es una maquina de estados con
+  // escalon + nivel de alivio (perfBudget.nextAutoPerf). El escalon
+  // inicial sale de las senales del dispositivo: una GPU debil
+  // arranca en Baja en vez de arrancar alto y degradarse a la vista.
+  const [autoPerf, setAutoPerf] = useState<AutoPerfState>(() =>
+    initialAutoPerf(initialAutoTier(collectDeviceSignals()))
+  );
+  const autoTier = autoPerf.tier;
   const [motor, setMotor] = useState<MotorSetting>(() => loadMotor());
   // Fase 8.3: tamano de dibujo de los aviones (Real/Grande/Extra),
   // persistido; default Grande (1,35x) a pedido del usuario.
@@ -329,6 +345,14 @@ export default function App() {
     return resolveInitialMenuHidden(loadMenuHiddenSaved(), w, coarse);
   });
   const [fps, setFps] = useState(0);
+  // Fase 12.2: detalle de rendimiento (tiempo de frame, DPR y, en
+  // WebGL, draw calls/triangulos/memoria de renderer.info). Se
+  // publica a 1 Hz junto con el FPS, nunca por frame.
+  const [perfStats, setPerfStats] = useState<PerfStats | null>(null);
+  const perfOverlay = useMemo(
+    () => perfOverlayEnabled(typeof window !== "undefined" ? window.location.search : ""),
+    []
+  );
   // Fase 6: snapshot de la ficha del avion seleccionado (refresco 2 Hz).
   const [selInfo, setSelInfo] = useState<SelectedInfo | null>(null);
   const [routeOn, setRouteOn] = useState(true);
@@ -378,20 +402,39 @@ export default function App() {
   // Fase 6: calidad efectiva (escalon resuelto) leida por los loops sin
   // pasar por React; medidor de FPS y ventana del modo automatico.
   const resolvedTier: QualityTier = resolveTier(qualitySetting, autoTier);
+  // Fase 12.2: los parametros efectivos suman el nivel de alivio SOLO
+  // en modo automatico; con un escalon manual la eleccion del usuario
+  // manda y el alivio no se aplica.
+  const reliefLevel = qualitySetting === "auto" ? autoPerf.level : 0;
   const qualityRef = useRef<TierParams>(TIER_PARAMS.media);
-  qualityRef.current = TIER_PARAMS[resolvedTier];
-  const autoTierRef = useRef<QualityTier>(autoTier);
-  autoTierRef.current = autoTier;
+  qualityRef.current = effectiveTierParams(resolvedTier, reliefLevel);
+  const autoPerfRef = useRef<AutoPerfState>(autoPerf);
+  autoPerfRef.current = autoPerf;
+  const resolvedTierRef = useRef<QualityTier>(resolvedTier);
+  resolvedTierRef.current = resolvedTier;
+  // Fase 12.2: la cache de imagenes satelitales decodificadas sigue al
+  // escalon (Alta 1200, Media 600, Baja 300). El modo Satelital no
+  // precarga nada fuera de lo pedido: las composiciones piden solo
+  // los tiles de la extension/region visible (ver satGround.ts), y en
+  // Baja los tiles de detalle GL estan apagados por el propio
+  // escalon (groundTileCap 0): queda solo la base.
+  useEffect(() => {
+    const cap = resolvedTier === "alta" ? 1200 : resolvedTier === "media" ? 600 : 300;
+    satMgrRef.current?.setImageCap(cap);
+  }, [resolvedTier]);
   const qualitySettingRef = useRef<QualitySetting>(qualitySetting);
   qualitySettingRef.current = qualitySetting;
-  const goodWindowsRef = useRef(0);
   const fpsCountRef = useRef(0);
+  // Fase 12.2: suma de duraciones de frame (ms) del mismo periodo que
+  // fpsCountRef: el cociente es el tiempo de frame medio del readout.
+  const frameMsSumRef = useRef(0);
   const fpsWindowRef = useRef<number[]>([]);
   const routeOnRef = useRef(true);
   routeOnRef.current = routeOn;
-  const frameTickRef = useRef<() => void>(() => {});
-  frameTickRef.current = () => {
+  const frameTickRef = useRef<(frameMs: number) => void>(() => {});
+  frameTickRef.current = (frameMs: number) => {
     fpsCountRef.current++;
+    if (Number.isFinite(frameMs) && frameMs > 0) frameMsSumRef.current += frameMs;
   };
   const collectionRef = useRef<CollectionState>(collection);
   // Ultima vez que cada livery sumo un avistamiento (para no inflar el
@@ -647,8 +690,9 @@ export default function App() {
       // Fase 9: la orbita vive en App (ref de sesion); el renderer la
       // sanea al leerla, asi que aca alcanza con entregarla tal cual.
       getOrbit: () => orbitRef.current,
-      onFrame: () => frameTickRef.current(),
+      onFrame: (frameMs: number) => frameTickRef.current(frameMs),
       pick: null,
+      getPerfStats: null,
       // La textura de suelo GL es ESTE mismo render 2D de la capa de
       // suelo, dibujado sobre la extension del campo de vuelo a la
       // resolucion del plan de textura (lado largo <= 4096 px; en
@@ -776,10 +820,31 @@ export default function App() {
         }
         const frames = fpsCountRef.current;
         fpsCountRef.current = 0;
+        const msSum = frameMsSumRef.current;
+        frameMsSumRef.current = 0;
         setFps((prev) => (prev === frames ? prev : frames));
+        // Fase 12.2: detalle de rendimiento a 1 Hz. En WebGL los
+        // conteos salen del renderer vivo (bridge.getPerfStats); en
+        // 2D quedan null y el panel muestra "-".
+        try {
+          const gl = glBridgeRef.current?.getPerfStats?.() ?? null;
+          const eff = qualityRef.current;
+          setPerfStats({
+            fps: frames,
+            frameMs: frames > 0 ? msSum / frames : 0,
+            tier: resolvedTierRef.current,
+            reliefLevel: qualitySettingRef.current === "auto" ? autoPerfRef.current.level : 0,
+            dpr: gl?.dpr ?? Math.min(window.devicePixelRatio || 1, eff.pixelRatioCap),
+            drawCalls: gl?.drawCalls ?? null,
+            triangles: gl?.triangles ?? null,
+            textures: gl?.textures ?? null,
+            geometries: gl?.geometries ?? null,
+          });
+        } catch {
+          // el detalle es opcional: el FPS ya quedo publicado
+        }
         if (qualitySettingRef.current !== "auto") {
           fpsWindowRef.current = [];
-          goodWindowsRef.current = 0;
           return;
         }
         const win = fpsWindowRef.current;
@@ -787,9 +852,19 @@ export default function App() {
         if (win.length < 4) return;
         const avg = win.reduce((a, b) => a + b, 0) / win.length;
         fpsWindowRef.current = [];
-        const step = nextAutoTier(autoTierRef.current, avg, goodWindowsRef.current);
-        goodWindowsRef.current = step.goodWindows;
-        if (step.tier !== autoTierRef.current) setAutoTier(step.tier);
+        // Fase 12.2: la ventana de 4 s alimenta la maquina completa
+        // (escalon + escalera de alivio con permanencia minima), no
+        // solo el escalon como hasta la Fase 12.1.
+        const prev = autoPerfRef.current;
+        const step = nextAutoPerf(prev, avg, performance.now());
+        if (
+          step.tier !== prev.tier ||
+          step.level !== prev.level ||
+          step.goodStreak !== prev.goodStreak ||
+          step.lastChangeMs !== prev.lastChangeMs
+        ) {
+          setAutoPerf(step);
+        }
       } catch {
         // el medidor nunca puede romper la app
       }
@@ -1252,8 +1327,10 @@ export default function App() {
       // Modo TV / seguir: centrar en el avion elegido
       let followHex: string | null = null;
       if (tvMode) {
-        const air = [...tracksRef.current.values()].filter((t) => !t.data.ground);
         if (!tvRef.current.hex || now - tvRef.current.since > 45000 || !tracksRef.current.has(tvRef.current.hex)) {
+          // Fase 12.2: la lista de aviones en el aire solo se arma al
+          // elegir (antes se filtraba el mapa entero en CADA frame).
+          const air = [...tracksRef.current.values()].filter((t) => !t.data.ground);
           const pick = air[Math.floor(Math.random() * Math.max(air.length, 1))];
           tvRef.current = { hex: pick?.data.hex ?? null, since: now };
         }
@@ -1302,7 +1379,9 @@ export default function App() {
       if (!forceDrawRef.current && !fpsGateAllows(lastDraw, nowMs, qual.fpsCap)) return;
       forceDrawRef.current = false;
       lastDraw = nowMs;
-      frameTickRef.current();
+      // Fase 12.2: el frame cuenta para el medidor al COMPLETAR, con
+      // su duracion medida (antes contaba al empezar, sin duracion).
+      const tickStart = performance.now();
 
       // Fix Fase 6.1: todo el cuerpo de dibujo va envuelto. El rAF ya
       // quedo agendado al entrar (primera linea de draw), asi que el
@@ -1719,6 +1798,7 @@ export default function App() {
       // El frame se completo entero: recien ahora el watchdog queda
       // satisfecho (fix Fase 6.1).
       lastOkAt = nowMs;
+      frameTickRef.current(performance.now() - tickStart);
       } catch (err) {
         if (nowMs - lastErrLogAt > 5000) {
           lastErrLogAt = nowMs;
@@ -2074,6 +2154,13 @@ export default function App() {
       {glEnabled && groundSetting === "satelital" && (
         <div className="sat-attribution">{SAT_ATTRIBUTION}</div>
       )}
+      {perfOverlay && perfStats && (
+        <div className="perf-overlay" aria-hidden="true">
+          {perfStats.fps} fps · {perfStats.frameMs.toFixed(1)} ms · {TIER_LABEL[perfStats.tier]}
+          {perfStats.reliefLevel > 0 ? ` · alivio ${perfStats.reliefLevel}` : ""} · DPR {perfStats.dpr.toFixed(2)}
+          {perfStats.drawCalls !== null ? ` · ${perfStats.drawCalls} calls · ${(perfStats.triangles ?? 0).toLocaleString()} tris · ${perfStats.textures} tex · ${perfStats.geometries} geo` : " · 2D"}
+        </div>
+      )}
       {!tvMode && menuHidden && (
         <div className="map-tools">
           <button className="tool-btn" onClick={() => setMenuHidden(false)} title="Mostrar menú (M)" aria-label="Mostrar menú">☰</button>
@@ -2162,6 +2249,17 @@ export default function App() {
           <div className="row"><span>En tierra</span><b>{focusGround}</b></div>
           <div className="row"><span>Puertas ocupadas</span><b>{focusLive?.stands ? `${focusLive.stands.occupied} de ${focusLive.stands.total}` : "sin datos"}</b></div>
           <div className="row"><span>Rendimiento</span><b>{fps} fps · {TIER_LABEL[resolvedTier]}{qualitySetting === "auto" ? " (auto)" : ""}</b></div>
+          <details className="perf-details">
+            <summary>Detalle de rendimiento</summary>
+            <div className="row"><span>Tiempo de frame</span><b>{perfStats ? `${perfStats.frameMs.toFixed(1)} ms` : "-"}</b></div>
+            <div className="row"><span>Escalón aplicado</span><b>{TIER_LABEL[resolvedTier]}{reliefLevel > 0 ? ` · alivio ${reliefLevel}` : ""}</b></div>
+            <div className="row"><span>DPR en uso</span><b>{perfStats ? perfStats.dpr.toFixed(2) : "-"}</b></div>
+            <div className="row"><span>Draw calls (WebGL)</span><b>{perfStats?.drawCalls ?? "-"}</b></div>
+            <div className="row"><span>Triángulos</span><b>{perfStats?.triangles ?? "-"}</b></div>
+            <div className="row"><span>Texturas en GPU</span><b>{perfStats?.textures ?? "-"}</b></div>
+            <div className="row"><span>Geometrías en GPU</span><b>{perfStats?.geometries ?? "-"}</b></div>
+            <p className="sub">Con estos números (fps, ms y escalón) se puede afinar el rendimiento de tu pantalla sin adivinar. Con ?perf=1 en la URL quedan fijos en una esquina.</p>
+          </details>
 
           <h2>Modo visual</h2>
           <div className="seg" style={{ marginBottom: 6 }}>

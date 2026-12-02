@@ -19,12 +19,17 @@
 //  - El techo del fuselaje va con color plano fuselageTop (material).
 import * as THREE from "three";
 import type { Livery, LiverySpec, TailMotif } from "../liveries";
+import { TextureByteLedger, textureBytes } from "../perfBudget";
 import type { CockpitStyle } from "./modelParams";
 import type { Lod } from "./lod";
 
 export interface LiveryTextureOpts {
   reg: string | null;
   cargo: boolean;
+  // Fase 12.2: lado maximo de la textura lateral segun el escalon de
+  // calidad (Media genera la FULL a 1024 en vez de 2048). Entra en la
+  // clave: la misma livery a dos resoluciones no se pisa.
+  sideCap?: number;
   // Fase 8.1: nivel de detalle y datos del perfil del tipo (opcionales:
   // sin perfil se dibuja la version generica de la Fase 5).
   lod?: Lod;
@@ -50,6 +55,7 @@ export function liveryTextureKey(livery: Livery, opts: LiveryTextureOpts): strin
     livery.spec.tailPrimary,
     livery.spec.fuselageTop,
     opts.lod ?? "simple",
+    opts.sideCap ?? "",
     opts.deckRows ?? 1,
     opts.cockpit ?? "",
     (opts.doorFracs ?? []).join(","),
@@ -214,8 +220,8 @@ export function makeSideCanvas(
 ): HTMLCanvasElement {
   const spec = livery.spec;
   const full = (opts.lod ?? "simple") === "full";
-  const W = full ? 2048 : 1024;
-  const H = full ? 512 : 256;
+  const W = Math.min(full ? 2048 : 1024, opts.sideCap ?? 2048);
+  const H = W / 4;
   const [c, ctx] = makeCanvas(W, H);
   ctx.scale(W / 1024, H / 256);
   // Fondo: lado del fuselaje con degradado hacia el techo (arriba) y la
@@ -872,10 +878,12 @@ export function tailMotifFor(spec: LiverySpec): TailMotif {
 export function makeTailCanvas(
   livery: Livery,
   lod: Lod = "simple",
-  seedKey?: string | null
+  seedKey?: string | null,
+  sideCap?: number
 ): HTMLCanvasElement {
   const spec = livery.spec;
-  const S = lod === "full" ? 1024 : 512;
+  // Fase 12.2: la cola acompana al capado lateral (mitad de lado).
+  const S = Math.min(lod === "full" ? 1024 : 512, Math.floor((sideCap ?? 2048) / 2));
   const [c, ctx] = makeCanvas(S, S);
   ctx.scale(S / 512, S / 512);
   const seed = motifSeed(seedKey || livery.reg || livery.id);
@@ -913,25 +921,79 @@ export const NIGHT_CACHE_CAP = 48;
 // Cache de texturas por clave de livery + LOD: las variantes FULL (2048)
 // solo se generan cuando un avion en FULL las pide; todas se liberan
 // con disposeAll al cambiar de aeropuerto.
+//
+// Fase 12.2: la cache principal NO tenia tope (solo la nocturna, con
+// su FIFO de 48): cada entrada FULL cuesta ~10,7 MB de GPU con
+// mipmaps (lateral 2048x512 + cola 1024x1024) y las claves por
+// matricula de las especiales/Frontier/jetBlue hacen crecer el
+// conjunto sin limite en una sesion larga. Ahora TODO (lateral, cola
+// y emisivo nocturno) se contabiliza en bytes en un solo libro LRU
+// (perfBudget.TextureByteLedger) con el presupuesto del escalon
+// (textureCacheMB: 128/96/48). Desalojar una textura que un material
+// vivo sigue referenciando es seguro: three la vuelve a subir desde
+// el canvas (el canvas no se libera con dispose, solo la copia GPU).
 export class LiveryTextureCache {
   private map = new Map<string, LiveryTextures>();
   private nightMap = new Map<string, THREE.CanvasTexture>();
+  private ledger = new TextureByteLedger();
+
+  // Presupuesto vigente en MB (lo aplica el renderer al cambiar el
+  // escalon). Bajarlo desaloja de inmediato lo que sobra.
+  setBudgetMB(mb: number): void {
+    for (const key of this.ledger.setCapMB(mb)) this.disposeKey(key);
+  }
+
+  get budgetMB(): number {
+    return this.ledger.capMB;
+  }
+
+  get totalBytes(): number {
+    return this.ledger.totalBytes;
+  }
+
+  private disposeKey(key: string): void {
+    if (key.startsWith("n:")) {
+      const nk = key.slice(2);
+      this.nightMap.get(nk)?.dispose();
+      this.nightMap.delete(nk);
+      return;
+    }
+    const t = this.map.get(key);
+    if (t) {
+      t.side.dispose();
+      t.tail.dispose();
+      this.map.delete(key);
+    }
+  }
+
+  private static canvasBytes(tex: THREE.CanvasTexture): number {
+    const img = tex.image as { width?: number; height?: number } | undefined;
+    return textureBytes(img?.width ?? 0, img?.height ?? 0);
+  }
 
   get(livery: Livery, opts: LiveryTextureOpts & { lengthM: number }): LiveryTextures {
     const key = liveryTextureKey(livery, opts);
     const hit = this.map.get(key);
-    if (hit) return hit;
+    if (hit) {
+      this.ledger.touch(key);
+      return hit;
+    }
     const full = (opts.lod ?? "simple") === "full";
     const side = new THREE.CanvasTexture(makeSideCanvas(livery, opts));
     side.colorSpace = THREE.SRGBColorSpace;
     side.anisotropy = full ? 8 : 4;
     const tail = new THREE.CanvasTexture(
-      makeTailCanvas(livery, opts.lod ?? "simple", opts.reg ?? livery.reg)
+      makeTailCanvas(livery, opts.lod ?? "simple", opts.reg ?? livery.reg, opts.sideCap)
     );
     tail.colorSpace = THREE.SRGBColorSpace;
     tail.anisotropy = full ? 8 : 4;
     const out = { side, tail };
     this.map.set(key, out);
+    const bytes =
+      LiveryTextureCache.canvasBytes(side) + LiveryTextureCache.canvasBytes(tail);
+    for (const evicted of this.ledger.add(key, bytes)) {
+      if (evicted !== key) this.disposeKey(evicted);
+    }
     return out;
   }
 
@@ -942,13 +1004,22 @@ export class LiveryTextureCache {
     const seed = (opts.reg ?? "").toUpperCase() || livery.id;
     const key = `${liveryTextureKey(livery, opts)}|night|${seed}`;
     const hit = this.nightMap.get(key);
-    if (hit) return hit;
+    if (hit) {
+      this.ledger.touch(`n:${key}`);
+      return hit;
+    }
     const tex = new THREE.CanvasTexture(makeNightCanvas(livery, opts));
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     this.nightMap.set(key, tex);
+    const evicted = this.ledger.add(`n:${key}`, LiveryTextureCache.canvasBytes(tex));
+    for (const k of evicted) {
+      if (k !== `n:${key}`) this.disposeKey(k);
+    }
+    // Guarda historica por cantidad, ademas del presupuesto en bytes.
     if (this.nightMap.size > NIGHT_CACHE_CAP) {
       const oldest = this.nightMap.keys().next().value as string;
+      this.ledger.remove(`n:${oldest}`);
       this.nightMap.get(oldest)?.dispose();
       this.nightMap.delete(oldest);
     }
@@ -971,5 +1042,6 @@ export class LiveryTextureCache {
     this.map.clear();
     for (const t of this.nightMap.values()) t.dispose();
     this.nightMap.clear();
+    this.ledger.clear();
   }
 }
