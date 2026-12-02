@@ -14,6 +14,15 @@ import {
 } from "./motion";
 import { PlaybackBuffer, sampleDelayed } from "./playback";
 import {
+  applyDeparture,
+  createDepartureState,
+  departureStandFromOrientation,
+  type DepartureStand,
+  type DepartureState,
+} from "./departure";
+import { enforceGroundSeparation, type SeparationItem } from "./traffic";
+import { findShadowHexes, type DedupeEntry } from "./dedupe";
+import {
   TILT_FACTOR,
   airportOffset,
   fitRectForFeatures,
@@ -169,6 +178,12 @@ interface Track {
   // aceleracion y giro estimados, correccion que decae, detenido
   // anclado). Todos los consumidores muestrean con sampleTrack.
   motion: MotionState;
+  // Fase 19: muestra renderizada PROPIA del track (sampleTrack
+  // escribe aca: muestreo + maniobra de pushback de departure.ts) y
+  // el estado de esa maniobra. La separacion en tierra (traffic.ts)
+  // ajusta render.x/y en los pases visuales antes de dibujar.
+  render: MotionSample;
+  departure: DepartureState;
   data: SourcedAircraft;
   // Copia scratch de data con el rumbo y la altitud SUAVIZADOS del
   // frame ya escritos: los pases de dibujo leen de aca sin asignar
@@ -433,25 +448,97 @@ export default function App() {
   // mapa ni cancele el seguimiento.
   const panPendingRef = useRef({ dx: 0, dy: 0, moved: false });
   const tracksRef = useRef<Map<string, Track>>(new Map());
-  // Fase 13: muestra del modelo de movimiento, objeto unico reutilizado
-  // por todos los consumidores (snapshot GL, pase 2D, seguir, picking):
-  // se lee y se copia en el acto, nunca se guarda entre aviones.
-  const motionScratchRef = useRef<MotionSample>(createMotionSample());
   // Fase 15: fuente unica de estado renderizado. En tiempo real,
   // el predictor de motion.ts; con retraso, la interpolacion del
-  // buffer en el reloj corrido (playback.ts). Los dos devuelven la
-  // misma MotionSample scratch: ningun consumidor cambia.
+  // buffer en el reloj corrido (playback.ts).
+  // Fase 19: la muestra vive EN el track (t.render): sobre el
+  // muestreo corre el post-proceso de salida de puerta
+  // (departure.ts: pushback sintetizado si el feed no lo trae), y
+  // los pases visuales ajustan t.render con la separacion minima en
+  // tierra (traffic.ts) antes de dibujar. Cada consumidor lee la
+  // muestra de un track por vez, como antes con el scratch unico.
   const sampleTrack = (t: Track, now: number): MotionSample => {
+    const out = t.render;
     if (timeModeRef.current === "retraso") {
       const pb = playbackRef.current!;
       const fixes = pb.fixesFor(t.data.hex);
       if (!fixes) {
-        motionScratchRef.current.valid = false;
-        return motionScratchRef.current;
+        out.valid = false;
+        out.pushback = false;
+        return out;
       }
-      return sampleDelayed(fixes, pb.renderTimeMs(now), motionScratchRef.current);
+      sampleDelayed(fixes, pb.renderTimeMs(now), out);
+    } else {
+      motionSample(t.motion, now, out);
     }
-    return motionSample(t.motion, now, motionScratchRef.current);
+    // Contexto de stand solo cuando la muestra esta detenida y la
+    // maniobra no esta ya armada (el armado persiste en el estado).
+    let ctx: DepartureStand | null = null;
+    if (out.valid && out.stopped && t.departure.phase !== "armed") {
+      ctx = standContextNear(out.x, out.y);
+    }
+    applyDeparture(t.departure, out, ctx, now);
+    return out;
+  };
+  // Fase 19: el stand (punto + orientacion derivada + punto de
+  // taxilane) mas cercano a una posicion de la escena, a menos de
+  // 30 m: es el contexto con el que se arma la maniobra de pushback.
+  // Vale para los dos modos: en tiempo real coincide con la
+  // ocupacion del vivo y con retraso sale de la posicion corrida
+  // (la ocupacion del vivo es de AHORA, no del instante corrido).
+  const standContextNear = (x: number, y: number): DepartureStand | null => {
+    let bestD = 30;
+    let best: DepartureStand | null = null;
+    for (const ap of sceneAirportsRef.current) {
+      const list = liveMapRef.current[ap.icao]?.stands?.list ?? [];
+      if (!list.length) continue;
+      const orientations = orientationTableFor(ap);
+      for (const s of list) {
+        const sx = s.x + ap.offset[0];
+        const sy = s.y + ap.offset[1];
+        const d = Math.hypot(sx - x, sy - y);
+        if (d > bestD) continue;
+        const o = orientations.get(standPointKey(sx, sy));
+        if (!o) continue;
+        bestD = d;
+        best = departureStandFromOrientation(o);
+      }
+    }
+    return best;
+  };
+  // Fase 19: pasada de separacion minima en tierra (traffic.ts)
+  // sobre las muestras ya calculadas de todos los tracks: retiene a
+  // los seguidores en las colas para que los modelos dibujados
+  // (escalados) no se superpongan. Los items y su orden se reusan
+  // entre pasadas (pool), sin asignaciones por frame.
+  const sepItemsRef = useRef<SeparationItem[]>([]);
+  const sepTracksRef = useRef<Track[]>([]);
+  const applySeparationPass = (): void => {
+    const items = sepItemsRef.current;
+    const owners = sepTracksRef.current;
+    items.length = 0;
+    owners.length = 0;
+    for (const t of tracksRef.current.values()) {
+      const smp = t.render;
+      if (!smp.valid || !smp.ground) continue;
+      items.push({
+        x: smp.x,
+        y: smp.y,
+        headingDeg: smp.headingDeg,
+        speedMs: smp.speedMs,
+        ground: true,
+        parked: t.departure.phase === "armed",
+        pushback: smp.pushback,
+        lengthM: aircraftSize(t.data.type, t.data.category).length,
+      });
+      owners.push(t);
+    }
+    if (items.length < 2) return;
+    enforceGroundSeparation(items, aircraftSizeFactorRef.current);
+    for (let i = 0; i < items.length; i++) {
+      owners[i].render.x = items[i].x;
+      owners[i].render.y = items[i].y;
+    }
   };
   const selectedRef = useRef<string | null>(null);
   const followRef = useRef(false);
@@ -643,12 +730,18 @@ export default function App() {
     out.length = 0;
     const seenHex = new Set<string>();
     const delayed = timeModeRef.current === "retraso";
+    // Fase 19: primero se muestrean TODOS los tracks (la muestra
+    // queda en t.render, con la maniobra de pushback aplicada) y se
+    // corre la pasada de separacion en tierra; el llenado del pool
+    // lee esas muestras ya ajustadas.
+    for (const t of tracksRef.current.values()) sampleTrack(t, now);
+    applySeparationPass();
     for (const t of tracksRef.current.values()) {
       const a = t.data;
       // Fase 13: posicion, rumbo y altitud del modelo predictivo
       // (el renderer GL sigue aplicando su suavizado de rumbo y el
       // anclaje de estacionados sobre esta salida).
-      const smp = sampleTrack(t, now);
+      const smp = t.render;
       // Fase 15: con retraso un avion puede todavia no haber
       // aparecido en el reloj corrido (o ya haber expirado): no
       // entra al snapshot.
@@ -658,7 +751,7 @@ export default function App() {
         s = {
           hex: a.hex, callsign: null, reg: null, type: null, category: null,
           x: 0, y: 0, headingDeg: null, altFt: null, ground: true,
-          vertRate: null, speedKt: null,
+          vertRate: null, speedKt: null, pushback: false,
         };
         pool.byHex.set(a.hex, s);
       }
@@ -676,6 +769,9 @@ export default function App() {
       s.ground = delayed ? smp.ground : a.ground;
       s.vertRate = delayed ? smp.vertRateFpm : a.vertRate;
       s.speedKt = delayed ? Math.round(smp.speedMs / KT_TO_MS) : a.speedKt;
+      // Fase 19: en pushback el renderer no ancla al stand y el
+      // remolcador queda enganchado (vehicles.ts).
+      s.pushback = smp.pushback;
       out.push(s);
       seenHex.add(a.hex);
     }
@@ -1242,7 +1338,40 @@ export default function App() {
         } else {
           const motion = createMotionState();
           motionOnFix(motion, fix, now);
-          map.set(a.hex, { motion, data: a, drawData: { ...a } });
+          map.set(a.hex, {
+            motion,
+            render: createMotionSample(),
+            departure: createDepartureState(),
+            data: a,
+            drawData: { ...a },
+          });
+        }
+      }
+      // Fase 19: supresion de duplicados del feed (dedupe.ts): el
+      // mismo avion puede venir con su hex real y una sombra
+      // TIS-B/MLAT con otro codigo; si sus fixes coinciden en los
+      // ultimos snapshots, la sombra se descarta (track y buffer)
+      // y no se dibuja dos veces, en ninguno de los dos modos.
+      {
+        const entries: DedupeEntry[] = [];
+        for (const t of map.values()) {
+          const fixes = pb.fixesFor(t.data.hex);
+          if (!fixes || fixes.length < 2) continue;
+          entries.push({
+            hex: t.data.hex,
+            srcType: t.data.srcType ?? null,
+            callsign: t.data.callsign,
+            reg: t.data.reg,
+            fixes,
+          });
+        }
+        if (entries.length > 1) {
+          const shadows = findShadowHexes(entries);
+          for (const hex of shadows) {
+            map.delete(hex);
+            pb.forget(hex);
+            seen.delete(hex);
+          }
         }
       }
       if (timeModeRef.current === "retraso") {
@@ -1872,13 +2001,18 @@ export default function App() {
         }
       }
       const delayed2d = timeModeRef.current === "retraso";
+      // Fase 19: muestreo completo de los tracks y pasada de
+      // separacion en tierra ANTES de dibujar: el loop de abajo lee
+      // t.render ya ajustado (con pushback y retenciones aplicadas).
+      for (const t of tracksRef.current.values()) sampleTrack(t, now);
+      applySeparationPass();
       for (const t of tracksRef.current.values()) {
         const a = t.data;
         if (q && !(a.callsign || "").toUpperCase().includes(q) && !(a.reg || "").toUpperCase().includes(q) && !(a.type || "").toUpperCase().includes(q)) continue;
         // Fase 13: posicion, rumbo y altitud salen del modelo
         // predictivo (motion.ts). drawData es la copia scratch del
         // track con esos dos campos ya suavizados para este frame.
-        const smp = sampleTrack(t, now);
+        const smp = t.render;
         // Fase 15: con retraso, fuera del reloj corrido no se dibuja.
         if (!smp.valid) continue;
         let x = smp.x;
@@ -1895,7 +2029,14 @@ export default function App() {
         // rumbo de la puerta (suavizado frame a frame hacia el
         // objetivo), no con el rumbo ADS-B: ver standOrientation.ts.
         if (aGround) {
-          const target = standHeadingSceneByHex.get(a.hex) ?? null;
+          // Fase 19: en pushback no hay rumbo de puerta ni anclaje
+          // al stand: la muestra ya retrocede sobre su eje con el
+          // rumbo del stand, y el punto reportado manda como tren de
+          // morro (la rama sin stand de parkedAnchorTransform).
+          const target = smp.pushback
+            ? null
+            : standHeadingSceneByHex.get(a.hex) ?? null;
+          if (smp.pushback) dd.track = smp.headingDeg ?? dd.track;
           if (target != null) {
             const prevH = parkedHeadingRef.current.get(a.hex);
             const rendered =
@@ -1923,7 +2064,7 @@ export default function App() {
               ground: true,
               lengthM: aircraftSize(a.type, a.category).length,
               sizeF: aircraftSizeFactorRef.current,
-              stand: standSceneByHex.get(a.hex) ?? null,
+              stand: smp.pushback ? null : standSceneByHex.get(a.hex) ?? null,
             });
             x = pt.x;
             y = pt.y;

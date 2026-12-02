@@ -174,6 +174,10 @@ export interface GlAircraftState {
   ground: boolean;
   vertRate: number | null;
   speedKt: number | null;
+  // Fase 19: la muestra viene en pushback (departure.ts): no se
+  // ancla al stand ni se fuerza el rumbo de puerta, y el
+  // remolcador de vehicles.ts queda enganchado toda la maniobra.
+  pushback: boolean;
 }
 
 // Una placa de la escena tal como la entrega App: un aeropuerto con
@@ -2435,7 +2439,9 @@ export class GlRenderer {
       const targetHeading =
         renderedParkedHeading(
           ac.headingDeg,
-          ac.ground ? standHeadingByHex.get(ac.hex) ?? null : null
+          ac.ground && !ac.pushback
+            ? standHeadingByHex.get(ac.hex) ?? null
+            : null
         ) ?? node.heading;
       const dHead = angleDeltaDeg(node.heading, targetHeading);
       const turnRate = dtN > 0 ? dHead / Math.max(dtN, 0.001) : 0;
@@ -2462,7 +2468,10 @@ export class GlRenderer {
         ground: ac.ground,
         lengthM: params.length,
         sizeF,
-        stand: ac.ground ? standByHex.get(ac.hex) ?? null : null,
+        stand:
+          ac.ground && !ac.pushback
+            ? standByHex.get(ac.hex) ?? null
+            : null,
       });
       this.renderXforms.set(ac.hex, { x: xf.x, y: xf.y, headingDeg: node.heading });
       node.outer.position.set(xf.x, altY, -xf.y);

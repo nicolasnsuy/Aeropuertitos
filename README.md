@@ -703,7 +703,7 @@ El detalle de Rendimiento suma dos filas (y el overlay `?perf=1` las abrevia): "
 
 La ganancia real de fps en la Pi y el iPad: sin navegador ni acceso a la red cerrada de Nico, se mide tras redesplegar en Coolify con el detalle de Rendimiento (a zoom cercano de noche, los puntos de luz dibujados deberían caer a una fracción del total y los aviones actualizados a los visibles + ticks).
 
-## Fase 17 (hecha): la salud del servidor, visible en el panel
+## Fase 17 (hecha): salud del servidor en el panel (viajo en el push de la 17)
 
 Pedido de Nico (2026-12-01): en Coolify el container no parecía consumir RAM. Es normal para este servidor: no hay base de datos, los datos en vivo son snapshots chicos en memoria, la geometría se sirve de disco y la caché satelital vive en disco (tope 200 MB); todo el trabajo pesado (3D, texturas) lo hace el navegador, no el container. Lo esperable es un RSS de decenas a ~150 MB.
 
@@ -812,6 +812,49 @@ Pedido de Nico (2026-12-02, captura de dia de la plataforma de IAD): "a la termi
 ### No verificable desde el entorno de desarrollo
 
 El look final en la pantalla de Nico (iPad/PC) tras redesplegar: aca no hay navegador ni WebGL real, y la red de la Pi es cerrada. El diagnostico y las separaciones son numeros medidos sobre el codigo y el dato reales; que la terminal "se lea" como masa es confirmacion visual suya.
+
+## Fase 19 (hecha): comportamiento en tierra (pushback, rutas de lounge, solapes y separacion)
+
+Cuatro fallos de comportamiento reportados por Nico con capturas (2026-12-02, tras redesplegar la 17.1). Todo vive en la capa de tracks de App (la unica fuente de estado renderizado, como fijaron las Fases 13/15) o en modulos puros nuevos con tests; los presupuestos de la Fase 17 y el descarte de la Fase 16 no se tocan.
+
+### 1. Pushback: salir marcha atras (`web/src/departure.ts`)
+
+**Regla:** un avion que estaba detenido en un stand y empieza a moverse sale PRIMERO marcha atras, del punto del stand al punto de taxilane, a velocidad de empuje, con el rumbo fijo en el del stand y el remolcador enganchado durante toda la maniobra; despues se funde con la trayectoria ADS-B. Antes, al liberarse el ancla de estacionado de la Fase 13, el modelo podia glisar hacia adelante nariz primero (los primeros fixes en movimiento ya caen cerca de la taxilane), a veces a traves del frente de terminal.
+
+**Mecanismo:** post-proceso puro sobre la `MotionSample` ya muestreada (sirve a los dos motores y a los dos modos de tiempo, porque ambos consumen la misma muestra). Maquina de fases `idle/armed/decide/push/blend/data`:
+
+- **armed:** la muestra viene detenida y hay contexto de stand. El contexto sale de la orientacion derivada de la Fase 12.1 (`standOrientation.ts` ahora tambien expone el punto del stand y el punto de taxilane mas cercano): el vector de empuje va del stand a la taxilane (correcto incluso en stands con el morro dado vuelta); sin taxilane, hacia atras del morro con distancia por defecto. En tiempo real el stand viene de la ocupacion viva; con retraso, del stand derivado mas cercano a la posicion detenida (<= 30 m), porque la ocupacion viva es la de AHORA, no la del reloj corrido.
+- **decide (ventana 1,5 s, pausa con la posicion congelada en el arranque):** si el desplazamiento neto (>= 6 m) apunta franco en contra del morro (dot <= -0,35), el feed YA trae el pushback: fase **data**, la muestra pasa tal cual con el flag activo mientras siga a <= 110 m del stand y a <= 7 m/s (remolcador enganchado, sin doble maniobra). Al vencer la ventana, una deriva franca hacia atras (dot <= -0,1) tambien clasifica como data (un pushback real a 2 m/s recorre ~3 m en la ventana).
+- **push sintetizado:** en cualquier otro caso (el glisado hacia adelante del bug, o deriva ambigua al vencer la ventana), lo renderizado retrocede sobre el vector de empuje a **2,5 m/s** hasta el punto de taxilane (distancia clamp 15-160 m; por defecto 38 m). Escape: si la muestra viva se aleja > 180 m del punto renderizado, se corta al fundido.
+- **blend:** el offset entre el fin del empuje y la muestra viva decae exponencial (tau 1,0 s) con **tope de velocidad de cierre de 14 m/s** (sin el tope, un offset de ~116 m se cerraria en un salto visible por frame); termina con fraccion < 0,02.
+
+**Motores:** durante el pushback el flag `pushback` de la muestra apaga el anclaje al stand y el rumbo de puerta en ambos motores (el punto renderizado ES la posicion, no la puerta), y en WebGL el remolcador de la Fase 8.3/14 queda visible toda la maniobra (su ventana clasica de 6 s queda como respaldo para salidas sin stand armado). Aviones sin stand (arranques remotos, o ya rodando cuando aparecen) no se tocan.
+
+### 2. Los lounges no cruzan edificios (`web/src/loungeRoute.ts`)
+
+**Regla:** las rutas de los people movers van por plataforma, taxiways y calles; ningun tramo cruza un poligono de edificio ni una pista.
+
+**Mecanismo:** A* sobre una grilla de **8 m** construida una vez por placa. Pasable: poligonos de apron (relleno scanline), trazos de taxiway (media manga + 3 m) y de calles (media manga + 2 m). Bloqueado, y gana sobre lo pasable: edificios/terminales/hangares **inflados 4,5 m** (media manga del lounge 2,25 m + margen) y franjas de pista (media manga + 12 m). Antes del bloqueo, el pavimento se **dilata 16 m** (BFS multifuente): las superficies OSM dejan franjas sin mapear entre el borde de un apron y la centerline de su taxilane (medido frente a la terminal principal de IAD: ~15 m; sin dilatacion el dock de la terminal principal quedaba en un bolsillo desconectado de los satellites). Los bloqueos se aplican despues y siempre ganan, asi que la dilatacion nunca franquea un edificio. A* 8 direcciones sin cortar esquinas en diagonal, con heap binario; la ruta se simplifica por linea de vista muestreando la grilla cada media celda (la simplificacion nunca sale de celdas pasables). Se calcula al asignar la ruta y se cachea por par origen-destino redondeado a 10 m, compartido por la flota (nada por frame). Si la grilla no da ruta, la unidad cae al `planRoute` historico de la Fase 8.3. Acople, cabina y tiempos de ciclo sin cambios.
+
+**Las camionetas compartian el defecto:** medido sobre la geometria real, de las 6 calles de servicio elegidas por placa, en KIAD 2 calles cruzaban edificios (2 tramos) y en KDCA 1 (3 tramos). `selectServiceRoads` (`servicePlan.ts`) ahora descarta toda calle cuyo trazado cruce un poligono de edificio (test segmento-poligono con prefiltro por bbox); las elegidas quedan con cero cruces en ambas placas (fijado por test sobre la geometria real).
+
+### 3. Solapes en modo con retraso (tres defensas)
+
+**a. Interpolacion fiel a la polilinea (`playback.ts`):** en los tramos de tierra, la posicion Hermite se constriñe a la polilinea de fixes: se proyecta sobre el segmento entre los dos fixes que la encuadran y la desviacion lateral queda topada a **3 m**; si el constreñimiento actuo, el rumbo es el del segmento. La Hermite libre recortaba las esquinas y dos aviones en fila se juntaban en los giros. En rectas el constreñimiento es inocuo (la Fase 15 mantiene su precision: RMS ~0 en los tests de aceleracion/giro, que son aereos o rectos). Los tramos aereos no cambian.
+
+**b. Supresion de duplicados (`dedupe.ts`):** el mismo avion fisico puede venir dos veces en el feed. Lo que el feed trae de verdad (verificado en el poller): el campo `type` por aeronave del formato readsb (`adsb_icao`, `adsb_other`, `mlat`, `tisb_icao`, `tisb_trackfile`, `adsc`...) y hexes sombra con prefijo `~` (TIS-B trackfile sin ICAO real). El poller ahora expone `srcType` en `LiveAircraft`. En cada poll, la capa de tracks compara las series recientes (ultimos 4 fixes, timestamps coincidentes a 1,5 s): si dos tracks coinciden dentro de **50 m** en TODOS los instantes comparados (minimo 2) y sus callsigns no se contradicen, uno es la sombra del otro. Autoridad: hex `~` pierde siempre; despues manda el tipo (adsb_icao > adsb_other > sin tipo > mlat > adsc > otros > tisb), y tener callsign y matricula suma. La sombra se elimina del mapa de tracks y del buffer de retraso: no se dibuja dos veces en ningun modo.
+
+**c. Desconflicto:** la separacion del item 4, compartida.
+
+### 4. Separacion minima en la cola (`web/src/traffic.ts`)
+
+**Regla:** en tierra y en regimen de rodaje, la distancia entre la cola del de adelante y la nariz del de atras, AMBAS al factor de tamaño vigente, nunca baja de **10 m**. Con el factor Grande (1,35) y dos narrowbody de 40 m: centros a >= 64 m.
+
+**Mecanismo:** pasada determinista por muestreo (no por frame de render) sobre las muestras ya calculadas de todos los tracks, en ambos modos y antes de alimentar a los dos motores. Elegibles: en tierra, ni estacionados en stand (exentos: el espaciado de puertas es verdad geometrica), ni en pushback (su eje es el stand), ni por encima de 20 m/s (la carrera de despegue queda fuera). Un par es "cola" si comparten rumbo a 45 grados, el de atras esta detras sobre el rumbo del de adelante y el desvio lateral es <= 7 m. El seguidor se retiene SOBRE SU PROPIO rumbo (nunca hacia adelante, nunca de costado), con pasadas en orden fijo hasta que no quedan violaciones (tope 3 pasadas y 120 m de retencion por par). Como la pasada corre sobre cada muestreo nuevo, la retencion se suelta sola cuando el de adelante avanza: no hay estado pegajoso ni oscilacion, y compone con la guarda monotona de la Fase 15 (retener es detenerse, no retroceder).
+
+### Tests y evidencia
+
+598 tests (53 server + 545 web; antes 564, +34): `departure.test.ts` (el glisado hacia adelante renderiza marcha atras sobre el eje hasta la taxilane a 2,5 m/s y se funde sin saltos con el cierre topado; el pushback en los datos no se duplica; sin stand no se toca; la pausa de decision congela), `loungeRoute.test.ts` (geometria real: rutas entre todos los docks de la flota en KIAD y entre zonas de stands en KDCA, cada tramo contra cada edificio = cero cruces y cero cruces de pista; sinteticos: rodeo ante un muro y destino encerrado = sin ruta), la simulacion de flota de `lounges.test.ts` (15 minutos simulados en KIAD: ninguna unidad dentro de un edificio, cache de rutas en uso), `servicePlan.test.ts` (calles elegidas sin cruces en ambas placas), `playback19.test.ts` (fila por un giro en L con retraso: el seguidor se mantiene a <= 3,5 m de su polilinea, pasa por el vertice en vez de cortarlo y la distancia entre centros nunca baja del piso de 64 m tras la pasada; la precision en recta de la Fase 15 queda), `dedupe.test.ts` (la sombra `~`/TIS-B y la MLAT se suprimen; callsigns distintos nunca), `traffic.test.ts` (cola de 3 con fixes comprimidos sale con los huecos al factor 1,35; la retencion se suelta al avanzar el lider; exenciones). Build limpio y chequeos en vivo del build de produccion local (`/`, `/api/live/KIAD`, `/api/live/KDCA` en 200). Lo NO verificado aca, como siempre: el feel en la pantalla de Nico (suavidad del empuje, esperas de la cola, rutas de lounge en vivo) se confirma tras su redespliegue.
 
 ## Ideas futuras (sin fecha)
 

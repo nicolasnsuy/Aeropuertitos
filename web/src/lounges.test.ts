@@ -204,3 +204,52 @@ describe("LoungeFleet", () => {
     expect(seen.size).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe("LoungeFleet con router: geometria real KIAD (Fase 19)", () => {
+  it("en 15 minutos simulados ninguna unidad entra a un edificio", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const geo = JSON.parse(
+      readFileSync(join(process.cwd(), "public", "geometry", "KIAD.json"), "utf8")
+    ) as { features: GeoFeature[] };
+    const stands: { x: number; y: number }[] = [];
+    for (const f of geo.features) {
+      if (f.kind !== "parking_position" || f.path.length === 0) continue;
+      const mid = f.path[Math.floor(f.path.length / 2)];
+      stands.push({ x: mid[0], y: mid[1] });
+    }
+    const fleet = new LoungeFleet(geo.features, stands);
+    expect(fleet.router).not.toBeNull();
+    const buildings = geo.features
+      .filter(
+        (f) =>
+          (f.kind === "building" || f.kind === "terminal" || f.kind === "hangar") &&
+          f.path.length >= 3
+      )
+      .map((f) => f.path);
+    const { pointInPolygon } = await import("./terminalFront");
+    // Prefiltro por bbox: solo los poligonos cuyo bbox contiene el
+    // punto expandido pueden contenerlo de verdad.
+    const boxes = buildings.map((poly) => {
+      let mnx = Infinity, mny = Infinity, mxx = -Infinity, mxy = -Infinity;
+      for (const p of poly) {
+        mnx = Math.min(mnx, p[0]); mxx = Math.max(mxx, p[0]);
+        mny = Math.min(mny, p[1]); mxy = Math.max(mxy, p[1]);
+      }
+      return { poly, mnx, mny, mxx, mxy };
+    });
+    let moved = 0;
+    for (let step = 0; step < 900; step++) {
+      fleet.update(1);
+      for (const s of fleet.snapshots()) {
+        if (s.state === "travel") moved++;
+        for (const b of boxes) {
+          if (s.x < b.mnx || s.x > b.mxx || s.y < b.mny || s.y > b.mxy) continue;
+          expect(pointInPolygon(s.x, s.y, b.poly)).toBe(false);
+        }
+      }
+    }
+    expect(moved).toBeGreaterThan(0); // la flota efectivamente circulo
+    expect(fleet.routeCacheSize).toBeGreaterThan(0); // y uso el router
+  });
+});

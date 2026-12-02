@@ -781,7 +781,12 @@ export class ServiceLayer {
       }
       if (hasSet) continue;
       const moving = ac.ground && (ac.speedKt ?? 0) >= 2;
-      const visible = tug.tracker.update(false, moving, nowMs);
+      const tracked = tug.tracker.update(false, moving, nowMs);
+      // Fase 19: con la maniobra de pushback activa (departure.ts,
+      // via la muestra) el remolcador queda enganchado TODO el
+      // empuje, no solo los PUSHBACK_SEC del tracker: la ventana
+      // clasica queda como respaldo para salidas sin stand armado.
+      const visible = tracked || ac.pushback === true;
       if (visible) {
         if (!tug.mesh) {
           tug.mesh = instantiateVehicle("tug");

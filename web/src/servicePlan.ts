@@ -196,6 +196,82 @@ export interface ServiceRoad {
   len: number;
 }
 
+// Fase 19: las camionetas tampoco pueden atravesar edificios (la
+// misma queja que los lounges). Las rutas son centerlines reales de
+// OSM y casi nunca cruzan nada, pero la medicion sobre la geometria
+// real encontro tramos que recortan esquinas de edificios (IAD: 2
+// de 140 tramos de las rutas elegidas; DCA: 3 de 128). Una ruta con
+// cualquier tramo cruzando un poligono de edificio queda fuera de
+// la seleccion: hay candidatas de sobra.
+function pointInPoly(x: number, y: number, path: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
+    const [xi, yi] = path[i];
+    const [xj, yj] = path[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function segsCross(
+  a: [number, number], b: [number, number],
+  c: [number, number], d: [number, number]
+): boolean {
+  const orient = (
+    p: [number, number], q: [number, number], r: [number, number]
+  ) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+  return o1 !== o2 && o3 !== o4;
+}
+
+export function segmentCrossesPolygon(
+  a: [number, number],
+  b: [number, number],
+  path: [number, number][]
+): boolean {
+  if (pointInPoly(a[0], a[1], path) || pointInPoly(b[0], b[1], path)) {
+    return true;
+  }
+  for (let i = 0; i < path.length; i++) {
+    if (segsCross(a, b, path[i], path[(i + 1) % path.length])) return true;
+  }
+  return false;
+}
+
+export function pathCrossesAnyBuilding(
+  path: [number, number][],
+  buildings: [number, number][][] 
+): boolean {
+  // Prefiltro por bbox del tramo contra bbox de cada edificio.
+  for (let s = 1; s < path.length; s++) {
+    const a = path[s - 1];
+    const b = path[s];
+    const minX = Math.min(a[0], b[0]) - 0.5;
+    const maxX = Math.max(a[0], b[0]) + 0.5;
+    const minY = Math.min(a[1], b[1]) - 0.5;
+    const maxY = Math.max(a[1], b[1]) + 0.5;
+    for (const poly of buildings) {
+      let bMinX = Infinity, bMaxX = -Infinity, bMinY = Infinity, bMaxY = -Infinity;
+      for (const [x, y] of poly) {
+        if (x < bMinX) bMinX = x;
+        if (x > bMaxX) bMaxX = x;
+        if (y < bMinY) bMinY = y;
+        if (y > bMaxY) bMaxY = y;
+      }
+      if (maxX < bMinX || minX > bMaxX || maxY < bMinY || minY > bMaxY) {
+        continue;
+      }
+      if (segmentCrossesPolygon(a, b, poly)) return true;
+    }
+  }
+  return false;
+}
+
 // Elige rutas de servicio: caminos (kind "road") de al menos 250 m cuyo
 // punto medio cae dentro del bbox de stands expandido 200 m (la zona de
 // plataformas y vias de servicio junto a las terminales; las rutas de
@@ -216,6 +292,16 @@ export function selectServiceRoads(
     if (s.y > maxY) maxY = s.y;
   }
   const M = 200;
+  // Fase 19: poligonos de edificio para el filtro de cruce.
+  const buildings: [number, number][][] = [];
+  for (const f of features) {
+    if (
+      (f.kind === "building" || f.kind === "terminal" || f.kind === "hangar") &&
+      f.polygon && f.path.length >= 3
+    ) {
+      buildings.push(f.path);
+    }
+  }
   const out: ServiceRoad[] = [];
   for (const f of features) {
     if (f.kind !== "road" || f.path.length < 2) continue;
@@ -230,6 +316,10 @@ export function selectServiceRoads(
     if (len < 250) continue;
     const mid = f.path[Math.floor(f.path.length / 2)];
     if (mid[0] < minX - M || mid[0] > maxX + M || mid[1] < minY - M || mid[1] > maxY + M) {
+      continue;
+    }
+    // Fase 19: una ruta que atraviesa un edificio no se elige.
+    if (buildings.length && pathCrossesAnyBuilding(f.path, buildings)) {
       continue;
     }
     out.push({ path: f.path, cum, len });
