@@ -1,11 +1,10 @@
-// Modo de la vista (Fase 19). La vista de tinta es la de siempre; con
-// ?clasico=1 se abre la app anterior hasta que la nueva quede probada.
-// Fuera del navegador (tests) rige la clasica: sus reglas no cambian.
+// Modo de la vista (Fase 19). En el navegador siempre es la de tinta; fuera
+// (tests) rigen las constantes anteriores, con las que se escribieron.
 import type { LiveAircraft, LiveData } from "./types";
 
 const params = typeof window === "undefined" ? null : new URLSearchParams(window.location.search);
 
-export const INK = params !== null && params.get("clasico") !== "1";
+export const INK = params !== null;
 
 // Vista reproducible: ?demo=1&view=<preset>&t=day|night.
 export const DEMO = params?.get("demo") === "1";

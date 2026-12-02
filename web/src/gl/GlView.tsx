@@ -1,8 +1,7 @@
-// Componente React del renderer WebGL (Fase 5): monta el canvas GL sobre
-// el canvas 2D (con pointer-events: none, asi la interaccion sigue en los
-// handlers de App) y crea el GlRenderer. Si WebGL no esta disponible o el
-// renderer falla, reporta "failed" una vez y App muestra el aviso
-// "WebGL no disponible, vista clasica" y sigue con el motor 2D.
+// Componente React del renderer WebGL (Fase 5): monta el canvas GL (con
+// pointer-events: none, la interaccion sigue en los handlers de App) y crea
+// el GlRenderer. Si WebGL no esta disponible o el renderer falla, reporta
+// "failed" y App muestra el aviso.
 import { useEffect, useRef } from "react";
 import { GlRenderer, type GlBridge } from "./renderer";
 import { isWebGLAvailable } from "./webgl";
@@ -36,6 +35,11 @@ export default function GlView({
       return;
     }
     let renderer: GlRenderer | null = null;
+    // El navegador puede soltar el contexto (memoria, reposo) y devolverlo.
+    const onLost = () => statusRef.current("failed");
+    const onRestored = () => statusRef.current("ready");
+    canvas.addEventListener("webglcontextlost", onLost);
+    canvas.addEventListener("webglcontextrestored", onRestored);
     try {
       renderer = new GlRenderer(canvas, bridge);
       renderer.onError = () => statusRef.current("failed");
@@ -52,6 +56,8 @@ export default function GlView({
       statusRef.current("failed");
     }
     return () => {
+      canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeEventListener("webglcontextrestored", onRestored);
       bridge.pick = null;
       bridge.getPerfStats = null;
       try {

@@ -1,42 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  AIRCRAFT_SIZE_FACTORS,
-  AIRCRAFT_SIZE_KEY,
-  DEFAULT_AIRCRAFT_SIZE,
-  DEFAULT_GROUND,
-  GROUND_KEY,
-  TIER_PARAMS,
-  aircraftSizeFactor,
-  fpsGateAllows,
-  loadAircraftSize,
-  loadGroundSetting,
-  saveGroundSetting,
-  loadMotor,
-  loadQualitySetting,
-  loadTimeMode,
-  saveTimeMode,
-  TIME_MODE_KEY,
-  DEFAULT_TIME_MODE,
-  nextAutoTier,
-  resolveEngine,
-  resolveTier,
-  saveAircraftSize,
-  saveMotor,
-  saveQualitySetting,
-  stepDownTier,
-  stepUpTier,
-  type StorageLike,
-} from "./quality";
-
-function fakeStorage(): StorageLike & { map: Map<string, string> } {
-  const map = new Map<string, string>();
-  return {
-    map,
-    getItem: (k) => map.get(k) ?? null,
-    setItem: (k, v) => void map.set(k, v),
-    removeItem: (k) => void map.delete(k),
-  };
-}
+import { TIER_PARAMS, fpsGateAllows, nextAutoTier, stepDownTier, stepUpTier } from "./quality";
 
 describe("TIER_PARAMS (mapeo de escalones)", () => {
   it("alta: pixelRatio nativo, sombras 4096, 120 fps, textura 4096 (Fase 17)", () => {
@@ -86,15 +49,6 @@ describe("TIER_PARAMS (mapeo de escalones)", () => {
   });
 });
 
-describe("resolveTier", () => {
-  it("un escalon fijo manda sobre el automatico", () => {
-    expect(resolveTier("alta", "baja")).toBe("alta");
-    expect(resolveTier("baja", "alta")).toBe("baja");
-  });
-  it("auto usa el escalon del modo automatico", () => {
-    expect(resolveTier("auto", "media")).toBe("media");
-  });
-});
 
 describe("stepUpTier / stepDownTier", () => {
   it("recorre baja <-> media <-> alta y se capa en los extremos", () => {
@@ -147,45 +101,7 @@ describe("nextAutoTier (histéresis del modo automatico)", () => {
   });
 });
 
-describe("resolveEngine (selector de motor)", () => {
-  it("auto: WebGL si esta disponible, clasico si no", () => {
-    expect(resolveEngine("auto", true)).toBe("gl");
-    expect(resolveEngine("auto", false)).toBe("2d");
-  });
-  it("gl forzado: WebGL si se puede; si no, cae al clasico", () => {
-    expect(resolveEngine("gl", true)).toBe("gl");
-    expect(resolveEngine("gl", false)).toBe("2d");
-  });
-  it("2d forzado: siempre clasico, WebGL ni se intenta", () => {
-    expect(resolveEngine("2d", true)).toBe("2d");
-    expect(resolveEngine("2d", false)).toBe("2d");
-  });
-});
 
-describe("persistencia de selectores", () => {
-  it("calidad: default auto, roundtrip de cada valor, basura cae a auto", () => {
-    const s = fakeStorage();
-    expect(loadQualitySetting(s)).toBe("auto");
-    saveQualitySetting("baja", s);
-    expect(loadQualitySetting(s)).toBe("baja");
-    s.map.set("aeropuertitos-calidad", "ultra");
-    expect(loadQualitySetting(s)).toBe("auto");
-  });
-  it("motor: default auto, roundtrip, basura cae a auto", () => {
-    const s = fakeStorage();
-    expect(loadMotor(s)).toBe("auto");
-    saveMotor("2d", s);
-    expect(loadMotor(s)).toBe("2d");
-    s.map.set("aeropuertitos-motor", "webgpu");
-    expect(loadMotor(s)).toBe("auto");
-  });
-  it("sin storage no rompe", () => {
-    expect(loadQualitySetting(null)).toBe("auto");
-    expect(loadMotor(null)).toBe("auto");
-    expect(() => saveQualitySetting("alta", null)).not.toThrow();
-    expect(() => saveMotor("gl", null)).not.toThrow();
-  });
-});
 
 describe("fpsGateAllows (compuerta de FPS, fix Fase 6.1)", () => {
   it("el primer frame siempre dibuja (lastDraw 0), sea cual sea el tope", () => {
@@ -213,74 +129,3 @@ describe("fpsGateAllows (compuerta de FPS, fix Fase 6.1)", () => {
   });
 });
 
-describe("tamano de aviones (Fase 8.3)", () => {
-  it("factores: Real 1,0 / Grande 1,35 / Extra 1,7", () => {
-    expect(AIRCRAFT_SIZE_FACTORS).toEqual({ real: 1.0, grande: 1.35, extra: 1.7 });
-    expect(aircraftSizeFactor("real")).toBe(1.0);
-    expect(aircraftSizeFactor("grande")).toBe(1.35);
-    expect(aircraftSizeFactor("extra")).toBe(1.7);
-  });
-
-  it("el default es Grande (lo pidio el usuario)", () => {
-    expect(DEFAULT_AIRCRAFT_SIZE).toBe("grande");
-    expect(loadAircraftSize(fakeStorage())).toBe("grande");
-  });
-
-  it("roundtrip de persistencia en la clave aeropuertitos-aviones", () => {
-    const st = fakeStorage();
-    saveAircraftSize("extra", st);
-    expect(st.map.get(AIRCRAFT_SIZE_KEY)).toBe("extra");
-    expect(loadAircraftSize(st)).toBe("extra");
-    saveAircraftSize("real", st);
-    expect(loadAircraftSize(st)).toBe("real");
-  });
-
-  it("un valor guardado invalido cae al default sin romper", () => {
-    const st = fakeStorage();
-    st.map.set(AIRCRAFT_SIZE_KEY, "enorme");
-    expect(loadAircraftSize(st)).toBe("grande");
-    expect(loadAircraftSize(null)).toBe("grande");
-    expect(() => saveAircraftSize("grande", null)).not.toThrow();
-  });
-
-  it("suelo (Fase 12): default Detallado y roundtrip en aeropuertitos-suelo", () => {
-    expect(DEFAULT_GROUND).toBe("detallado");
-    expect(loadGroundSetting(fakeStorage())).toBe("detallado");
-    const st = fakeStorage();
-    saveGroundSetting("satelital", st);
-    expect(st.map.get(GROUND_KEY)).toBe("satelital");
-    expect(loadGroundSetting(st)).toBe("satelital");
-    saveGroundSetting("detallado", st);
-    expect(loadGroundSetting(st)).toBe("detallado");
-    const bad = fakeStorage();
-    bad.map.set(GROUND_KEY, "lunar");
-    expect(loadGroundSetting(bad)).toBe("detallado");
-    expect(loadGroundSetting(null)).toBe("detallado");
-    expect(() => saveGroundSetting("satelital", null)).not.toThrow();
-  });
-
-  it("tiempo de reproduccion (Fase 15): default real y roundtrip en aeropuertitos-tiempo", () => {
-    expect(DEFAULT_TIME_MODE).toBe("real");
-    expect(loadTimeMode(fakeStorage())).toBe("real");
-    const st = fakeStorage();
-    saveTimeMode("retraso", st);
-    expect(st.map.get(TIME_MODE_KEY)).toBe("retraso");
-    expect(loadTimeMode(st)).toBe("retraso");
-    saveTimeMode("real", st);
-    expect(loadTimeMode(st)).toBe("real");
-    const bad = fakeStorage();
-    bad.map.set(TIME_MODE_KEY, "ayer");
-    expect(loadTimeMode(bad)).toBe("real");
-    expect(loadTimeMode(null)).toBe("real");
-    expect(() => saveTimeMode("retraso", null)).not.toThrow();
-  });
-
-  it("gating de la Fase 8.3: sets de servicio y elevacion de lounges", () => {
-    expect(TIER_PARAMS.alta.serviceCap).toBe(24);
-    expect(TIER_PARAMS.media.serviceCap).toBe(12);
-    expect(TIER_PARAMS.baja.serviceCap).toBe(0);
-    expect(TIER_PARAMS.alta.loungeRaise).toBe(true);
-    expect(TIER_PARAMS.media.loungeRaise).toBe(true);
-    expect(TIER_PARAMS.baja.loungeRaise).toBe(false);
-  });
-});

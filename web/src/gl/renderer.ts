@@ -104,7 +104,7 @@ import {
   type TileRange,
 } from "./groundTiles";
 import { geometryKey, modelParams, type ModelParams } from "./modelParams";
-import { TIER_PARAMS, type GroundSetting, type TierParams } from "../quality";
+import { TIER_PARAMS, type TierParams } from "../quality";
 import { effectiveShadowMapSize, type PerfStats } from "../perfBudget";
 import {
   FIXTURE_DAY_HEAD_DIM,
@@ -282,11 +282,6 @@ export interface GlBridge {
   // (1,0 / 1,35 / 1,7). Solo escala lo dibujado: modelos, puerta del
   // jet bridge, umbrales de LOD y anillo de seleccion.
   getAircraftSizeFactor(): number;
-  // Fase 12: modo de suelo vigente (Detallado/Satelital) y un sello que
-  // cambia cuando el ajuste cambia o cuando un set de tiles satelitales
-  // se completa: entra en la firma de escena para reconstruir el suelo.
-  getGroundMode(): GroundSetting;
-  getGroundStamp(): string;
   // Fase 9: estado de orbita de la camara libre (acimut e inclinacion).
   // App lo guarda en un ref de sesion; el renderer lo lee por frame y
   // lo sanea (sanitizeOrbit): un valor roto cae al default, nunca a una
@@ -313,9 +308,6 @@ export const NIGHT_ENV_INTENSITY = 0.5;
 // noche; de dia es 0.
 export const NIGHT_FACADE_EMISSIVE = 0.85;
 const CAM_DIST = 9000;
-// Fase 12: espera entre reintentos de un tile satelital cuya foto aun
-// no termino de bajar.
-export const TILE_SAT_RETRY_MS = 2500;
 const MAX_ALT_Y_M = 900; // tope visual de altitud (los sobrevuelos no se van del cuadro)
 const SHADOW_OFF_AIRCRAFT_OVER = 100; // con mas aviones que esto, sin sombras de aviones
 
@@ -535,7 +527,6 @@ export class GlRenderer {
   // una espera (la foto todavia esta bajando): se reintenta a los
   // TILE_SAT_RETRY_MS en vez de quedar marcado hasta el cambio de
   // escena.
-  private tileRetryAt = new Map<string, number>();
   private tileError = false;
   private tileGeo: THREE.PlaneGeometry | null = null;
   private underMesh: THREE.Mesh;
@@ -1000,7 +991,7 @@ export class GlRenderer {
     }
     const sig = [
       data.map((p) => `${p.icao}:${p.features.length}:${p.lights.length}`).join("/"),
-      night, texMax, this.bridge.getGroundStamp(),
+      night, texMax,
     ].join("|");
     if (sig === this.sceneSig) return;
     this.sceneSig = sig;
@@ -1246,7 +1237,6 @@ export class GlRenderer {
     this.tileQueueSince.clear();
     this.tileTargetMemo = "";
     this.tileFailed.clear();
-    this.tileRetryAt.clear();
     for (const p of this.plates) p.tilesActive = false;
     this.tileGroup.visible = false;
   }
@@ -1281,16 +1271,9 @@ export class GlRenderer {
         plan.ppm
       );
       if (!canvas) {
-        // Fase 12: en Satelital, null suele ser "la foto todavia no
-        // bajo": reintento temporizado en vez de fallo permanente.
-        if (this.bridge.getGroundMode() === "satelital") {
-          this.tileRetryAt.set(key, performance.now() + TILE_SAT_RETRY_MS);
-        } else {
-          this.tileFailed.add(key);
-        }
+        this.tileFailed.add(key);
         return;
       }
-      this.tileRetryAt.delete(key);
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
@@ -1378,13 +1361,9 @@ export class GlRenderer {
         ranges.map((r) => `${r.i0},${r.i1},${r.j0},${r.j1}`).join(";"),
         this.tileMeshes.size,
       ].join("|");
-      // Con reintentos satelitales pendientes el memo no vale: su
-      // vencimiento depende del reloj, no de la huella, y la clave
-      // tiene que poder reencolarse cuando el reintento vence.
       const memoHit =
         memoKey === this.tileTargetMemo &&
-        this.tileQueue.length === 0 &&
-        this.tileRetryAt.size === 0;
+        this.tileQueue.length === 0;
       if (!memoHit) {
         const coarse = allocateTiles(footprint, ranges, cap);
         this.fineActive = INK && nextFineActive(this.fineActive, view.scale);
@@ -1402,10 +1381,6 @@ export class GlRenderer {
           if (this.tileMeshes.has(key)) {
             (key.startsWith(FINE_PREFIX) ? this.fineLru : this.tileLru).touch(key);
           } else if (!this.tileFailed.has(key) && !this.tileQueue.includes(key)) {
-            // Fase 12: un tile satelital en espera no se reencola hasta
-            // que vence su reintento.
-            const retryAt = this.tileRetryAt.get(key);
-            if (retryAt !== undefined && nowMs < retryAt) continue;
             this.tileQueue.push(key);
             this.tileQueueSince.set(key, nowMs);
           }
@@ -1419,8 +1394,7 @@ export class GlRenderer {
         }
         for (const key of this.fineLru.evictable(fineCap, targetSet)) this.evictTile(key);
         // El memo solo vale si no quedo trabajo encolado: con cola, el
-        // proximo frame reevalua (los reintentos satelitales dependen
-        // del reloj, no de la huella).
+        // proximo frame reevalua.
         this.tileTargetMemo = this.tileQueue.length === 0 ? memoKey : "";
       }
       // Generacion con presupuesto de TIEMPO (Fase 12.2): la regla

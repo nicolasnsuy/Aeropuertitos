@@ -9,8 +9,6 @@ import { loadAirportStatic, runwayThreshold } from "./lib/airportData.js";
 import { computeOccupancy } from "./lib/stands.js";
 import { routeBetweenPoints } from "./lib/taxigraph.js";
 import { project } from "./lib/projection.js";
-import { createSatCache, satTilePath } from "./lib/sat.js";
-import { createFlightInfoProvider } from "./providers/flightInfo.js";
 import { loadParked, remembered, saveParked, standKey, updateParked, type ParkedState } from "./lib/parkedMemory.js";
 import { healthSnapshot } from "./lib/health.js";
 import { registerStaticWeb } from "./lib/staticServing.js";
@@ -22,8 +20,6 @@ const geometryDir = path.join(repoRoot, "web", "public", "geometry");
 const webDist = path.join(repoRoot, "web", "dist");
 
 const app = Fastify({ logger: true });
-const flightInfo = createFlightInfoProvider();
-app.log.info(`Proveedor de info de vuelo: ${flightInfo.name}`);
 
 // Memoria de estacionados: se alimenta desde el poll y persiste en DATA_DIR.
 const dataDir = process.env.DATA_DIR || path.join(repoRoot, ".data");
@@ -212,32 +208,6 @@ app.get("/api/taxi-route/:icao", async (req, reply) => {
   const route = routeBetweenPoints(statik.taxiGraph, from, target, statik.taxiComponent);
   if (!route) return reply.code(422).send({ error: "Sin ruta posible en el grafo" });
   return { points: route.points, lengthM: route.lengthM, target: targetDesc };
-});
-
-// Fase 12: proxy de tiles satelitales (Esri World Imagery) con cache en
-// disco fuera del repo (SAT_CACHE_DIR o <repo>/.sat-cache, en .gitignore).
-// La imagery es de sus proveedores: se cachea para uso interno, nunca se
-// commitea. Sin red, el endpoint devuelve 502 y el cliente cae al suelo
-// Detallado.
-const satCacheDir = process.env.SAT_CACHE_DIR || path.join(repoRoot, ".sat-cache");
-const satCache = createSatCache({ dir: satCacheDir });
-app.get("/api/sat/:z/:x/:y", async (req, reply) => {
-  const { z, x, y } = req.params as { z: string; x: string; y: string };
-  const zi = Number(z), xi = Number(x), yi = Number(y);
-  if (!satTilePath(satCacheDir, zi, xi, yi)) {
-    return reply.code(400).send({ error: "Tile fuera de rango" });
-  }
-  try {
-    const { data, hit } = await satCache.get(zi, xi, yi);
-    reply
-      .type("image/jpeg")
-      .header("Cache-Control", "public, max-age=86400")
-      .header("X-Sat-Cache", hit ? "hit" : "miss")
-      .send(data);
-  } catch (err) {
-    app.log.warn({ err }, "Tile satelital no disponible");
-    return reply.code(502).send({ error: "Satelital no disponible" });
-  }
 });
 
 // En produccion sirve el build de la web (sin login, abierto en la LAN).

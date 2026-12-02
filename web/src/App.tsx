@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEMO, DEMO_TIME, DEMO_VIEW, INK, demoLive } from "./mode";
+import { DEMO, DEMO_TIME, DEMO_VIEW, demoLive } from "./mode";
 import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData } from "./types";
 import { airlineForCallsign } from "./airlines";
-import { buildAirfieldLights, lightDotOpacity, type AirfieldLight } from "./airfieldLights";
-import { parkedAnchorTransform } from "./parkedAnchor";
+import { buildAirfieldLights } from "./airfieldLights";
 import { rememberedAircraft } from "./parked";
 import LabelOverlay from "./LabelOverlay";
 import Panel from "./ui/Panel";
@@ -31,80 +30,26 @@ import {
 import { enforceGroundSeparation, type SeparationItem } from "./traffic";
 import { findShadowHexes, type DedupeEntry } from "./dedupe";
 import {
-  TILT_FACTOR,
   airportOffset,
   fitRectForFeatures,
   fitViewForRect,
   mergeAircraft,
   projectLatLon,
   screenToWorld,
-  tiltFactor,
-  worldToScreen,
-  ZOOM,
   effScaleOf,
   type SourcedAircraft,
   type ViewState,
 } from "./view";
 import { aircraftSize } from "./aircraftTypes";
-import { resolveLivery, allLiveries, type Livery } from "./liveries";
-import {
-  isSeenCandidate,
-  loadCollection,
-  markSeen,
-  resetCollection,
-  saveCollection,
-  type CollectionState,
-  type SeenEntry,
-} from "./collection";
-import {
-  OCCLUSION_MAX_SORTED_BUILDINGS,
-  OCCLUSION_MIN_EFF_SCALE,
-  aircraftSortKey,
-  altitudeRaisePx,
-  buildingSortKey,
-  compareSortKeys,
-  precomputeBuildings,
-  type PrecompBuilding,
-} from "./buildings";
-import { planStatic } from "./staticCache";
-import { drawAircraftModel, paintLiveryPreview } from "./drawAircraft";
+import { resolveLivery } from "./liveries";
+import { isSeenCandidate, markSeen, saveCollection, type CollectionState } from "./collection";
+import { precomputeBuildings } from "./buildings";
 import GlView from "./gl/GlView";
 import type { GlAircraftState, GlBridge, GlPlateData } from "./gl/renderer";
 import { offsetStands } from "./gl/plates";
 import { groundExtent, texturePlan, type GroundExtent } from "./gl/groundTexture";
-import { SAT_ATTRIBUTION, SatGroundManager, type SatPlateInfo } from "./satGround";
-import { ghostMuteZones, type WorldPolygon } from "./ghostMute";
-import {
-  angleDeltaDeg,
-  deriveStandOrientations,
-  standPointKey,
-  type StandOrientation,
-} from "./standOrientation";
-import { resolveRenderer, shouldMountGl } from "./rendererSelect";
-import {
-  TIER_LABEL,
-  TIER_PARAMS,
-  aircraftSizeFactor,
-  fpsGateAllows,
-  loadAircraftSize,
-  loadGroundSetting,
-  loadMotor,
-  loadQualitySetting,
-  loadTimeMode,
-  resolveTier,
-  saveAircraftSize,
-  saveGroundSetting,
-  saveMotor,
-  saveQualitySetting,
-  saveTimeMode,
-  type AircraftSizeSetting,
-  type GroundSetting,
-  type MotorSetting,
-  type QualitySetting,
-  type QualityTier,
-  type TierParams,
-  type TimeMode,
-} from "./quality";
+import { deriveStandOrientations, standPointKey, type StandOrientation } from "./standOrientation";
+import { TIER_LABEL, TIER_PARAMS, type QualityTier, type TierParams, type TimeMode } from "./quality";
 import {
   collectDeviceSignals,
   effectiveTierParams,
@@ -115,30 +60,8 @@ import {
   type AutoPerfState,
   type PerfStats,
 } from "./perfBudget";
-import { createLoungeFleet, type LoungeFleet } from "./lounges";
-import { offscreenPx } from "./viewCulling";
 import { formatServerHealth, type ServerHealth } from "./serverHealth";
-import {
-  PALETTES,
-  drawGroundLayer,
-  fillBackground,
-  hash2,
-  mulberry32,
-  pointInPolygon,
-  polyCentroid,
-  type Palette,
-  type SceneAirport,
-  type ToScreen,
-} from "./groundLayer";
-import { selectServiceRoads } from "./servicePlan";
-import {
-  ROAD_CLASS_MODELS,
-  VEHICLE_MODELS,
-  roadClassForIndex,
-  vehicleScaleForAircraft,
-  type RoadClass,
-  type VehicleModelSpec,
-} from "./vehicleModels";
+import { drawGroundLayer, hash2, mulberry32, pointInPolygon, polyCentroid, type SceneAirport } from "./groundLayer";
 import {
   loadMenuHiddenSaved,
   resolveInitialMenuHidden,
@@ -146,35 +69,13 @@ import {
   toggleMenuHidden,
   MOBILE_BREAKPOINT_PX,
 } from "./prefs";
-import {
-  DOUBLE_TAP_ZOOM_FACTOR,
-  GestureTracker,
-  clampScale,
-  pinchView,
-  twistDeltaDeg,
-  zoomAtPoint,
-} from "./gestures";
-import {
-  DEFAULT_ORBIT,
-  ORBIT_TILT_STEP,
-  applyAzimuthDelta,
-  applyTiltDelta,
-  effectiveOrbit,
-  isDefaultOrbit,
-  orbitFromDrag,
-  panDeltaOrbit,
-  resetOrbit,
-  rotateOrbitStep,
-  sanitizeOrbit,
-  zoomAtPointOrbit,
-  type OrbitState,
-} from "./gl/cameraOrbit";
+import { DOUBLE_TAP_ZOOM_FACTOR, GestureTracker, clampScale } from "./gestures";
+import { DEFAULT_ORBIT, panDeltaOrbit, zoomAtPointOrbit } from "./gl/cameraOrbit";
 import {
   buildSelectedInfo,
   sameSelectedInfo,
   type SelectedInfo,
 } from "./selectedInfo";
-
 
 const REGIONAL = "REGIONAL";
 const REGIONAL_ICAOS = ["KIAD", "KDCA"];
@@ -196,10 +97,6 @@ interface Track {
   render: MotionSample;
   departure: DepartureState;
   data: SourcedAircraft;
-  // Copia scratch de data con el rumbo y la altitud SUAVIZADOS del
-  // frame ya escritos: los pases de dibujo leen de aca sin asignar
-  // objetos por frame (se sincroniza con data en cada poll).
-  drawData: SourcedAircraft;
 }
 
 // Salida y puesta del sol (algoritmo NOAA simplificado), en minutos UTC.
@@ -258,98 +155,8 @@ function localTime(cfg: AirportConfig): string {
   }
 }
 
-// Eje de una pista: extremos del path, o el par mas lejano si es poligono.
-// Edificio extruido para el pase ordenado (oclusores, Fase 4): paredes
-// sombreadas y techo claro, misma paleta que la Fase 3 (de noche, la paleta
-// nocturna). La geometria viene precalculada (buildings.ts); aca solo se
-// transforma el poligono y se levantan las paredes.
-function drawBuildingExtruded(
-  ctx: CanvasRenderingContext2D,
-  b: PrecompBuilding,
-  toScreen: ToScreen,
-  view: ViewState,
-  pal: Palette,
-  night: boolean
-) {
-  const f = b.feature;
-  const ground = f.path.map(([x, y]) => toScreen(x, y));
-  const lift = b.heightM * view.scale * 0.9;
-  const roof = ground.map(([sx, sy]) => [sx, sy - lift] as [number, number]);
-  const [, centSy] = toScreen(b.cx, b.cy);
-  for (let i = 0; i + 1 < ground.length; i++) {
-    const midSy = (ground[i][1] + ground[i + 1][1]) / 2;
-    ctx.beginPath();
-    ctx.moveTo(ground[i][0], ground[i][1]);
-    ctx.lineTo(ground[i + 1][0], ground[i + 1][1]);
-    ctx.lineTo(roof[i + 1][0], roof[i + 1][1]);
-    ctx.lineTo(roof[i][0], roof[i][1]);
-    ctx.closePath();
-    ctx.fillStyle = midSy >= centSy - lift / 2 ? pal.wall : pal.wallDark;
-    ctx.fill();
-  }
-  ctx.beginPath();
-  roof.forEach(([sx, sy], i) => (i === 0 ? ctx.moveTo(sx, sy) : ctx.lineTo(sx, sy)));
-  ctx.closePath();
-  ctx.fillStyle = pal.roof;
-  ctx.fill();
-  ctx.strokeStyle = night ? "rgba(0,0,0,0.45)" : "rgba(61,71,83,0.4)";
-  ctx.lineWidth = 0.7;
-  ctx.stroke();
-}
-
-interface Car {
-  path: [number, number][];
-  cum: number[];
-  len: number;
-  dist: number;
-  speed: number;
-  dir: 1 | -1;
-  light: boolean;
-  // Fase 8.3: camioneta de servicio (blanca, mas grande, ida y vuelta
-  // en vez de dar la vuelta completa).
-  van?: boolean;
-  pingpong?: boolean;
-  // Fase 14: clase del trafico de rutas (sedan / SUV / bus), que
-  // define el contorno y el tamanio al dibujar.
-  cls?: RoadClass;
-}
-
-// Fase 14: contorno cenital de un vehiculo segun su modelo
-// (vehicleModels.ts), en el marco local ya rotado del canvas
-// (x = adelante, y = derecha), escalado por k px/m. Deja el path
-// listo para rellenar; la banda de ventanillas la pone quien dibuja
-// en las mismas coordenadas.
-function vehicleOutlinePath(
-  ctx: CanvasRenderingContext2D,
-  spec: VehicleModelSpec,
-  k: number
-): void {
-  const pts = spec.outline;
-  ctx.beginPath();
-  pts.forEach(([fx, ry], i) => {
-    if (i === 0) ctx.moveTo(fx * k, ry * k);
-    else ctx.lineTo(fx * k, ry * k);
-  });
-  ctx.closePath();
-}
-
-function carPosition(car: Car, distOverride?: number): { x: number; y: number; ang: number } {
-  // Fase 6: distOverride evita el spread {...car} por auto en cada frame
-  // que hacia el loop de dibujo para mirar unos metros mas adelante.
-  const d = Math.min(car.len - 0.01, Math.max(0, distOverride ?? car.dist));
-  let i = 0;
-  while (i < car.cum.length - 1 && car.cum[i + 1] < d) i++;
-  const segLen = Math.max(0.001, car.cum[i + 1] - car.cum[i]);
-  const k = (d - car.cum[i]) / segLen;
-  const [x1, y1] = car.path[i];
-  const [x2, y2] = car.path[i + 1];
-  return { x: x1 + (x2 - x1) * k, y: y1 + (y2 - y1) * k, ang: Math.atan2(y2 - y1, x2 - x1) };
-}
-
 export default function App() {
   const [tvMode, setTvMode] = useState(() => new URLSearchParams(location.search).get("tv") === "1");
-  // En la vista de tinta la TV usa el mismo WebGL que el resto.
-  const tv2d = tvMode && !INK;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [airports, setAirports] = useState<AirportConfig[]>([]);
   const [scene, setScene] = useState<string>("KIAD");
@@ -357,22 +164,14 @@ export default function App() {
   const [geoMap, setGeoMap] = useState<Record<string, Geometry>>({});
   const [nasrMap, setNasrMap] = useState<Record<string, NasrData | null>>({});
   const [liveMap, setLiveMap] = useState<Record<string, LiveData>>({});
-  const [search, setSearch] = useState("");
   const [selectedHex, setSelectedHex] = useState<string | null>(null);
   const [follow, setFollow] = useState(false);
-  const [showAbout, setShowAbout] = useState(false);
   const [mode, setMode] = useState<"auto" | "dia" | "noche">(DEMO ? DEMO_TIME : "auto");
-  const [tilt, setTilt] = useState(true);
   const [tick, setTick] = useState(0);
   const [taxiRoute, setTaxiRoute] = useState<TaxiRouteData | null>(null);
-  const [collection, setCollection] = useState<CollectionState>(() => (INK ? loadInkCollection() : loadCollection()));
-  const [showCollection, setShowCollection] = useState(false);
-  const [onlySpecials, setOnlySpecials] = useState(false);
+  const [collection, setCollection] = useState<CollectionState>(() => loadInkCollection());
   // Fase 5 (WebGL): estado del renderer 3D de la vista inclinada.
   const [glStatus, setGlStatus] = useState<"unknown" | "ready" | "failed">("unknown");
-  const [glNoteDismissed, setGlNoteDismissed] = useState(false);
-  // Fase 6: selectores de rendimiento y menu plegable, persistidos.
-  const [qualitySetting, setQualitySetting] = useState<QualitySetting>(() => (INK ? "auto" : loadQualitySetting()));
   // Fase 12.2: el modo automatico ahora es una maquina de estados con
   // escalon + nivel de alivio (perfBudget.nextAutoPerf). El escalon
   // inicial sale de las senales del dispositivo: una GPU debil
@@ -380,21 +179,13 @@ export default function App() {
   const [autoPerf, setAutoPerf] = useState<AutoPerfState>(() =>
     initialAutoPerf(initialAutoTier(collectDeviceSignals()))
   );
-  const autoTier = autoPerf.tier;
-  const [motor, setMotor] = useState<MotorSetting>(() => (INK ? "auto" : loadMotor()));
-  // Fase 8.3: tamano de dibujo de los aviones (Real/Grande/Extra),
-  // persistido; default Grande (1,35x) a pedido del usuario.
-  const [aircraftSizeSetting, setAircraftSizeSetting] = useState<AircraftSizeSetting>(() => loadAircraftSize());
-  const aircraftSizeFactorRef = useRef(1.35);
-  aircraftSizeFactorRef.current = INK ? 1 : aircraftSizeFactor(aircraftSizeSetting);
   // Fase 15: tiempo de reproduccion (real / con retraso de 60 s),
   // persistido. El buffer rodante de fixes corre SIEMPRE (el poll lo
   // alimenta en los dos modos), asi al pasar a retraso ya hay
   // historia acumulada; la profundidad vigente se publica a 1 Hz
   // para el readout del panel ("Retraso: NN s").
-  const [timeMode, setTimeMode] = useState<TimeMode>(() => {
+  const [timeMode] = useState<TimeMode>(() => {
     if (DEMO) return "real";
-    if (!INK) return loadTimeMode();
     return new URLSearchParams(location.search).get("tiempo") === "real" ? "real" : "retraso";
   });
   const timeModeRef = useRef<TimeMode>(timeMode);
@@ -402,27 +193,6 @@ export default function App() {
   const [delaySec, setDelaySec] = useState(0);
   const playbackRef = useRef<PlaybackBuffer | null>(null);
   if (!playbackRef.current) playbackRef.current = new PlaybackBuffer();
-  // Fase 12: modo de suelo (Detallado/Satelital), persistido. El gestor
-  // satelital vive en un ref: compone los canvas de foto por placa y
-  // avisa cuando un set de tiles se completa (satEpoch sube y el
-  // renderer reconstruye el suelo con la foto) o cuando una placa cae
-  // (satNotice en el panel y esa placa vuelve a Detallado).
-  const [groundSetting, setGroundSetting] = useState<GroundSetting>(() => (INK ? "detallado" : loadGroundSetting()));
-  const groundSettingRef = useRef<GroundSetting>(groundSetting);
-  groundSettingRef.current = groundSetting;
-  const [satEpoch, setSatEpoch] = useState(0);
-  const satEpochRef = useRef(0);
-  satEpochRef.current = satEpoch;
-  const [satNotice, setSatNotice] = useState<string | null>(null);
-  const satMgrRef = useRef<SatGroundManager | null>(null);
-  if (!satMgrRef.current) {
-    const mgr = new SatGroundManager();
-    mgr.onChange = () => setSatEpoch((e) => e + 1);
-    mgr.onPlateFailed = (icao) => {
-      setSatNotice(`Satelital no disponible en ${icao}: se usa el suelo Detallado.`);
-    };
-    satMgrRef.current = mgr;
-  }
   // Fase 7: en movil sin preferencia guardada el menu arranca oculto
   // (el panel fijo se comia la pantalla del celular). La preferencia
   // guardada manda siempre; el default movil no se persiste hasta que
@@ -439,7 +209,6 @@ export default function App() {
     }
     return resolveInitialMenuHidden(loadMenuHiddenSaved(), w, coarse);
   });
-  const [fps, setFps] = useState(0);
   // Fase 12.2: detalle de rendimiento (tiempo de frame, DPR y, en
   // WebGL, draw calls/triangulos/memoria de renderer.info). Se
   // publica a 1 Hz junto con el FPS, nunca por frame.
@@ -553,7 +322,7 @@ export default function App() {
       owners.push(t);
     }
     if (items.length < 2) return;
-    enforceGroundSeparation(items, aircraftSizeFactorRef.current);
+    enforceGroundSeparation(items, 1);
     for (let i = 0; i < items.length; i++) {
       owners[i].render.x = items[i].x;
       owners[i].render.y = items[i].y;
@@ -622,57 +391,18 @@ export default function App() {
   };
   const nightRef = useRef(false);
   const routeRef = useRef<TaxiRouteData | null>(null);
-  const lightsRef = useRef<AirfieldLight[]>([]);
-  const searchRef = useRef("");
-  const tiltRef = useRef(true);
-  const focusRef = useRef("KIAD");
   const sceneRef = useRef("KIAD");
   const liveMapRef = useRef<Record<string, LiveData>>({});
-  const lastInteractRef = useRef(0);
   const fittedForRef = useRef<string | null>(null);
-  const carsRef = useRef<Car[]>([]);
-  const carsKeyRef = useRef("");
-  // Fase 8.3: camionetas de servicio 2D y flota de mobile lounges de
-  // IAD (la misma maquina de estados pura que usa el WebGL).
-  const serviceVansRef = useRef<Car[]>([]);
-  const loungeFleetRef = useRef<LoungeFleet | null>(null);
-  const loungeFleetKeyRef = useRef("");
-  const loungeErrorRef = useRef(false);
-  const staticRef = useRef<{
-    canvas: HTMLCanvasElement;
-    key: string;
-    view: ViewState;
-  } | null>(null);
-  const vignetteRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
-  // Anclas en pantalla de los aviones tal como se dibujaron (con realce):
-  // el hit-testing usa esto, no la posicion de suelo.
-  const anchorsRef = useRef<Map<string, [number, number]>>(new Map());
   // Fase 6: calidad efectiva (escalon resuelto) leida por los loops sin
   // pasar por React; medidor de FPS y ventana del modo automatico.
-  const resolvedTier: QualityTier = resolveTier(qualitySetting, autoTier);
-  // Fase 12.2: los parametros efectivos suman el nivel de alivio SOLO
-  // en modo automatico; con un escalon manual la eleccion del usuario
-  // manda y el alivio no se aplica.
-  const reliefLevel = qualitySetting === "auto" ? autoPerf.level : 0;
+  const resolvedTier: QualityTier = autoPerf.tier;
   const qualityRef = useRef<TierParams>(TIER_PARAMS.media);
-  qualityRef.current = effectiveTierParams(resolvedTier, reliefLevel);
+  qualityRef.current = effectiveTierParams(resolvedTier, autoPerf.level);
   const autoPerfRef = useRef<AutoPerfState>(autoPerf);
   autoPerfRef.current = autoPerf;
   const resolvedTierRef = useRef<QualityTier>(resolvedTier);
   resolvedTierRef.current = resolvedTier;
-  // Fase 12.2: la cache de imagenes satelitales decodificadas sigue al
-  // escalon (Alta 1600 desde la Fase 17, Media 600, Baja 300). El
-  // modo Satelital no precarga nada fuera de lo pedido: las
-  // composiciones piden solo los tiles de la extension/region
-  // visible (ver satGround.ts), y en Baja los tiles de detalle GL
-  // estan apagados por el propio escalon (groundTileCap 0): queda
-  // solo la base.
-  useEffect(() => {
-    const cap = resolvedTier === "alta" ? 1600 : resolvedTier === "media" ? 600 : 300;
-    satMgrRef.current?.setImageCap(cap);
-  }, [resolvedTier]);
-  const qualitySettingRef = useRef<QualitySetting>(qualitySetting);
-  qualitySettingRef.current = qualitySetting;
   const fpsCountRef = useRef(0);
   // Fase 12.2: suma de duraciones de frame (ms) del mismo periodo que
   // fpsCountRef: el cociente es el tiempo de frame medio del readout.
@@ -694,29 +424,9 @@ export default function App() {
   selectedRef.current = selectedHex;
   followRef.current = follow;
   routeRef.current = taxiRoute;
-  searchRef.current = search;
-  tiltRef.current = tilt;
-  focusRef.current = focus;
   sceneRef.current = scene;
   liveMapRef.current = liveMap;
-  viewRef.current.tilt = tilt;
 
-  // Persistencia de los selectores y del menu (Fase 6).
-  useEffect(() => { if (!INK) saveQualitySetting(qualitySetting); }, [qualitySetting]);
-  useEffect(() => { if (!INK) saveMotor(motor); }, [motor]);
-  useEffect(() => { if (!INK) saveAircraftSize(aircraftSizeSetting); }, [aircraftSizeSetting]);
-  useEffect(() => { if (!INK) saveGroundSetting(groundSetting); }, [groundSetting]);
-  useEffect(() => { if (!DEMO && !INK) saveTimeMode(timeMode); }, [timeMode]);
-  // Fase 12: el aviso de caida a Detallado es breve (se va solo) y los
-  // fallos satelitales se reintentan al cambiar de escena/aeropuerto.
-  useEffect(() => {
-    if (!satNotice) return;
-    const id = setTimeout(() => setSatNotice(null), 8000);
-    return () => clearTimeout(id);
-  }, [satNotice]);
-  useEffect(() => {
-    satMgrRef.current?.resetFailures();
-  }, [scene]);
   // Fase 7: la primera pasada no guarda: persistir el default movil
   // (menu oculto) convertiria un default en "preferencia elegida" y se
   // heredaria en el escritorio. Solo se guarda cuando el usuario toca
@@ -730,74 +440,13 @@ export default function App() {
     saveMenuHidden(menuHidden);
   }, [menuHidden]);
 
-  // Fase 5 (WebGL): la vista inclinada la dibuja el renderer 3D
-  // (GlView) cuando esta disponible; la TV sigue en el motor 2D.
-  // Fase 11: la Regional inclinada tambien es WebGL (dos placas).
-  // Fase 20: la cenital tambien es WebGL (misma escena desde arriba);
-  // el 2D queda para Motor clasico, TV y fallback.
-  // glActiveRef decide por frame quien dibuja y que anclas se usan
-  // para picking y coleccion.
-  // Fase 6: el selector Motor manda: "2d" ni monta GlView; "auto"/"gl"
-  // montan y si WebGL falla se cae al 2D con el aviso de siempre.
-  // Fix Fase 6.1: la decision sale de la funcion pura de rendererSelect
-  // (shouldMountGl / resolveRenderer, testeada sobre toda la matriz).
-  // glActiveRef ya NO se escribe durante el render: escribir refs en el
-  // render dejaba valores de pasadas descartadas por React, y con el ref
-  // clavado en true el loop 2D hacia early-return para siempre al pasar
-  // a cenital (pantalla en blanco y congelada en la Pi). El ref solo se
-  // escribe desde el efecto de abajo (post-confirmacion) y desde el
-  // cleanup de desmontaje de GlView (onGlUnmount), y glStatus vuelve a
-  // "unknown" al desmontar: un montaje nuevo nunca hereda un "ready"
-  // viejo de un renderer que ya no existe.
-  const glEnabled = shouldMountGl({ tilt, scene, regionalScene: REGIONAL, tvMode: tv2d, motor });
+  // El mapa lo dibuja siempre el WebGL; esto dice si ya hay renderer vivo.
   const glActiveRef = useRef(false);
-  useEffect(() => {
-    glActiveRef.current =
-      resolveRenderer({ tilt, scene, regionalScene: REGIONAL, tvMode: tv2d, motor, glReady: glStatus === "ready" }) === "gl";
-  }, [tilt, scene, motor, tv2d, glStatus]);
+  useEffect(() => { glActiveRef.current = glStatus === "ready"; }, [glStatus]);
   const onGlUnmount = useCallback(() => {
     glActiveRef.current = false;
     setGlStatus("unknown");
   }, []);
-  // Fix Fase 6.1: al cambiar vista/escena/motor, el proximo frame 2D se
-  // dibuja SIEMPRE (sin esperar la compuerta de FPS) y las caches de
-  // capa estatica y vineta se invalidan: ningun cambio de modo puede
-  // dejar en pantalla el frame del renderer anterior.
-  const forceDrawRef = useRef(true);
-  useEffect(() => {
-    forceDrawRef.current = true;
-    staticRef.current = null;
-    vignetteRef.current = null;
-  }, [tilt, scene, motor]);
-  // Fase 9: orbita de la camara libre WebGL (acimut e inclinacion). Es
-  // estado de SESION: vive en un ref (el renderer GL lo lee por frame
-  // via el bridge) y una copia en estado React solo para pintar la
-  // brujula, sincronizada con throttle durante los gestos y al instante
-  // en acciones discretas (botones, teclas, reset). NO se persiste:
-  // cambiar de ESCENA vuelve al default (norte arriba, factor 0,55),
-  // que es la vista clasica de siempre. El motor 2D ignora la orbita
-  // por completo. Fase 20: la cenital WebGL tambien la ignora (usa la
-  // sintetica), pero no la resetea: sobrevive al viaje de ida y vuelta
-  // entre vistas (ver onTiltChange).
-  const orbitRef = useRef<OrbitState>({ ...DEFAULT_ORBIT });
-  const [orbitUi, setOrbitUi] = useState<OrbitState>({ ...DEFAULT_ORBIT });
-  const orbitSyncRef = useRef(0);
-  const applyOrbit = useCallback((next: OrbitState, forceSync = false) => {
-    // Tinta: la camara es fija, ningun gesto la gira.
-    if (INK) return;
-    const clean = sanitizeOrbit(next);
-    orbitRef.current = clean;
-    const now = performance.now();
-    if (forceSync || now - orbitSyncRef.current > 120) {
-      orbitSyncRef.current = now;
-      setOrbitUi((prev) =>
-        prev.azimuthDeg === clean.azimuthDeg && prev.tiltFactor === clean.tiltFactor ? prev : clean
-      );
-    }
-  }, []);
-  const resetOrbitView = useCallback(() => {
-    applyOrbit(resetOrbit(), true);
-  }, [applyOrbit]);
   // Fase 6: el snapshot para el renderer GL reutiliza el array y los
   // objetos por hex (pool). Antes se creaban un array y un objeto nuevos
   // por avion en CADA frame: basura constante para el GC de la Pi.
@@ -884,7 +533,7 @@ export default function App() {
       // Fase 19: en pushback el renderer no ancla al stand y el
       // remolcador queda enganchado (vehicles.ts).
       s.pushback = smp.pushback;
-      if (INK && !s.pushback) snapToTaxi(s, snapDt);
+      if (!s.pushback) snapToTaxi(s, snapDt);
       out.push(s);
       seenHex.add(a.hex);
     }
@@ -893,10 +542,6 @@ export default function App() {
     }
     return out;
   };
-  // Fase 12.1 (R4): zonas anti-fantasma de una placa en su marco
-  // LOCAL (las features de la escena ya llevan el offset aplicado:
-  // se deriva en el marco de la escena y se traslada restando el
-  // offset). Memo por aeropuerto: la geometria no cambia en sesion.
   // Fase 12.1: orientaciones de stand derivadas por escena (cache
   // por identidad de features) y rumbo DIBUJADO suavizado de los
   // estacionados (el avion gira hacia el rumbo de la puerta en unos
@@ -910,49 +555,6 @@ export default function App() {
     }
     return table;
   };
-  const parkedHeadingRef = useRef(new Map<string, number>());
-  const ghostZonesCacheRef = useRef(new Map<string, WorldPolygon[]>());
-  const muteZonesFor = (ap: SceneAirport): WorldPolygon[] => {
-    let zones = ghostZonesCacheRef.current.get(ap.icao);
-    if (!zones) {
-      zones = ghostMuteZones(ap.features).map((poly) =>
-        poly.map(([x, y]) => [x - ap.offset[0], y - ap.offset[1]] as [number, number])
-      );
-      ghostZonesCacheRef.current.set(ap.icao, zones);
-    }
-    return zones;
-  };
-  // Fase 12: placa satelital de una extension pedida por el renderer
-  // (la base de cada placa se pide con SU extension de suelo: se busca
-  // la placa cuya extension coincide) o de una region de detalle (la
-  // placa cuya extension contiene el centro del rectangulo).
-  const satPlateForExtent = (extent: GroundExtent): SatPlateInfo | null => {
-    for (const ap of sceneAirportsRef.current) {
-      if (!ap.cfg) continue;
-      const ext = groundExtent(ap.features);
-      if (!ext) continue;
-      if (
-        Math.abs(ext.minX - extent.minX) < 1 && Math.abs(ext.maxX - extent.maxX) < 1 &&
-        Math.abs(ext.minY - extent.minY) < 1 && Math.abs(ext.maxY - extent.maxY) < 1
-      ) {
-        return { icao: ap.icao, origin: { lat: ap.cfg.lat, lon: ap.cfg.lon }, offset: ap.offset, muteZones: muteZonesFor(ap) };
-      }
-    }
-    return null;
-  };
-  const satPlateForRegion = (rect: GroundExtent): SatPlateInfo | null => {
-    const cx = (rect.minX + rect.maxX) / 2;
-    const cy = (rect.minY + rect.maxY) / 2;
-    for (const ap of sceneAirportsRef.current) {
-      if (!ap.cfg) continue;
-      const ext = groundExtent(ap.features);
-      if (!ext) continue;
-      if (cx >= ext.minX && cx <= ext.maxX && cy >= ext.minY && cy <= ext.maxY) {
-        return { icao: ap.icao, origin: { lat: ap.cfg.lat, lon: ap.cfg.lon }, offset: ap.offset, muteZones: muteZonesFor(ap) };
-      }
-    }
-    return null;
-  };
   const glBridgeRef = useRef<GlBridge | null>(null);
   if (!glBridgeRef.current) {
     glBridgeRef.current = {
@@ -960,11 +562,6 @@ export default function App() {
       previews: new Set(),
       getView: () => viewRef.current,
       getNight: () => nightRef.current,
-      // Fase 12: modo de suelo y sello de frescura satelital. El sello
-      // entra en la firma de escena del renderer: cambiar el ajuste o
-      // que se complete un set de tiles reconstruye el suelo una vez.
-      getGroundMode: () => groundSettingRef.current,
-      getGroundStamp: () => `${groundSettingRef.current}|${satEpochRef.current}`,
       // Fase 11: la escena como placas (1 en vista simple, 2 en
       // Regional), todo en el marco comun. Los stands en vivo se
       // trasladan con el offset de su placa (offsetStands, puro) con
@@ -994,14 +591,9 @@ export default function App() {
       getRoute: () => (routeOnRef.current && selectedRef.current ? routeRef.current?.points ?? null : null),
       // Fase 6: calidad vigente y medidor de FPS para el renderer GL.
       getQuality: () => qualityRef.current,
-      getAircraftSizeFactor: () => aircraftSizeFactorRef.current,
-      // Fase 9: la orbita vive en App (ref de sesion); el renderer la
-      // sanea al leerla, asi que aca alcanza con entregarla tal cual.
-      getOrbit: () => orbitRef.current,
-      // Fase 20: la cenital en WebGL se entera por aca (vista cenital
-      // = tilt en false): el renderer pasa su camara a la vertical
-      // norte-arriba y apaga el shadow map.
-      getTopDown: () => !tiltRef.current,
+      getAircraftSizeFactor: () => 1,
+      getOrbit: () => DEFAULT_ORBIT,
+      getTopDown: () => false,
       onFrame: (frameMs: number) => frameTickRef.current(frameMs),
       pick: null,
       getPerfStats: null,
@@ -1014,17 +606,6 @@ export default function App() {
       renderGroundCanvas: (night: boolean, extent: GroundExtent, maxPx?: number) => {
         const airportsNow = sceneAirportsRef.current;
         if (!airportsNow.length) return null;
-        // Fase 12 (Satelital): si la foto de esta placa ya esta
-        // compuesta, es la base; si todavia no (o la placa cayo), se
-        // devuelve el procedural y el sello reconstruye cuando llegue.
-        if (groundSettingRef.current === "satelital") {
-          const mgr = satMgrRef.current;
-          const plate = satPlateForExtent(extent);
-          if (mgr && plate && !mgr.isFailed(plate.icao)) {
-            const sat = mgr.composeBase(plate, extent, maxPx ?? qualityRef.current.groundTextureMaxPx, night);
-            if (sat) return sat;
-          }
-        }
         const plan = texturePlan(extent, maxPx ?? qualityRef.current.groundTextureMaxPx);
         const c = document.createElement("canvas");
         c.width = plan.widthPx;
@@ -1053,17 +634,6 @@ export default function App() {
       renderGroundCanvasRegion: (night: boolean, rect: GroundExtent, ppm: number) => {
         const airportsNow = sceneAirportsRef.current;
         if (!airportsNow.length) return null;
-        // Fase 12 (Satelital): la region se compone de la foto a zoom
-        // de detalle. Si los tiles todavia no llegaron se devuelve
-        // null y el renderer reintenta (no se hornea el procedural en
-        // un tile que despues quedaria distinto a sus vecinos).
-        if (groundSettingRef.current === "satelital") {
-          const mgr = satMgrRef.current;
-          const plate = satPlateForRegion(rect);
-          if (mgr && plate && !mgr.isFailed(plate.icao)) {
-            return mgr.composeRegion(plate, rect, ppm, night);
-          }
-        }
         const widthPx = Math.max(1, Math.round((rect.maxX - rect.minX) * ppm));
         const heightPx = Math.max(1, Math.round((rect.maxY - rect.minY) * ppm));
         const c = document.createElement("canvas");
@@ -1135,7 +705,6 @@ export default function App() {
         fpsCountRef.current = 0;
         const msSum = frameMsSumRef.current;
         frameMsSumRef.current = 0;
-        setFps((prev) => (prev === frames ? prev : frames));
         // Fase 15: profundidad del retraso a 1 Hz para el panel
         // (mientras el buffer se llena muestra los segundos reales).
         if (timeModeRef.current === "retraso" && playbackRef.current) {
@@ -1152,7 +721,7 @@ export default function App() {
             fps: frames,
             frameMs: frames > 0 ? msSum / frames : 0,
             tier: resolvedTierRef.current,
-            reliefLevel: qualitySettingRef.current === "auto" ? autoPerfRef.current.level : 0,
+            reliefLevel: autoPerfRef.current.level,
             dpr: gl?.dpr ?? Math.min(window.devicePixelRatio || 1, eff.pixelRatioCap),
             drawCalls: gl?.drawCalls ?? null,
             triangles: gl?.triangles ?? null,
@@ -1166,10 +735,6 @@ export default function App() {
           });
         } catch {
           // el detalle es opcional: el FPS ya quedo publicado
-        }
-        if (qualitySettingRef.current !== "auto") {
-          fpsWindowRef.current = [];
-          return;
         }
         const win = fpsWindowRef.current;
         win.push(frames);
@@ -1286,16 +851,6 @@ export default function App() {
   const sceneAirportsRef = useRef<SceneAirport[]>([]);
   sceneAirportsRef.current = sceneAirports;
 
-  // Edificios de la escena con la extrusion precalculada (Fase 4): se
-  // recalcula solo cuando cambia la geometria de la escena.
-  const sceneBuildings = useMemo<PrecompBuilding[]>(() => {
-    const out: PrecompBuilding[] = [];
-    for (const ap of sceneAirports) out.push(...precomputeBuildings(ap.features));
-    return out;
-  }, [sceneAirports]);
-  const sceneBuildingsRef = useRef<PrecompBuilding[]>([]);
-  sceneBuildingsRef.current = sceneBuildings;
-
   // Placas de la escena para el renderer WebGL (Fase 11): por
   // aeropuerto, sus features (ya en el marco comun), sus edificios
   // precalculados y sus luces (la misma lista por aeropuerto que el
@@ -1334,35 +889,31 @@ export default function App() {
     if (!ready || !sceneAirports.length) return;
     // Tinta: el encuadre son las pistas (la geometria trae contexto lejano).
     const rect = fitRectForFeatures(
-      sceneAirports.flatMap((ap) => (INK ? ap.features.filter((f) => f.kind === "runway") : ap.features))
+      sceneAirports.flatMap((ap) => ap.features.filter((f) => f.kind === "runway"))
     );
     if (!rect) return;
     viewRef.current = fitViewForRect(
       rect,
       window.innerWidth,
       window.innerHeight,
-      tiltRef.current
+      true
     );
-    if (INK) {
-      // El mapa se ve girado: se encuadra la caja girada y con la
-      // compresion vertical de la camara fija.
-      const a = (DEFAULT_ORBIT.azimuthDeg * Math.PI) / 180;
-      const w = (rect.maxX - rect.minX) * 1.1, h = (rect.maxY - rect.minY) * 1.1;
-      // En pantallas anchas la tarjeta ocupa la izquierda.
-      const card = window.innerWidth > MOBILE_BREAKPOINT_PX && !tvMode ? 284 : 0;
-      const v = viewRef.current;
-      v.scale = clampScale(Math.min(
-        (window.innerWidth - card) / (w * Math.cos(a) + h * Math.sin(a)),
-        window.innerHeight / ((w * Math.sin(a) + h * Math.cos(a)) * DEFAULT_ORBIT.tiltFactor)
-      ));
-      const d = panDeltaOrbit(card / 2, 0, v, DEFAULT_ORBIT);
-      v.cx -= d.dx;
-      v.cy -= d.dy;
-    }
+    // El mapa se ve girado: se encuadra la caja girada y con la
+    // compresion vertical de la camara fija.
+    const a = (DEFAULT_ORBIT.azimuthDeg * Math.PI) / 180;
+    const w = (rect.maxX - rect.minX) * 1.1, h = (rect.maxY - rect.minY) * 1.1;
+    // En pantallas anchas la tarjeta ocupa la izquierda.
+    const card = window.innerWidth > MOBILE_BREAKPOINT_PX && !tvMode ? 284 : 0;
+    const v = viewRef.current;
+    v.scale = clampScale(Math.min(
+      (window.innerWidth - card) / (w * Math.cos(a) + h * Math.sin(a)),
+      window.innerHeight / ((w * Math.sin(a) + h * Math.cos(a)) * DEFAULT_ORBIT.tiltFactor)
+    ));
+    const d = panDeltaOrbit(card / 2, 0, v, DEFAULT_ORBIT);
+    v.cx -= d.dx;
+    v.cy -= d.dy;
     if (DEMO_VIEW) Object.assign(viewRef.current, DEMO_VIEW);
     fittedForRef.current = scene;
-    lastInteractRef.current = 0;
-    staticRef.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, geoMap, sceneAirports]);
 
@@ -1385,7 +936,7 @@ export default function App() {
   // No alcanza con que el avion este en el feed ADS-B fuera de pantalla.
   useEffect(() => {
     // Los aviones de la demo son inventados: no cuentan.
-    if (tvMode || (INK && DEMO)) return;
+    if (tvMode || DEMO) return;
     const id = setInterval(() => {
       const view = viewRef.current;
       const W = window.innerWidth, H = window.innerHeight;
@@ -1397,34 +948,22 @@ export default function App() {
         if (!isSeenCandidate({ effScale: eff, sx, sy, W, H })) return;
         const liv = resolveLivery(a.callsign, a.reg);
         if (liv.id === "PLAIN") return;
-        const id = INK ? collectionId(liv, a.type) : liv.id;
+        const id = collectionId(liv, a.type);
         const last = seenCountedRef.current.get(id) ?? 0;
         if (state[id] && nowMs - last < 10 * 60 * 1000) return;
         seenCountedRef.current.set(id, nowMs);
         state = markSeen(state, id, a.reg, new Date().toISOString()).state;
         changed = true;
       };
-      if (glActiveRef.current && glBridgeRef.current) {
-        // Fase 5: en WebGL la posicion en pantalla sale de las anclas
-        // proyectadas por el renderer 3D; la regla (isSeenCandidate) es
-        // la misma de la Fase 4.
-        for (const [hex, [sx, sy]] of glBridgeRef.current.anchors) {
-          const t = tracksRef.current.get(hex);
-          if (t) consider(t.data, sx, sy);
-        }
-      } else {
-        for (const t of tracksRef.current.values()) {
-          const a = t.data;
-          const smp = sampleTrack(t, nowMs);
-          if (!smp.valid) continue; // Fase 15: fuera del reloj corrido
-          const [gx, gy] = worldToScreen(smp.x, smp.y, view, W, H);
-          const raise = view.tilt ? altitudeRaisePx(smp.altFt ?? a.altFt, timeModeRef.current === "retraso" ? smp.ground : a.ground) : 0;
-          consider(a, gx, gy - raise);
-        }
+      // La posicion en pantalla sale de las anclas proyectadas por el
+      // renderer 3D; la regla (isSeenCandidate) es la de la Fase 4.
+      for (const [hex, [sx, sy]] of glBridgeRef.current?.anchors ?? []) {
+        const t = tracksRef.current.get(hex);
+        if (t) consider(t.data, sx, sy);
       }
       if (changed) {
         setCollection(state);
-        saveCollection(state, undefined, INK ? COLLECTION_V2_KEY : undefined);
+        saveCollection(state, undefined, COLLECTION_V2_KEY);
       }
     }, 1500);
     return () => clearInterval(id);
@@ -1480,7 +1019,6 @@ export default function App() {
         if (t) {
           motionOnFix(t.motion, fix, now);
           t.data = a;
-          Object.assign(t.drawData, a);
         } else {
           const motion = createMotionState();
           motionOnFix(motion, fix, now);
@@ -1489,7 +1027,6 @@ export default function App() {
             render: createMotionSample(),
             departure: createDepartureState(),
             data: a,
-            drawData: { ...a },
           });
         }
       }
@@ -1610,22 +1147,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.hex, selected?.ground, selected?.stand, selectedCtxIcao, departingKey]);
 
-  // Luces del aerodromo precalculadas por aeropuerto de la escena
-  // (Fase 10): el sistema estandar completo por cabecera vive en
-  // airfieldLights.ts (borde con zona amarilla, umbrales, centerline
-  // con zonas rojas, TDZ, ALS con rabbit, PAPI y taxiways con nombre).
-  // La misma lista alimenta el motor 2D y el WebGL.
-  const lights = useMemo(() => {
-    const pts: AirfieldLight[] = [];
-    for (const ap of sceneAirports) {
-      const geo = geoMap[ap.icao];
-      if (!geo) continue;
-      pts.push(...buildAirfieldLights(geo.features, nasrMap[ap.icao] ?? null, ap.offset));
-    }
-    return pts;
-  }, [sceneAirports, nasrMap, geoMap]);
-  lightsRef.current = lights;
-
   // Arboles procedurales: puntos deterministas dentro de poligonos de bosque
   // y pasto (semilla por centroide, sin parpadeo entre cargas).
   const trees = useMemo(() => {
@@ -1663,693 +1184,36 @@ export default function App() {
   const treesRef = useRef<typeof trees>([]);
   treesRef.current = trees;
 
-  // Autos animados sobre las rutas mas largas de la escena
+  // Camara que se mueve sola: modo TV y seguir.
   useEffect(() => {
-    const key = scene + ":" + sceneAirports.map((a) => a.features.length).join(",");
-    if (carsKeyRef.current === key) return;
-    carsKeyRef.current = key;
-    const roads: { path: [number, number][]; cum: number[]; len: number }[] = [];
-    for (const ap of sceneAirports) {
-      for (const f of ap.features) {
-        if (f.kind !== "road" || f.path.length < 2) continue;
-        const cum = [0];
-        for (let i = 1; i < f.path.length; i++) {
-          cum.push(cum[i - 1] + Math.hypot(f.path[i][0] - f.path[i - 1][0], f.path[i][1] - f.path[i - 1][1]));
-        }
-        const len = cum[cum.length - 1];
-        if (len > 700) roads.push({ path: f.path, cum, len });
-      }
-    }
-    roads.sort((a, b) => b.len - a.len);
-    const top = roads.slice(0, 14);
-    const rnd = mulberry32(hash2(top.length, scene.length * 31));
-    const cars: Car[] = [];
-    for (let i = 0; i < 40 && top.length; i++) {
-      const road = top[i % top.length];
-      cars.push({
-        path: road.path, cum: road.cum, len: road.len,
-        dist: rnd() * road.len,
-        speed: 9 + rnd() * 13,
-        dir: i % 2 === 0 ? 1 : -1,
-        light: i % 3 !== 0,
-        cls: roadClassForIndex(i),
-      });
-    }
-    carsRef.current = cars;
-    // Fase 8.3: camionetas de servicio en las vias de plataforma junto
-    // a las terminales (solo escenas de un aeropuerto; en Regional las
-    // rutas no llevan el offset aplicado y se omiten). Blancas, mas
-    // lentas, ida y vuelta sobre la misma via.
-    const vans: Car[] = [];
-    if (scene !== REGIONAL) {
-      const ap = sceneAirports.find((a) => a.icao === scene) ?? sceneAirports[0];
-      if (ap) {
-        const parkingPts = ap.features
-          .filter((f) => f.kind === "parking_position" && f.path.length)
-          .map((f) => ({ x: f.path[0][0], y: f.path[0][1] }));
-        const serviceRoads = selectServiceRoads(ap.features, parkingPts, 6);
-        for (let i = 0; i < 5 && serviceRoads.length; i++) {
-          const road = serviceRoads[i % serviceRoads.length];
-          vans.push({
-            path: road.path, cum: road.cum, len: road.len,
-            dist: road.len * ((i * 0.37 + 0.11) % 1),
-            speed: 6.5 * (0.85 + (i % 3) * 0.15),
-            dir: i % 2 === 0 ? 1 : -1,
-            light: true,
-            van: true,
-            pingpong: true,
-          });
-        }
-      }
-    }
-    serviceVansRef.current = vans;
-  }, [scene, sceneAirports]);
-
-  // Loop de dibujo
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d")!;
     let raf = 0;
-    let lastFrame = performance.now();
-    let lastDraw = 0;
-    // Fix Fase 6.1: ultimo frame 2D completado sin excepciones y ultimo
-    // aviso de error (para el watchdog y no inundar la consola).
-    let lastOkAt = 0;
-    let lastErrLogAt = 0;
-
-    const renderGround = (view: ViewState, W: number, H: number, dpr: number, key: string, flatBuildings: boolean) => {
-      const off = document.createElement("canvas");
-      off.width = Math.max(1, Math.round(W * dpr));
-      off.height = Math.max(1, Math.round(H * dpr));
-      const octx = off.getContext("2d")!;
-      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawGroundLayer(octx, sceneAirportsRef.current, treesRef.current, view, W, H, nightRef.current, flatBuildings);
-      staticRef.current = { canvas: off, key, view: { ...view } };
-      return off;
-    };
-
-    const draw = () => {
-      raf = requestAnimationFrame(draw);
-      const nowMs = performance.now();
-      const dt = Math.min(0.1, (nowMs - lastFrame) / 1000);
-      lastFrame = nowMs;
-      // Fase 6: el pixelRatio del canvas 2D tambien respeta el tope del
-      // escalon de calidad.
-      const qual = qualityRef.current;
-      const dpr = Math.min(window.devicePixelRatio || 1, qual.pixelRatioCap);
-      const W = window.innerWidth, H = window.innerHeight;
-      // Fase 6 (fix): la comparacion va redondeada. Sin redondear, con un
-      // devicePixelRatio fraccionario (1.25/1.5) W*dpr nunca igualaba al
-      // entero truncado de canvas.width y la cache estatica y la vineta
-      // se invalidaban EN CADA FRAME: la capa de suelo se re-renderizaba
-      // completa a 60 fps.
-      if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
-        canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
-        staticRef.current = null;
-        vignetteRef.current = null;
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const isNight = nightRef.current;
-      const view = viewRef.current;
-      const tiltF = view.tilt ? TILT_FACTOR : 1;
-      const now = nowMs;
-
-      // Modo TV / seguir: centrar en el avion elegido
-      let followHex: string | null = null;
-      if (tvMode && INK) {
+    const step = () => {
+      raf = requestAnimationFrame(step);
+      const now = performance.now();
+      if (tvMode) {
         stepTvRef.current(now);
-      } else if (tvMode) {
-        if (!tvRef.current.hex || now - tvRef.current.since > 45000 || !tracksRef.current.has(tvRef.current.hex)) {
-          // Fase 12.2: la lista de aviones en el aire solo se arma al
-          // elegir (antes se filtraba el mapa entero en CADA frame).
-          const air = [...tracksRef.current.values()].filter((t) => !t.data.ground);
-          const pick = air[Math.floor(Math.random() * Math.max(air.length, 1))];
-          tvRef.current = { hex: pick?.data.hex ?? null, since: now, checked: 0, from: null };
-        }
-        followHex = tvRef.current.hex;
-        if (view.scale < 0.35) view.scale = 0.35;
-      } else if (followRef.current) {
-        followHex = selectedRef.current;
+        return;
       }
-      if (followHex) {
-        const t = tracksRef.current.get(followHex);
-        if (t) {
-          const smp = sampleTrack(t, now);
-          view.cx = smp.x;
-          view.cy = smp.y;
-          if (INK && !tvMode && W <= MOBILE_BREAKPOINT_PX) {
-            // En el celular la hoja tapa la mitad de abajo.
-            const d = panDeltaOrbit(0, -0.26 * H, view, effectiveOrbit(orbitRef.current, false));
-            view.cx -= d.dx;
-            view.cy -= d.dy;
-          }
-        }
-      }
-
-      // Fase 5: con el renderer WebGL activo, este loop solo mantiene el
-      // centrado de seguir/TV sobre viewRef (estado compartido con GL) y
-      // no dibuja el canvas 2D, que queda tapado por el canvas GL. El
-      // watchdog de abajo no corre en este modo: lastOkAt se refresca
-      // para que al volver al 2D no dispare un reseteo espurio.
-      if (glActiveRef.current) { lastOkAt = nowMs; return; }
-
-      // Fix Fase 6.1: watchdog del motor 2D. Si ningun frame 2D se
-      // completo en mas de 2 s (una excepcion persistente en un pase, una
-      // cache trabada), se invalidan la capa estatica y la vineta y se
-      // fuerza un re-render completo en el proximo frame: el canvas 2D
-      // nunca puede quedar en blanco de forma permanente.
-      if (lastOkAt > 0 && nowMs - lastOkAt > 2000) {
-        staticRef.current = null;
-        vignetteRef.current = null;
-        forceDrawRef.current = true;
-        lastOkAt = nowMs;
-        console.warn("[Aeropuertitos] Watchdog 2D: 2 s sin frames completos, se resetea la capa estatica.");
-      }
-
-      // Fase 6: tope de FPS del escalon de calidad para el dibujo 2D (el
-      // centrado de arriba corre siempre; lo caro, que es dibujar, se
-      // saltea los frames sobrantes). El frame dibujado cuenta para el
-      // medidor de FPS.
-      // Fix Fase 6.1: la compuerta es la funcion pura fpsGateAllows (el
-      // primer frame siempre dibuja) y tras un cambio de vista, escena o
-      // motor el primer frame se fuerza sin esperar la compuerta
-      // (forceDrawRef, seteado por el efecto de cambios de modo).
-      if (!forceDrawRef.current && !fpsGateAllows(lastDraw, nowMs, qual.fpsCap)) return;
-      forceDrawRef.current = false;
-      lastDraw = nowMs;
-      // Fase 12.2: el frame cuenta para el medidor al COMPLETAR, con
-      // su duracion medida (antes contaba al empezar, sin duracion).
-      const tickStart = performance.now();
-
-      // Fix Fase 6.1: todo el cuerpo de dibujo va envuelto. El rAF ya
-      // quedo agendado al entrar (primera linea de draw), asi que el
-      // loop sobrevive igual; el try/catch evita que una excepcion en un
-      // pase deje el frame a mitad de forma silenciosa y sin registro, y
-      // lastOkAt solo avanza si el frame se completo entero (si la
-      // excepcion persiste, el watchdog resetea las caches).
-      try {
-      const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
-      const effS = effScaleOf(view);
-      // Los edificios van como techos planos dentro de la capa de suelo en
-      // cenital, o en inclinada a zoom tan amplio que la oclusion no se
-      // aprecia (regional). Si no, van extruidos por frame (oclusores).
-      const flatBuildings = !view.tilt || effS < OCCLUSION_MIN_EFF_SCALE;
-
-      // Capa de suelo con cache (fix Fase 4): pegar o re-renderizar lo
-      // decide planStatic (staticCache.ts, con tests). Al pegar, SIEMPRE
-      // se rellena el fondo completo antes: ningun pixel de un frame
-      // anterior sobrevive en los bordes que el pegado no cubre. Eso era
-      // el smearing de la Fase 3 (bandas diagonales y estelas al mover).
-      const geoKey = sceneAirportsRef.current.map((a) => `${a.icao}:${a.features.length}`).join("/");
-      const staticKey = [sceneRef.current, isNight, view.tilt, flatBuildings, W, H, dpr, geoKey].join("|");
-      try {
-        const cache = staticRef.current;
-        const settled = nowMs - lastInteractRef.current > 160;
-        const plan = planStatic(cache, view, staticKey, settled, W, H, tiltF);
-        if (plan.mode === "blit" && cache) {
-          fillBackground(ctx, W, H, isNight);
-          ctx.save();
-          ctx.translate(plan.tx, plan.ty);
-          ctx.scale(plan.ratio, plan.ratio);
-          ctx.drawImage(cache.canvas, 0, 0, W, H);
-          ctx.restore();
-        } else {
-          const off = renderGround(view, W, H, dpr, staticKey, flatBuildings);
-          ctx.drawImage(off, 0, 0, W, H);
-        }
-      } catch {
-        ctx.fillStyle = isNight ? "#243528" : "#b7c9a8";
-        ctx.fillRect(0, 0, W, H);
-      }
-
-      // De noche: las luces del aerodromo de airfieldLights.ts (la
-      // MISMA lista que el WebGL). La Fase 10 retiro el trazo verde
-      // generico sobre todas las taxiways de las Fases 3/4: ahora el
-      // centerline de taxiway son los puntos verdes reglamentarios
-      // sobre las taxiways con nombre, sin doble dibujo. Los
-      // destelladores ALS se dibujan estaticos y tenues (el rabbit
-      // animado es solo del WebGL).
-      if (isNight && effS >= 0.04) {
-        ctx.save();
-        for (const p of lightsRef.current) {
-          // Fase 10.1: declutter por categoria, el mismo de WebGL
-          // (airfieldLights.lightDotOpacity): de lejos solo quedan
-          // pista y aproximacion; TDZ/PAPI y el rodaje entran al
-          // acercar, con fundido suave en vez de un corte.
-          const catOp = lightDotOpacity(p.kind, effS);
-          if (catOp <= 0.02) continue;
-          const [sx, sy] = toScreen(p.x, p.y);
-          if (sx < -20 || sy < -20 || sx > W + 20 || sy > H + 20) continue;
-          const r = Math.max(1.2, Math.min(3.4, p.r * effS));
-          ctx.fillStyle = p.c;
-          // Halo solo en luces de pista/aproximacion: las de taxiway
-          // son miles y en 2D alcanza con el punto (costo por frame).
-          if (p.kind !== "twyCenter" && p.kind !== "twyEdge") {
-            ctx.globalAlpha = 0.18 * catOp;
-            ctx.beginPath(); ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2); ctx.fill();
-          }
-          ctx.globalAlpha = (p.kind === "flasher" ? 0.35 : 0.9) * catOp;
-          ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill();
-        }
-        ctx.restore();
-      }
-
-      // Vineta de nubes suave en los bordes (tenue de noche). En calidad
-      // Baja se omite: es un drawImage a pantalla completa por frame.
-      if (qual.vignette) {
-        const vkey = [W, H, isNight].join("|");
-        if (!vignetteRef.current || vignetteRef.current.key !== vkey) {
-          const vc = document.createElement("canvas");
-          vc.width = Math.max(1, Math.round(W * dpr));
-          vc.height = Math.max(1, Math.round(H * dpr));
-          const vctx = vc.getContext("2d")!;
-          vctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          const grad = vctx.createRadialGradient(
-            W / 2, H / 2, Math.min(W, H) * 0.42,
-            W / 2, H / 2, Math.max(W, H) * 0.74
-          );
-          grad.addColorStop(0, "rgba(255,255,255,0)");
-          grad.addColorStop(1, isNight ? "rgba(255,255,255,0.07)" : "rgba(255,255,255,0.34)");
-          vctx.fillStyle = grad;
-          vctx.fillRect(0, 0, W, H);
-          vignetteRef.current = { canvas: vc, key: vkey };
-        }
-        ctx.drawImage(vignetteRef.current.canvas, 0, 0, W, H);
-      }
-
-      // Stands de todos los aeropuertos de la escena (con su offset)
-      if (effS > ZOOM.STAND_DOTS) {
-        for (const ap of sceneAirportsRef.current) {
-          const standsList = liveMapRef.current[ap.icao]?.stands?.list ?? [];
-          for (const sd of standsList) {
-            const [sx, sy] = toScreen(sd.x + ap.offset[0], sd.y + ap.offset[1]);
-            // Fase 16: margen segun el radio dibujado (a zoom cercano
-            // el punto ocupado mide 9*effS px, mas que el fijo viejo).
-            if (offscreenPx(sx, sy, Math.max(10, 9 * effS + 4), W, H)) continue;
-            if (sd.occupied) {
-              ctx.fillStyle = "#e67e22";
-              ctx.strokeStyle = "#1d2733";
-              ctx.lineWidth = 1;
-              ctx.beginPath(); ctx.arc(sx, sy, Math.max(3, 9 * effS), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-            } else {
-              ctx.fillStyle = isNight ? "rgba(255,255,255,0.20)" : "rgba(29,39,51,0.20)";
-              ctx.beginPath(); ctx.arc(sx, sy, Math.max(1.5, 5 * effS), 0, Math.PI * 2); ctx.fill();
-            }
-            if (effS > ZOOM.STAND_LABELS && sd.ref) {
-              ctx.font = "600 8.5px system-ui, sans-serif";
-              ctx.textAlign = "center";
-              ctx.textBaseline = "bottom";
-              ctx.fillStyle = isNight ? "rgba(255,255,255,0.65)" : "rgba(29,39,51,0.6)";
-              ctx.fillText(sd.ref, sx, sy - Math.max(3, 9 * effS) - 1);
-            }
-          }
-        }
-      }
-
-      // Ruta de rodaje predicha del avion seleccionado (punteada).
-      // Fase 6: el boton "Ruta" de la tarjeta flotante la muestra/oculta.
-      const route = routeOnRef.current ? routeRef.current : null;
-      if (route && selectedRef.current) {
-        ctx.save();
-        ctx.strokeStyle = "#ffd54a";
-        ctx.lineWidth = 2.5;
-        ctx.setLineDash([9, 8]);
-        ctx.beginPath();
-        route.points.forEach(([x, y], i) => {
-          const [sx, sy] = toScreen(x, y);
-          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-        });
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Autos animados sobre las rutas (sutiles, no en modo TV; en
-      // calidad Baja la animacion se apaga, Fase 6). Fase 8.3: la
-      // misma pasada dibuja las camionetas de servicio (blancas, en
-      // ida y vuelta por las vias de plataforma).
-      if (!tvMode && qual.cars && effS >= ZOOM.CARS_MIN) {
-        for (const car of [...carsRef.current, ...serviceVansRef.current]) {
-          car.dist += car.speed * car.dir * dt;
-          if (car.pingpong) {
-            if (car.dist >= car.len) { car.dist = car.len; car.dir = -1; }
-            else if (car.dist <= 0) { car.dist = 0; car.dir = 1; }
-          } else {
-            if (car.dist > car.len) car.dist = 0;
-            if (car.dist < 0) car.dist = car.len;
-          }
-          const pos = carPosition(car);
-          const [sx, sy] = toScreen(pos.x, pos.y);
-          // Fase 14: cada clase con su contorno y tamanio del registro
-          // (el sedan se afina en los extremos, la SUV lleva el
-          // escalon del capot, el bus es una caja de 11 m y la
-          // camioneta su propia forma con banda de ventanillas).
-          // Fase 15: los autos y camionetas escalan con la mitad del
-          // aumento de los aviones, como los vehiculos WebGL.
-          const spec = VEHICLE_MODELS[car.van ? "van" : ROAD_CLASS_MODELS[car.cls ?? "sedan"]];
-          const k = Math.max(2.6 / spec.lengthM, view.scale) * vehicleScaleForAircraft(aircraftSizeFactorRef.current);
-          // Fase 16: recorte con el margen DE LA ENTIDAD (media
-          // diagonal del contorno en px): con el fijo viejo de 6 px
-          // un bus a zoom cercano desaparecia todavia visible.
-          if (offscreenPx(sx, sy, (Math.hypot(spec.lengthM, spec.widthM) / 2) * k + 4, W, H)) continue;
-          const p2 = carPosition(car, car.dist + car.dir * 4);
-          const [tx2, ty2] = toScreen(p2.x, p2.y);
-          const ang = Math.atan2(ty2 - sy, tx2 - sx);
-          let body: string;
-          let band: string;
-          let bandRect: [number, number, number]; // x0, x1, semiancho (m)
-          if (car.van) {
-            body = isNight ? "#d8dde2" : "#f2f3ef";
-            band = isNight ? "#2c3844" : "#22303c";
-            bandRect = [-2.55, 1.95, 0.8];
-          } else if (car.cls === "bus") {
-            body = isNight ? "#b9c1c8" : "#e8ebee";
-            band = isNight ? "#31485e" : "#33506b";
-            bandRect = [-5.2, 4.55, 0.92];
-          } else if (car.cls === "suv") {
-            body = car.light
-              ? (isNight ? "#c3cad1" : "#dde3e8")
-              : (isNight ? "#23282c" : "#454c52");
-            band = isNight ? "#2c3844" : "#22303c";
-            bandRect = [-2.3, 0.85, 0.78];
-          } else {
-            body = car.light
-              ? (isNight ? "#cfd4d8" : "#eef0ee")
-              : (isNight ? "#22262a" : "#3a3f45");
-            band = isNight ? "#2c3844" : "#22303c";
-            bandRect = [-1.25, 0.85, 0.56];
-          }
-          ctx.save();
-          ctx.translate(sx, sy);
-          ctx.rotate(ang);
-          ctx.fillStyle = body;
-          vehicleOutlinePath(ctx, spec, k);
-          ctx.fill();
-          ctx.fillStyle = band;
-          ctx.fillRect(
-            bandRect[0] * k,
-            -bandRect[2] * k,
-            (bandRect[1] - bandRect[0]) * k,
-            bandRect[2] * 2 * k
-          );
-          ctx.restore();
-        }
-      }
-
-      // Mobile lounges de IAD (Fase 8.3, solo escena IAD): contorno
-      // del modelo (Fase 14: frente chaflanado y collar de atraque
-      // atras) con la banda de ventanillas, moviendose con la misma
-      // maquina de estados pura que el WebGL (lounges.ts).
-      // En cenital la elevacion de la cabina no se lee; el viaje si.
-      if (!tvMode && sceneRef.current === "KIAD" && !loungeErrorRef.current) {
-        try {
-          const ap = sceneAirportsRef.current.find((a) => a.icao === "KIAD");
-          if (ap) {
-            const key = `KIAD:${ap.features.length}`;
-            if (loungeFleetKeyRef.current !== key) {
-              const liveStands = liveMapRef.current["KIAD"]?.stands?.list ?? [];
-              const pts = liveStands.length
-                ? liveStands
-                : ap.features
-                    .filter((f) => f.kind === "parking_position" && f.path.length)
-                    .map((f) => ({ x: f.path[0][0], y: f.path[0][1] }));
-              loungeFleetRef.current = createLoungeFleet(ap.features, pts);
-              loungeFleetKeyRef.current = key;
-            }
-            const fleet = loungeFleetRef.current;
-            if (fleet) {
-              fleet.update(dt);
-              for (const s of effS >= ZOOM.CARS_MIN ? fleet.snapshots() : []) {
-                const hRad = (s.headingDeg * Math.PI) / 180;
-                const fx = Math.sin(hRad), fy = Math.cos(hRad);
-                const [ax, ay] = toScreen(s.x - fx * 7.5, s.y - fy * 7.5);
-                const [bx, by] = toScreen(s.x + fx * 7.5, s.y + fy * 7.5);
-                const ang = Math.atan2(by - ay, bx - ax);
-                const lenPx = Math.max(6, Math.hypot(bx - ax, by - ay));
-                const loungeSpec = VEHICLE_MODELS.lounge;
-                // Fase 15: el lounge 2D escala como el 3D (mitad del
-                // aumento de los aviones), sobre su propio centro.
-                const k = Math.max(lenPx / loungeSpec.lengthM, 2.5 / loungeSpec.widthM) * vehicleScaleForAircraft(aircraftSizeFactorRef.current);
-                // Fase 16: los lounges no tenian recorte: se dibujaban
-                // siempre, estuvieran donde estuvieran. Margen = media
-                // diagonal del contorno en px.
-                if (offscreenPx((ax + bx) / 2, (ay + by) / 2, Math.hypot(lenPx, loungeSpec.widthM * k) / 2 + 4, W, H)) continue;
-                ctx.save();
-                ctx.translate((ax + bx) / 2, (ay + by) / 2);
-                ctx.rotate(ang);
-                ctx.fillStyle = isNight ? "#d8dde2" : "#f4f4ef";
-                ctx.strokeStyle = "rgba(29,39,51,0.55)";
-                ctx.lineWidth = 1;
-                vehicleOutlinePath(ctx, loungeSpec, k);
-                ctx.fill();
-                ctx.stroke();
-                // Banda de ventanillas y collar de atraque trasero.
-                ctx.fillStyle = isNight ? "#3a4a5a" : "#22303c";
-                ctx.fillRect(-7.5 * k, -0.75 * k, 15 * k, 1.5 * k);
-                ctx.fillStyle = isNight ? "#59636c" : "#4a545e";
-                ctx.fillRect(-7.5 * k, -2.05 * k, 0.65 * k, 4.1 * k);
-                ctx.restore();
-              }
-            }
-          }
-        } catch (err) {
-          // Un fallo de los lounges no puede tumbar el frame: se apaga
-          // la capa 2D de lounges y el resto sigue.
-          console.warn("[Aeropuertitos] Lounges 2D desactivados por error:", err);
-          loungeErrorRef.current = true;
-        }
-      }
-
-      // Pase ordenado (Fase 4): edificios elevados y aviones en UNA sola
-      // lista por clave de pintor (ver buildings.ts), para que los aviones
-      // pasen DETRAS de las terminales y sobre los techos cuando vuelan
-      // alto. La ruta de rodaje y los stands ya se dibujaron con el suelo,
-      // asi que tambien quedan bajo los edificios. Las etiquetas van al
-      // final, siempre encima y alineadas a pantalla.
-      const pal = isNight ? PALETTES.night : PALETTES.day;
-      const q = searchRef.current.trim().toUpperCase();
-      type DrawItem =
-        | { kind: "building"; key: number; b: PrecompBuilding }
-        | { kind: "aircraft"; key: number; data: SourcedAircraft; x: number; y: number };
-      const items: DrawItem[] = [];
-      // Fase 6: el mapa de anclas se reutiliza entre frames (clear en
-      // vez de asignar uno nuevo por frame).
-      const anchors = anchorsRef.current;
-      anchors.clear();
-      // Fase 10.1: stands por ocupante en el marco de la escena (el
-      // matching de ocupacion de la Fase 2 viaja en el vivo), para el
-      // anclaje de estacionados de parkedAnchor.ts: el mismo que usa
-      // el WebGL, asi un avion estacionado se dibuja en el mismo
-      // lugar en los dos motores.
-      const standSceneByHex = new Map<string, { x: number; y: number }>();
-      const standHeadingSceneByHex = new Map<string, number>();
-      for (const ap of sceneAirportsRef.current) {
-        const list = liveMapRef.current[ap.icao]?.stands?.list ?? [];
-        const orientations = orientationTableFor(ap);
-        for (const s of list) {
-          if (s.occupied && s.hex) {
-            const sx = s.x + ap.offset[0];
-            const sy = s.y + ap.offset[1];
-            standSceneByHex.set(s.hex, { x: sx, y: sy });
-            const o = orientations.get(standPointKey(sx, sy));
-            if (o) standHeadingSceneByHex.set(s.hex, o.headingDeg);
-          }
-        }
-      }
-      const delayed2d = timeModeRef.current === "retraso";
-      // Fase 19: muestreo completo de los tracks y pasada de
-      // separacion en tierra ANTES de dibujar: el loop de abajo lee
-      // t.render ya ajustado (con pushback y retenciones aplicadas).
-      for (const t of tracksRef.current.values()) sampleTrack(t, now);
-      applySeparationPass();
-      for (const t of tracksRef.current.values()) {
-        const a = t.data;
-        if (q && !(a.callsign || "").toUpperCase().includes(q) && !(a.reg || "").toUpperCase().includes(q) && !(a.type || "").toUpperCase().includes(q)) continue;
-        // Fase 13: posicion, rumbo y altitud salen del modelo
-        // predictivo (motion.ts). drawData es la copia scratch del
-        // track con esos dos campos ya suavizados para este frame.
-        const smp = t.render;
-        // Fase 15: con retraso, fuera del reloj corrido no se dibuja.
-        if (!smp.valid) continue;
-        let x = smp.x;
-        let y = smp.y;
-        const dd = t.drawData;
-        dd.track = smp.headingDeg ?? a.track;
-        dd.altFt = smp.altFt ?? a.altFt;
-        // Con retraso, el "en tierra" que manda es el del instante
-        // corrido (la logica de estacionados consume la muestra).
-        const aGround = delayed2d ? smp.ground : a.ground;
-        if (delayed2d) dd.ground = smp.ground;
-        // Fase 12.1: rumbo DIBUJADO de los estacionados. Si el avion
-        // ocupa un stand con orientacion derivada, se dibuja con el
-        // rumbo de la puerta (suavizado frame a frame hacia el
-        // objetivo), no con el rumbo ADS-B: ver standOrientation.ts.
-        if (aGround) {
-          // Fase 19: en pushback no hay rumbo de puerta ni anclaje
-          // al stand: la muestra ya retrocede sobre su eje con el
-          // rumbo del stand, y el punto reportado manda como tren de
-          // morro (la rama sin stand de parkedAnchorTransform).
-          const target = smp.pushback
-            ? null
-            : standHeadingSceneByHex.get(a.hex) ?? null;
-          if (smp.pushback) dd.track = smp.headingDeg ?? dd.track;
-          if (target != null) {
-            const prevH = parkedHeadingRef.current.get(a.hex);
-            const rendered =
-              prevH == null ? target : prevH + angleDeltaDeg(prevH, target) * 0.18;
-            parkedHeadingRef.current.set(a.hex, rendered);
-            dd.track = rendered;
-            // Anclaje por tren de morro (parkedAnchor.ts): la silueta
-            // deja de centrarse en el punto reportado y el morro ya no
-            // se mete en la terminal.
-            const pt = parkedAnchorTransform({
-              x, y,
-              headingDeg: rendered,
-              ground: true,
-              lengthM: aircraftSize(a.type, a.category).length,
-              sizeF: aircraftSizeFactorRef.current,
-              stand: standSceneByHex.get(a.hex) ?? null,
-            });
-            x = pt.x;
-            y = pt.y;
-          } else {
-            if (parkedHeadingRef.current.has(a.hex)) parkedHeadingRef.current.delete(a.hex);
-            const pt = parkedAnchorTransform({
-              x, y,
-              headingDeg: dd.track,
-              ground: true,
-              lengthM: aircraftSize(a.type, a.category).length,
-              sizeF: aircraftSizeFactorRef.current,
-              stand: smp.pushback ? null : standSceneByHex.get(a.hex) ?? null,
-            });
-            x = pt.x;
-            y = pt.y;
-          }
-        }
-        const [gx, gy] = toScreen(x, y);
-        const raise = view.tilt ? altitudeRaisePx(dd.altFt, dd.ground) : 0;
-        // Fase 16: recorte con el margen DEL MODELO (media diagonal
-        // dibujada en px + holgura para el charco nocturno), no un
-        // fijo de 90 px que a zoom extremo quedaba corto para un
-        // widebody en Extra. El avion seguido (TV / seguir) nunca se
-        // recorta: la vista lo centra por construccion y la regla
-        // queda explicita para que el modo TV no dependa de eso.
-        if (a.hex !== followHex) {
-          const sz = aircraftSize(a.type, a.category);
-          const halfDiag = (Math.hypot(sz.length, sz.span) / 2) * aircraftSizeFactorRef.current * view.scale;
-          if (offscreenPx(gx, gy - raise, halfDiag + 48, W, H)) continue;
-        }
-        anchors.set(a.hex, [gx, gy - raise]);
-        items.push({ kind: "aircraft", key: aircraftSortKey(gy, raise), data: dd, x, y });
-      }
-      anchorsRef.current = anchors;
-
-      if (view.tilt && !flatBuildings) {
-        const visible: PrecompBuilding[] = [];
-        for (const b of sceneBuildingsRef.current) {
-          const [bx, by] = toScreen(b.cx, b.cy);
-          const rPx = b.radius * view.scale + b.heightM * view.scale + 30;
-          if (bx < -rPx || by < -rPx || bx > W + rPx || by > H + rPx) continue;
-          visible.push(b);
-        }
-        if (visible.length > OCCLUSION_MAX_SORTED_BUILDINGS) {
-          // Fallback Fase 3: demasiados edificios en pantalla (DCA denso);
-          // se dibujan todos primero y los aviones quedan encima.
-          for (const b of visible) {
-            try { drawBuildingExtruded(ctx, b, toScreen, view, pal, isNight); } catch { /* un edificio no tumba el frame */ }
-          }
-        } else {
-          for (const b of visible) {
-            items.push({ kind: "building", key: buildingSortKey(b, view, W, H), b });
-          }
-        }
-      }
-      items.sort((m, n) => compareSortKeys(m.key, n.key));
-
-      const labelJobs: { sx: number; sy: number; a: SourcedAircraft }[] = [];
-      for (const item of items) {
-        if (item.kind === "building") {
-          try { drawBuildingExtruded(ctx, item.b, toScreen, view, pal, isNight); } catch { /* idem */ }
-          continue;
-        }
-        const a = item.data;
-        const isSel = selectedRef.current === a.hex;
-        let anchor: [number, number] | null = null;
-        // Fase 12: de noche, charco de luz de plataforma bajo cada
-        // avion en tierra tambien en 2D (en WebGL lo pone el renderer
-        // y en la textura van los charcos de los stands): el avion
-        // estacionado se ubica de un vistazo.
-        if (isNight && a.ground) {
-          const [gx, gy] = toScreen(item.x, item.y);
-          const gr = 38 * view.scale;
-          if (gr > 3) {
-            const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
-            g.addColorStop(0, "rgba(255,206,132,0.26)");
-            g.addColorStop(1, "rgba(255,206,132,0)");
-            ctx.fillStyle = g;
-            ctx.beginPath();
-            ctx.arc(gx, gy, gr, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-        try {
-          anchor = drawAircraftModel(ctx, toScreen, item.x, item.y, a, view, {
-            selected: isSel,
-            night: isNight,
-            livery: resolveLivery(a.callsign, a.reg),
-            nowMs: now,
-            sizeFactor: aircraftSizeFactorRef.current,
-          });
-        } catch {
-          // Un tipo raro no tiene que tumbar el loop de dibujo.
-          ctx.fillStyle = "#fff";
-          const [fx2, fy2] = toScreen(item.x, item.y);
-          ctx.beginPath(); ctx.arc(fx2, fy2, 4, 0, Math.PI * 2); ctx.fill();
-        }
-        if (anchor) anchors.set(a.hex, anchor);
-        if (effS > ZOOM.AIRCRAFT_LABELS || isSel) {
-          const [lx, ly] = anchor ?? toScreen(item.x, item.y);
-          labelJobs.push({ sx: lx, sy: ly, a });
-        }
-      }
-      // Etiquetas al final, alineadas a pantalla como siempre
-      for (const job of labelJobs) {
-        const size = aircraftSize(job.a.type, job.a.category);
-        // El offset sale del modelo DIBUJADO (con el factor de tamano).
-        const off = Math.max(size.length, size.span) * aircraftSizeFactorRef.current * view.scale * 0.55 + 6;
-        // Fase 16: una etiqueta cuyo arranque cae fuera del canvas
-        // no se mide ni se dibuja (el avion del borde puede estar
-        // visible con su etiqueta ya fuera de pantalla).
-        if (offscreenPx(job.sx + off, job.sy, 14, W, H)) continue;
-        ctx.font = "600 10px system-ui, sans-serif";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        const label = job.a.callsign || job.a.reg || job.a.hex;
-        ctx.fillStyle = isNight ? "rgba(20,26,22,0.78)" : "rgba(255,255,255,0.78)";
-        const w = ctx.measureText(label).width;
-        ctx.fillRect(job.sx + off, job.sy - 7, w + 4, 14);
-        ctx.fillStyle = isNight ? "#e8ece8" : "#1d2733";
-        ctx.fillText(label, job.sx + off + 2, job.sy);
-      }
-      // El frame se completo entero: recien ahora el watchdog queda
-      // satisfecho (fix Fase 6.1).
-      lastOkAt = nowMs;
-      frameTickRef.current(performance.now() - tickStart);
-      } catch (err) {
-        if (nowMs - lastErrLogAt > 5000) {
-          lastErrLogAt = nowMs;
-          console.error("[Aeropuertitos] Error en el loop 2D (se reintenta en el proximo frame):", err);
-        }
+      const t = followRef.current && selectedRef.current ? tracksRef.current.get(selectedRef.current) : null;
+      if (!t) return;
+      const view = viewRef.current;
+      const smp = sampleTrack(t, now);
+      view.cx = smp.x;
+      view.cy = smp.y;
+      if (window.innerWidth <= MOBILE_BREAKPOINT_PX) {
+        // En el celular la hoja tapa la mitad de abajo.
+        const d = panDeltaOrbit(0, -0.26 * window.innerHeight, view, DEFAULT_ORBIT);
+        view.cx -= d.dx;
+        view.cy -= d.dy;
       }
     };
-    raf = requestAnimationFrame(draw);
+    raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tvMode]);
 
   // Interaccion: gestos (Fase 7). Una sola capa de eventos Pointer
-  // sirve para el canvas 2D y para el WebGL (el canvas GL es
-  // pointer-events: none, los eventos llegan siempre aca):
+  // sobre el mapa (el canvas GL es pointer-events: none):
   //  - un puntero: pan, con la misma aritmetica de siempre;
   //  - dos punteros: pinza (zoom anclado en el punto medio + pan del
   //    punto medio), matematica pura de gestures.ts;
@@ -2368,7 +1232,6 @@ export default function App() {
     if (!canvas) return;
     const tracker = gestureRef.current!;
     const markInteracted = () => {
-      lastInteractRef.current = performance.now();
       if (followRef.current) setFollow(false);
     };
     const applyView = (nv: { cx: number; cy: number; scale: number }) => {
@@ -2377,21 +1240,10 @@ export default function App() {
       v.cy = nv.cy;
       v.scale = nv.scale;
     };
-    // Fase 9: puntero que esta arrastrando la ORBITA (Alt + arrastrar o
-    // boton derecho) con WebGL activo. Vive en la clausura del efecto:
-    // un solo puntero de orbita a la vez, y su tap al soltar se ignora.
-    let orbitPointerId: number | null = null;
     const onDown = (e: PointerEvent) => {
       tracker.down(e.pointerId, e.clientX, e.clientY, performance.now());
       if (tracker.activeCount === 1) {
         panPendingRef.current = { dx: 0, dy: 0, moved: false };
-      }
-      // Arranque de orbita: solo con el renderer WebGL activo (en 2D
-      // estos mismos gestos conservan su significado: pan y click).
-      // Fase 20: y solo en la INCLINADA: la cenital es norte arriba
-      // fija, la orbita libre no existe ahi (el arrastre panea).
-      if (tracker.activeCount === 1 && glActiveRef.current && tiltRef.current && (e.altKey || e.button === 2)) {
-        orbitPointerId = e.pointerId;
       }
       canvas.classList.add("dragging");
       try {
@@ -2406,100 +1258,49 @@ export default function App() {
       if (!g) return;
       const v = viewRef.current;
       if (g.type === "pan") {
-        // Fase 9: el puntero de orbita gira e inclina la camara con los
-        // deltas crudos del evento; no panea ni acumula para el tap.
-        if (orbitPointerId === e.pointerId) {
-          panPendingRef.current.moved = true;
-          applyOrbit(orbitFromDrag(orbitRef.current, g.dx, g.dy));
-          markInteracted();
-          return;
-        }
         const p = panPendingRef.current;
         p.dx += g.dx;
         p.dy += g.dy;
         if (!p.moved && Math.abs(p.dx) + Math.abs(p.dy) > 3) p.moved = true;
         if (p.moved) {
-          if (glActiveRef.current) {
-            // Con WebGL el pan sigue la proyeccion real de la camara:
-            // con la orbita en default es la misma cuenta de siempre;
-            // girada, el mapa acompana al dedo en la direccion vista.
-            // Fase 20: en cenital la camara es la sintetica (factor 1,
-            // norte arriba): la cuenta usa la orbita EFECTIVA, no la
-            // del usuario, o el pan saldria con la velocidad inclinada.
-            const d = panDeltaOrbit(p.dx, p.dy, v, effectiveOrbit(orbitRef.current, !tiltRef.current));
-            v.cx -= d.dx;
-            v.cy -= d.dy;
-          } else {
-            const tiltF = v.tilt ? TILT_FACTOR : 1;
-            v.cx -= p.dx / v.scale;
-            v.cy += p.dy / (v.scale * tiltF);
-          }
+          const d = panDeltaOrbit(p.dx, p.dy, v, DEFAULT_ORBIT);
+          v.cx -= d.dx;
+          v.cy -= d.dy;
           p.dx = 0;
           p.dy = 0;
           markInteracted();
         }
       } else {
         panPendingRef.current.moved = true;
-        if (glActiveRef.current) {
-          // Pinza con WebGL, gestos separados (Fase 9): el cambio de
-          // DISTANCIA zoomea anclado en el punto medio (proyeccion de
-          // orbita), el movimiento del punto medio panea, y el cambio
-          // de ANGULO entre los dedos (twist) gira el acimut. En 2D la
-          // pinza es la de siempre y el twist se ignora.
-          const W = window.innerWidth, H = window.innerHeight;
-          const factor = g.prevDist > 0 ? g.nextDist / g.prevDist : 1;
-          // Fase 20: zoom y pan de la pinza con la orbita efectiva
-          // (cenital = sintetica); el twist sigue siendo solo de la
-          // inclinada (en cenital no hay acimut que girar).
-          const camOrbit = effectiveOrbit(orbitRef.current, !tiltRef.current);
-          const zoomed = zoomAtPointOrbit(v, camOrbit, g.prevMid.x, g.prevMid.y, factor, W, H);
-          const d = panDeltaOrbit(g.nextMid.x - g.prevMid.x, g.nextMid.y - g.prevMid.y, zoomed, camOrbit);
-          applyView({ cx: zoomed.cx - d.dx, cy: zoomed.cy - d.dy, scale: zoomed.scale });
-          const twist = twistDeltaDeg(g.prevAngleDeg, g.nextAngleDeg);
-          if (twist !== 0 && tiltRef.current) applyOrbit(applyAzimuthDelta(orbitRef.current, twist));
-        } else {
-          applyView(
-            pinchView(v, g.prevMid, g.prevDist, g.nextMid, g.nextDist, window.innerWidth, window.innerHeight)
-          );
-        }
+        // El cambio de distancia zoomea anclado en el punto medio; su
+        // movimiento panea.
+        const factor = g.prevDist > 0 ? g.nextDist / g.prevDist : 1;
+        const zoomed = zoomAtPointOrbit(v, DEFAULT_ORBIT, g.prevMid.x, g.prevMid.y, factor, window.innerWidth, window.innerHeight);
+        const d = panDeltaOrbit(g.nextMid.x - g.prevMid.x, g.nextMid.y - g.prevMid.y, zoomed, DEFAULT_ORBIT);
+        applyView({ cx: zoomed.cx - d.dx, cy: zoomed.cy - d.dy, scale: zoomed.scale });
         markInteracted();
       }
     };
     const onCancel = (e: PointerEvent) => {
-      if (orbitPointerId === e.pointerId) orbitPointerId = null;
       tracker.cancel(e.pointerId);
       if (tracker.activeCount === 0) canvas.classList.remove("dragging");
     };
     const onUp = (e: PointerEvent) => {
-      const wasOrbitPointer = orbitPointerId === e.pointerId;
-      if (wasOrbitPointer) orbitPointerId = null;
       const tap = tracker.up(e.pointerId, performance.now());
       if (tracker.activeCount === 0) canvas.classList.remove("dragging");
       if (!tap) return;
-      // Un click con Alt o con boton derecho no selecciona: era orbita.
-      if (wasOrbitPointer) return;
+      // El boton derecho no selecciona.
+      if (e.button === 2) return;
       if (tap.doubleTap) {
-        if (glActiveRef.current) {
-          applyView(
-            zoomAtPointOrbit(viewRef.current, effectiveOrbit(orbitRef.current, !tiltRef.current), tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
-          );
-        } else {
-          applyView(
-            zoomAtPoint(viewRef.current, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
-          );
-        }
-        lastInteractRef.current = performance.now();
+        applyView(
+          zoomAtPointOrbit(viewRef.current, DEFAULT_ORBIT, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
+        );
         return;
       }
       const v = viewRef.current;
       const W = window.innerWidth, H = window.innerHeight;
-      // Hit test (Fase 6): en modo WebGL manda el RAYCAST contra los
-      // modelos 3D (renderer.pick, registrado por GlView en el bridge):
-      // es la posicion real del modelo, con su realce por altitud. Si el
-      // raycast no acierta ningun modelo, se cae al clasico por anclas:
-      // avion mas cercano a 26 px de su ANCLA DIBUJADA (el modelo con
-      // realce, que es lo que el usuario ve y clickea); si todavia no
-      // hay anclas (primer frame), cae a la posicion de suelo.
+      // Hit test: primero el raycast contra los modelos 3D (renderer.pick);
+      // si no acierta, el avion mas cercano a 26 px de su ancla dibujada.
       let best: string | null = null;
       let bestDist = 26;
       if (glActiveRef.current && glBridgeRef.current?.pick) {
@@ -2509,24 +1310,10 @@ export default function App() {
           best = null;
         }
       }
-      // En modo WebGL las anclas las escribe el renderer 3D (posicion
-      // proyectada del modelo); en 2D, el pase ordenado de la Fase 4.
-      // Solo se usa si el raycast no acerto ningun modelo.
       if (!best) {
-        const anchorMap =
-          glActiveRef.current && glBridgeRef.current ? glBridgeRef.current.anchors : anchorsRef.current;
-        for (const [hex, [sx, sy]] of anchorMap) {
+        for (const [hex, [sx, sy]] of glBridgeRef.current?.anchors ?? []) {
           const dist = Math.hypot(sx - tap.x, sy - tap.y);
           if (dist < bestDist) { bestDist = dist; best = hex; }
-        }
-      }
-      if (!best) {
-        const nowTap = performance.now();
-        for (const t of tracksRef.current.values()) {
-          const smp = sampleTrack(t, nowTap);
-          const [sx, sy] = worldToScreen(smp.x, smp.y, v, W, H);
-          const dist = Math.hypot(sx - tap.x, sy - tap.y);
-          if (dist < bestDist) { bestDist = dist; best = t.data.hex; }
         }
       }
       setSelectedHex(best);
@@ -2561,24 +1348,7 @@ export default function App() {
       const v = viewRef.current;
       const W = window.innerWidth, H = window.innerHeight;
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      if (glActiveRef.current) {
-        // Zoom anclado con la proyeccion de la camara libre (con la
-        // orbita en default coincide con la cuenta clasica de abajo).
-        // Fase 20: en cenital, con la orbita efectiva (sintetica).
-        const nv = zoomAtPointOrbit(v, effectiveOrbit(orbitRef.current, !tiltRef.current), e.clientX, e.clientY, factor, W, H);
-        v.cx = nv.cx;
-        v.cy = nv.cy;
-        v.scale = nv.scale;
-        lastInteractRef.current = performance.now();
-        return;
-      }
-      const [wx, wy] = screenToWorld(e.clientX, e.clientY, v, W, H);
-      const newScale = Math.min(2.5, Math.max(0.012, v.scale * factor));
-      const tiltF = v.tilt ? TILT_FACTOR : 1;
-      v.scale = newScale;
-      v.cx = wx - (e.clientX - W / 2) / newScale;
-      v.cy = wy + (e.clientY - H / 2) / (newScale * tiltF);
-      lastInteractRef.current = performance.now();
+      applyView(zoomAtPointOrbit(v, DEFAULT_ORBIT, e.clientX, e.clientY, factor, W, H));
     };
     canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("pointermove", onMove);
@@ -2617,47 +1387,25 @@ export default function App() {
     };
   }, []);
 
-  // Teclado (Fase 6): Esc cierra la tarjeta del avion (o la coleccion si
-  // esta abierta); M muestra/oculta el menu lateral. Se ignora mientras
-  // se escribe en un input/select/textarea.
+  // Teclado: Esc sale de la TV o suelta el avion; M pliega la tarjeta.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName ?? "";
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       if (e.key === "Escape") {
-        if (INK && tvMode) setTvMode(false);
-        else if (showCollection) setShowCollection(false);
+        if (tvMode) setTvMode(false);
         else {
           setSelectedHex(null);
           setFollow(false);
         }
       } else if (e.key === "m" || e.key === "M") {
         setMenuHidden((h) => toggleMenuHidden(h));
-      } else if (glActiveRef.current && tiltRef.current && (e.key === "r" || e.key === "R")) {
-        // Fase 9: R restablece la orientacion de la camara libre
-        // (acimut 0, inclinacion clasica). Solo con WebGL activo: en
-        // 2D la orbita no existe y la tecla no hace nada.
-        // Fase 20: en cenital tampoco (no hay orbita que restablecer).
-        resetOrbitView();
-      } else if (glActiveRef.current && tiltRef.current && (e.key === "q" || e.key === "Q")) {
-        applyOrbit(rotateOrbitStep(orbitRef.current, -1), true);
-      } else if (glActiveRef.current && tiltRef.current && (e.key === "e" || e.key === "E")) {
-        applyOrbit(rotateOrbitStep(orbitRef.current, 1), true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showCollection, applyOrbit, resetOrbitView, tvMode]);
-
-  const ALL_LIVERIES = useMemo(() => allLiveries(), []);
-  const seenCount = ALL_LIVERIES.filter((l) => collection[l.id]).length;
-  const selectedLivery = selected ? resolveLivery(selected.callsign, selected.reg) : null;
-
-  const focusAirborne = focusLive?.aircraft.filter((a) => !a.ground).length ?? 0;
-  const focusGround = (focusLive?.aircraft.length ?? 0) - focusAirborne;
-  const focusNasr = focus ? nasrMap[focus] : null;
-  const selectedCtxCfg = selectedCtxIcao ? airports.find((a) => a.icao === selectedCtxIcao) : null;
+  }, [tvMode]);
 
   const sceneAircraft = useMemo(
     () => sceneIcaos.flatMap((icao) => liveMap[icao]?.aircraft ?? [])
@@ -2668,20 +1416,7 @@ export default function App() {
 
   const onSceneChange = (v: string) => {
     setScene(v);
-    // Fase 9: la orbita es de la vista, no del usuario: cambiar de
-    // escena vuelve a la orientacion clasica.
-    resetOrbitView();
     if (v !== REGIONAL) setFocus(v);
-  };
-
-  // Fase 9: alternar inclinada/cenital restablecia la orbita (la
-  // cenital era 2D norte arriba y al volver se arrancaba de la vista
-  // clasica). Fase 20: la cenital WebGL IGNORA la orbita (camara
-  // sintetica norte arriba) pero no la borra: la orbita del usuario
-  // queda en su ref y vuelve a mandar, intacta, al regresar a la
-  // inclinada. Cambiar de ESCENA si sigue restableciendo (onSceneChange).
-  const onTiltChange = (t: boolean) => {
-    setTilt(t);
   };
 
   // Fase 7: botones flotantes + / - (visibles en pantallas tactiles,
@@ -2689,35 +1424,33 @@ export default function App() {
   // misma cuenta que el doble tap pero sin depender del gesto.
   const zoomStep = (factor: number) => {
     const W = window.innerWidth, H = window.innerHeight;
-    const nv = glActiveRef.current
-      ? zoomAtPointOrbit(viewRef.current, effectiveOrbit(orbitRef.current, !tiltRef.current), W / 2, H / 2, factor, W, H)
-      : zoomAtPoint(viewRef.current, W / 2, H / 2, factor, W, H);
+    const nv = zoomAtPointOrbit(viewRef.current, DEFAULT_ORBIT, W / 2, H / 2, factor, W, H);
     const v = viewRef.current;
     v.cx = nv.cx;
     v.cy = nv.cy;
     v.scale = nv.scale;
-    lastInteractRef.current = performance.now();
   };
 
   return (
     <>
       <canvas ref={canvasRef} className="map" />
-      {glEnabled && glBridgeRef.current && (
+      {glBridgeRef.current && (
         <GlView bridge={glBridgeRef.current} onStatus={setGlStatus} onUnmount={onGlUnmount} />
       )}
-      {INK && glEnabled && glStatus === "ready" && glBridgeRef.current && (
+      {glStatus === "ready" && glBridgeRef.current && (
         <LabelOverlay bridge={glBridgeRef.current} byHex={glPoolRef.current.byHex} />
       )}
-      {glEnabled && glStatus === "failed" && !glNoteDismissed && (
-        <div className="gl-note">
-          <span>WebGL no disponible, vista clásica</span>
-          <button onClick={() => setGlNoteDismissed(true)} aria-label="Cerrar aviso">×</button>
+      {glStatus === "failed" && (
+        <div className="gl-failed" role="alert">
+          <b>No se puede mostrar el mapa</b>
+          <p>Este navegador no tiene WebGL o dejó de responder. Recarga la página; si sigue igual, activa la aceleración por hardware o prueba con otro navegador.</p>
+          <button onClick={() => location.reload()}>Recargar</button>
         </div>
       )}
-      {INK && tvMode && (
+      {tvMode && (
         <div className="tv-exit" onClick={() => setTvMode(false)}><span>Esc o un toque para salir</span></div>
       )}
-      {INK && !tvMode && glBridgeRef.current && (
+      {!tvMode && glBridgeRef.current && (
         <Panel
           bridge={glBridgeRef.current}
           airports={airports} scene={scene} regional={REGIONAL} onScene={onSceneChange}
@@ -2752,9 +1485,6 @@ export default function App() {
           fmtAge={fmtAge}
         />
       )}
-      {glEnabled && groundSetting === "satelital" && (
-        <div className="sat-attribution">{SAT_ATTRIBUTION}</div>
-      )}
       {perfOverlay && perfStats && (
         <div className="perf-overlay" aria-hidden="true">
           {perfStats.fps} fps · {perfStats.frameMs.toFixed(1)} ms · {TIER_LABEL[perfStats.tier]}
@@ -2765,400 +1495,12 @@ export default function App() {
           {formatServerHealth(serverHealth) ? ` · servidor ${formatServerHealth(serverHealth)}` : ""}
         </div>
       )}
-      {!INK && !tvMode && menuHidden && (
-        <div className="map-tools">
-          <button className="tool-btn" onClick={() => setMenuHidden(false)} title="Mostrar menú (M)" aria-label="Mostrar menú">☰</button>
-          <select value={scene} onChange={(e) => onSceneChange(e.target.value)} aria-label="Escena">
-            {airports.map((a) => (
-              <option key={a.icao} value={a.icao}>
-                {a.iata} · {a.name}
-              </option>
-            ))}
-            <option value={REGIONAL}>Regional · IAD + DCA</option>
-          </select>
-          <div className="seg">
-            <button className={tilt ? "on" : ""} onClick={() => onTiltChange(true)}>Inclinada</button>
-            <button className={!tilt ? "on" : ""} onClick={() => onTiltChange(false)}>Cenital</button>
-          </div>
-        </div>
-      )}
       {!tvMode && (
         <div className="zoom-btns" role="group" aria-label="Zoom del mapa">
           <button onClick={() => zoomStep(1.35)} aria-label="Acercar">+</button>
           <button onClick={() => zoomStep(1 / 1.35)} aria-label="Alejar">−</button>
         </div>
       )}
-      {!INK && !tvMode && tilt && glEnabled && glStatus === "ready" && (
-        <div className="orbit-tools" role="group" aria-label="Cámara 3D">
-          <div className="orbit-col">
-            <button onClick={() => applyOrbit(applyTiltDelta(orbitRef.current, ORBIT_TILT_STEP), true)} aria-label="Cámara más cenital" title="Cámara más cenital">▲</button>
-            <button onClick={() => applyOrbit(applyTiltDelta(orbitRef.current, -ORBIT_TILT_STEP), true)} aria-label="Cámara más rasante" title="Cámara más rasante">▼</button>
-          </div>
-          <div className="orbit-col">
-            <button onClick={() => applyOrbit(rotateOrbitStep(orbitRef.current, -1), true)} aria-label="Girar la cámara a la izquierda (Q)" title="Girar a la izquierda (Q)">⟲</button>
-            <button onClick={() => applyOrbit(rotateOrbitStep(orbitRef.current, 1), true)} aria-label="Girar la cámara a la derecha (E)" title="Girar a la derecha (E)">⟳</button>
-          </div>
-          <button
-            className="orbit-compass"
-            onClick={resetOrbitView}
-            aria-label="Restablecer orientación de la cámara (R)"
-            title="Restablecer orientación (R)"
-          >
-            <span
-              className="orbit-dial"
-              style={{ transform: `rotate(${orbitUi.azimuthDeg}deg)` }}
-            >
-              <span className="orbit-n">N</span>
-            </span>
-          </button>
-        </div>
-      )}
-      {!INK && !tvMode && !menuHidden && (
-        <div className="panel">
-          <div className="sheet-handle" aria-hidden="true" />
-          <div className="panel-head">
-            <h1>Aeropuertitos</h1>
-            <button className="tool-btn" onClick={() => setMenuHidden(true)} title="Ocultar menú (M)" aria-label="Ocultar menú">«</button>
-          </div>
-          {focusCfg && <p className="sub" style={{ margin: "0 0 6px" }}>Hora local en {focusCfg.iata}: <b>{localTime(focusCfg)}</b></p>}
-          <select value={scene} onChange={(e) => onSceneChange(e.target.value)} aria-label="Escena">
-            {airports.map((a) => (
-              <option key={a.icao} value={a.icao}>
-                {a.iata} · {a.name}
-              </option>
-            ))}
-            <option value={REGIONAL}>Regional · IAD + DCA</option>
-          </select>
-          {scene === REGIONAL && (
-            <>
-              <h2>Enfoque del panel</h2>
-              <div className="seg">
-                {REGIONAL_ICAOS.map((icao) => {
-                  const cfg = airports.find((a) => a.icao === icao);
-                  return (
-                    <button key={icao} className={focus === icao ? "on" : ""} onClick={() => setFocus(icao)}>
-                      {cfg?.iata ?? icao}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="sub">El panel sigue al aeropuerto de enfoque; un click en el mapa o en un avión también lo cambia.</p>
-            </>
-          )}
-
-          <h2>Detalle del aeropuerto{focusCfg ? ` · ${focusCfg.iata}` : ""}</h2>
-          <div className="row"><span>Aterrizan</span><b>{focusLive?.atis?.landing.join(", ") || "sin datos"}</b></div>
-          <div className="row"><span>Despegan</span><b>{focusLive?.atis?.departing.join(", ") || "sin datos"}</b></div>
-          <div className="row"><span>En el aire</span><b>{focusAirborne}</b></div>
-          <div className="row"><span>En tierra</span><b>{focusGround}</b></div>
-          <div className="row"><span>Puertas ocupadas</span><b>{focusLive?.stands ? `${focusLive.stands.occupied} de ${focusLive.stands.total}` : "sin datos"}</b></div>
-          <div className="row"><span>Rendimiento</span><b>{fps} fps · {TIER_LABEL[resolvedTier]}{qualitySetting === "auto" ? " (auto)" : ""}</b></div>
-          <details className="perf-details">
-            <summary>Detalle de rendimiento</summary>
-            <div className="row"><span>Tiempo de frame</span><b>{perfStats ? `${perfStats.frameMs.toFixed(1)} ms` : "-"}</b></div>
-            <div className="row"><span>Escalón aplicado</span><b>{TIER_LABEL[resolvedTier]}{reliefLevel > 0 ? ` · alivio ${reliefLevel}` : ""}</b></div>
-            <div className="row"><span>DPR en uso</span><b>{perfStats ? perfStats.dpr.toFixed(2) : "-"}</b></div>
-            <div className="row"><span>Draw calls (WebGL)</span><b>{perfStats?.drawCalls ?? "-"}</b></div>
-            <div className="row"><span>Triángulos</span><b>{perfStats?.triangles ?? "-"}</b></div>
-            <div className="row"><span>Texturas en GPU</span><b>{perfStats?.textures ?? "-"}</b></div>
-            <div className="row"><span>Geometrías en GPU</span><b>{perfStats?.geometries ?? "-"}</b></div>
-            <div className="row"><span>Luces dibujadas (puntos + luminarias)</span><b>{perfStats?.lightPointsDrawn != null ? perfStats.lightPointsDrawn.toLocaleString() : "-"}</b></div>
-            <div className="row"><span>Aviones actualizados</span><b>{perfStats?.aircraftUpdated != null ? `${perfStats.aircraftUpdated} de ${perfStats.aircraftTotal}` : "-"}</b></div>
-            {formatServerHealth(serverHealth) && (
-              <div className="row"><span>Servidor</span><b>{formatServerHealth(serverHealth)}</b></div>
-            )}
-            <p className="sub">Con estos números (fps, ms y escalón) se puede afinar el rendimiento de tu pantalla sin adivinar. La Automática busca sostener 60 fps: si la ventana cae bajo 50 aplica alivio paso a paso antes de bajar el escalón. Con ?perf=1 en la URL quedan fijos en una esquina.</p>
-          </details>
-
-          <h2>Modo visual</h2>
-          <div className="seg" style={{ marginBottom: 6 }}>
-            <button className={tilt ? "on" : ""} onClick={() => onTiltChange(true)}>Inclinada</button>
-            <button className={!tilt ? "on" : ""} onClick={() => onTiltChange(false)}>Cenital</button>
-          </div>
-          {tilt && glStatus === "ready" && (
-            <p className="sub" style={{ margin: "0 0 6px" }}>Inclinada en 3D (WebGL): modelos por tipo, liveries con textura y jet bridges por puerta{scene === REGIONAL ? ", en los dos aeropuertos a la vez" : ""}.</p>
-          )}
-          {tilt && glStatus === "ready" && (
-            <p className="sub" style={{ margin: "0 0 6px" }}>
-              Cámara libre: Alt + arrastrar (o botón derecho) gira e inclina; en el celular, girá dos dedos sobre el mapa.
-              La brújula o la tecla R vuelven a la vista clásica{isDefaultOrbit(orbitUi) ? "" : ` (ahora: ${Math.round(orbitUi.azimuthDeg)}°)`}.
-            </p>
-          )}
-          {tilt && glStatus === "failed" && (
-            <p className="sub" style={{ margin: "0 0 6px" }}>WebGL no disponible en este navegador: inclinada en 2D clásico.</p>
-          )}
-          {!tilt && glStatus === "ready" && motor !== "2d" && (
-            <p className="sub" style={{ margin: "0 0 6px" }}>Cenital en 3D (WebGL): la misma escena desde arriba, norte arriba y sin sombras; los techos, los modelos y las luminarias son los de la inclinada{scene === REGIONAL ? ", en los dos aeropuertos a la vez" : ""}. La cámara libre es solo de la inclinada: tu órbita queda guardada y vuelve al regresar.</p>
-          )}
-          {!tilt && glStatus === "failed" && (
-            <p className="sub" style={{ margin: "0 0 6px" }}>WebGL no disponible en este navegador: cenital en 2D clásico.</p>
-          )}
-          <select value={mode} onChange={(e) => setMode(e.target.value as "auto" | "dia" | "noche")} aria-label="Modo dia/noche">
-            <option value="auto">Automático ({night ? "noche" : "día"} en {focusCfg?.iata ?? ""})</option>
-            <option value="dia">Día</option>
-            <option value="noche">Noche</option>
-          </select>
-          {night && focusNasr && <p className="sub">Luces del aeródromo según FAA NASR y el estándar: borde con zona amarilla final, centerline con aviso rojo, TDZ, aproximación con destelladores secuenciados, PAPI y centerline verde de taxiways con nombre.</p>}
-
-          <h2>Rendimiento</h2>
-          <div className="row"><span>Calidad</span></div>
-          <select value={qualitySetting} onChange={(e) => setQualitySetting(e.target.value as QualitySetting)} aria-label="Calidad">
-            <option value="auto">Automática (ahora: {TIER_LABEL[resolvedTier]})</option>
-            <option value="alta">Alta</option>
-            <option value="media">Media</option>
-            <option value="baja">Baja</option>
-          </select>
-          <div className="row" style={{ marginTop: 6 }}><span>Motor</span></div>
-          <select value={motor} onChange={(e) => setMotor(e.target.value as MotorSetting)} aria-label="Motor de render">
-            <option value="auto">Automático</option>
-            <option value="gl">3D WebGL</option>
-            <option value="2d">Clásico 2D</option>
-          </select>
-          <p className="sub" style={{ margin: "6px 0 0" }}>
-            {motor === "2d"
-              ? "Motor clásico 2D forzado: WebGL no se usa."
-              : "La calidad ajusta FPS, sombras y resolución; en Automática busca sostener 60 fps y sube y baja sola según lo medido."}
-          </p>
-          <div className="row" style={{ marginTop: 6 }}><span>Tamaño de aviones</span></div>
-          <select value={aircraftSizeSetting} onChange={(e) => setAircraftSizeSetting(e.target.value as AircraftSizeSetting)} aria-label="Tamaño de aviones">
-            <option value="real">Real (1,0×)</option>
-            <option value="grande">Grande (1,35×)</option>
-            <option value="extra">Extra (1,7×)</option>
-          </select>
-          <p className="sub" style={{ margin: "6px 0 0" }}>
-            A escala real los aviones se leen chicos: Grande y Extra exageran solo el dibujo (como el ejemplo), sin tocar posiciones ni rutas. Los vehículos y autos acompañan con la mitad del aumento (Grande: 1,18×; Extra: 1,35×), cada uno sobre su lugar.
-          </p>
-          <div className="row" style={{ marginTop: 6 }}><span>Tiempo</span></div>
-          <div className="seg" style={{ marginBottom: 6 }}>
-            <button className={timeMode === "real" ? "on" : ""} onClick={() => setTimeMode("real")}>Tiempo real</button>
-            <button className={timeMode === "retraso" ? "on" : ""} onClick={() => setTimeMode("retraso")}>Con retraso</button>
-          </div>
-          <p className="sub" style={{ margin: "0 0 6px" }}>
-            {timeMode === "retraso"
-              ? `Retraso: ${delaySec} s. Se ve lo que pasó hace ${delaySec} s, interpolado entre datos conocidos de ambos lados: sin saltos ni vueltas para atrás.`
-              : "En vivo, con predicción entre actualizaciones (cada 5 s). Con retraso se ve todo 60 s atrás, mucho más suave."}
-          </p>
-          <div className="row" style={{ marginTop: 6 }}><span>Suelo</span></div>
-          <select value={groundSetting} onChange={(e) => setGroundSetting(e.target.value as GroundSetting)} aria-label="Modo de suelo">
-            <option value="detallado">Detallado (dibujo propio)</option>
-            <option value="satelital">Satelital (foto Esri)</option>
-          </select>
-          <p className="sub" style={{ margin: "6px 0 0" }}>
-            {groundSetting === "satelital"
-              ? "Foto satelital en vivo (Esri World Imagery) cacheada en este equipo; si no hay red, vuelve solo a Detallado. Solo afecta la vista 3D."
-              : "Suelo dibujado por la app con el detalle de la Fase 12: losas, goma en las zonas de contacto, manchas y líneas de puerta."}
-          </p>
-          {satNotice && <p className="sub" style={{ margin: "6px 0 0", color: "#b3543f" }}>{satNotice}</p>}
-
-          <h2>Buscar</h2>
-          <input type="text" placeholder="Callsign, matrícula o tipo..." value={search} onChange={(e) => setSearch(e.target.value)} />
-
-          <h2>Colección de liveries</h2>
-          <p className="sub" style={{ margin: "0 0 6px" }}>{seenCount} de {ALL_LIVERIES.length} liveries vistas</p>
-          <button onClick={() => setShowCollection(true)}>Ver colección</button>
-
-          <h2>ATIS {focusLive?.atis?.code ? `· Info ${focusLive.atis.code}` : ""}</h2>
-          {focusLive?.atis ? (
-            <>
-              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                <span className="atis-code">{focusLive.atis.code ?? "?"}</span>
-                <span className="sub">
-                  {focusLive.atis.time ? `${focusLive.atis.time}Z` : ""}
-                  <br />Actualizado {fmtAge(focusLive.feeds.atis?.ageSec)}
-                </span>
-              </div>
-              <p className="atis-text">{focusLive.atis.text}</p>
-            </>
-          ) : (
-            <p className="sub">Sin ATIS todavía.</p>
-          )}
-
-          <h2>METAR</h2>
-          {focusLive?.metar ? (
-            <>
-              <div className="row"><span>Viento</span><b>{focusLive.metar.windDir ?? "VRB"}° a {focusLive.metar.windKt ?? "?"} kt{focusLive.metar.gustKt ? `, ráfagas ${focusLive.metar.gustKt} kt` : ""}</b></div>
-              <div className="row"><span>Visibilidad</span><b>{focusLive.metar.visibility ?? "?"} SM</b></div>
-              <div className="row"><span>Temperatura</span><b>{focusLive.metar.tempC ?? "?"} °C</b></div>
-              <div className="row"><span>Categoría</span><b>{focusLive.metar.flightCategory ?? "?"}</b></div>
-            </>
-          ) : (
-            <p className="sub">Sin METAR todavía.</p>
-          )}
-
-          <h2>Fuentes en vivo</h2>
-          {focusLive &&
-            Object.entries(focusLive.feeds).map(([name, f]) => (
-              <div className="row" key={name}>
-                <span>{name}</span>
-                <b className={f.ok ? "feed-ok" : "feed-bad"}>{f.ok ? fmtAge(f.ageSec) : "con error"}</b>
-              </div>
-            ))}
-
-          {selected && (
-            <div className="detail">
-              <h3>{selected.callsign || selected.reg || selected.hex}</h3>
-              {scene === REGIONAL && selectedCtxCfg && (
-                <div className="row"><span>Aeropuerto</span><b>{selectedCtxCfg.iata} · {selectedCtxCfg.name}</b></div>
-              )}
-              {airlineForCallsign(selected.callsign) && (
-                <div className="row">
-                  <span>Aerolínea</span>
-                  <b>
-                    <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: airlineForCallsign(selected.callsign)!.color, marginRight: 5, border: "1px solid #1d2733" }} />
-                    {airlineForCallsign(selected.callsign)!.name}
-                  </b>
-                </div>
-              )}
-              {selectedLivery && selectedLivery.id !== "PLAIN" && (
-                <div className="row"><span>Livery</span><b>{selectedLivery.special ? "★ " : ""}{selectedLivery.name}</b></div>
-              )}
-              <div className="row"><span>Matrícula</span><b>{selected.reg ?? "?"}</b></div>
-              {selected.ground && <div className="row"><span>Stand/Puerta</span><b>{selected.stand ?? "fuera de stand"}</b></div>}
-              {selected.ground && taxiRoute && (
-                <div className="row">
-                  <span>Ruta predicha</span>
-                  <b>{Math.round(taxiRoute.lengthM)} m{taxiRoute.target.type === "dep" ? ` a pista ${taxiRoute.target.runway ?? ""}` : " a terminales"}</b>
-                </div>
-              )}
-              <div className="row"><span>Tipo</span><b>{selected.type ?? "?"} {selected.desc ? `· ${selected.desc}` : ""}</b></div>
-              <div className="row"><span>Año</span><b>{selected.year ?? "?"}</b></div>
-              <div className="row"><span>Altitud</span><b>{selected.ground ? "en tierra" : `${selected.altFt ?? "?"} ft`}</b></div>
-              <div className="row"><span>Velocidad</span><b>{selected.speedKt ?? "?"} kt</b></div>
-              <div className="row"><span>Rumbo</span><b>{selected.track ?? "?"}°</b></div>
-              <div className="row"><span>Vertical</span><b>{selected.vertRate ?? "?"} ft/min</b></div>
-              <div className="row"><span>Squawk</span><b>{selected.squawk ?? "?"}</b></div>
-              <div className="row"><span>Posición</span><b>{fmtAge(selected.seenSec)}</b></div>
-              <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
-                <button className={follow ? "on" : ""} onClick={() => setFollow(!follow)}>
-                  {follow ? "Siguiendo" : "Seguir"}
-                </button>
-                <button onClick={() => { setSelectedHex(null); setFollow(false); }}>Cerrar</button>
-              </div>
-            </div>
-          )}
-
-          <h2>Créditos</h2>
-          <p className="sub">
-            <button onClick={() => setShowAbout(!showAbout)}>{showAbout ? "Ocultar" : "Ver atribuciones"}</button>
-          </p>
-          {showAbout && (
-            <div className="sub">
-              <p>Mapa: © OpenStreetMap contributors (ODbL). Aviones: adsb.fi (uso personal, no comercial) con respaldo de adsb.lol. ATIS: atis.info. Datos de pistas y luces: FAA NASR. METAR: aviationweather.gov. Trenes, autos, camiones y mobile lounges: simulados.</p>
-              <p>Proyecto interno de fan, sin afiliación con IAD, DCA, MWAA, adsb.fi, atis.info ni ninguna de las fuentes. Sin login, para uso en la red local.</p>
-            </div>
-          )}
-        </div>
-      )}
-      {!INK && !tvMode && selInfo && (
-        <div className="acard" role="dialog" aria-label={`Ficha de ${selInfo.title}`}>
-          <div className="acard-head">
-            <span className="acard-title">{selInfo.title}</span>
-            <button
-              className="tool-btn"
-              onClick={() => { setSelectedHex(null); setFollow(false); }}
-              aria-label="Cerrar ficha"
-            >×</button>
-          </div>
-          {(selInfo.airlineName || selInfo.liveryName) && (
-            <div className="acard-sub">
-              {selInfo.airlineName ?? selInfo.liveryAirline ?? ""}
-              {selInfo.liveryName
-                ? ` · ${selInfo.liverySpecial ? "★ " : ""}${selInfo.liveryName}`
-                : ""}
-            </div>
-          )}
-          <div className="row"><span>Tipo</span><b>{selInfo.type ?? "?"}{selInfo.typeDesc ? ` · ${selInfo.typeDesc}` : ""}</b></div>
-          <div className="row"><span>Matrícula</span><b>{selInfo.reg ?? "?"}</b></div>
-          <div className="row"><span>Altitud</span><b>{selInfo.ground ? "En tierra" : selInfo.altFt != null ? `${selInfo.altFt} ft` : "?"}</b></div>
-          <div className="row"><span>Velocidad</span><b>{selInfo.speedKt != null ? `${selInfo.speedKt} kt` : "?"}</b></div>
-          <div className="row"><span>Rumbo</span><b>{selInfo.headingDeg != null ? `${selInfo.headingDeg}°` : "?"}</b></div>
-          {selInfo.vertRateFpm != null && (
-            <div className="row"><span>Vertical</span><b>{selInfo.vertRateFpm} ft/min</b></div>
-          )}
-          {selInfo.lastHeardSec != null && (
-            <div className="row"><span>Última señal</span><b>{fmtAge(selInfo.lastHeardSec)}</b></div>
-          )}
-          {selInfo.squawk && (
-            <div className="row"><span>Squawk</span><b>{selInfo.squawk}</b></div>
-          )}
-          {selInfo.ground && (
-            <div className="row"><span>Stand/Puerta</span><b>{selInfo.stand ?? "fuera de stand"}</b></div>
-          )}
-          <div className="acard-actions">
-            <button className={follow ? "on" : ""} onClick={() => setFollow(!follow)}>
-              {follow ? "Siguiendo" : "Seguir"}
-            </button>
-            {selInfo.ground && (
-              <button className={routeOn ? "on" : ""} onClick={() => setRouteOn(!routeOn)}>
-                Ruta
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-      {!INK && showCollection && !tvMode && (
-        <div className="collection-overlay">
-          <div className="collection-head">
-            <h2>Colección de liveries</h2>
-            <span className="collection-count">{seenCount} de {ALL_LIVERIES.length} vistas</span>
-            <label className="collection-filter">
-              <input type="checkbox" checked={onlySpecials} onChange={(e) => setOnlySpecials(e.target.checked)} /> Solo especiales
-            </label>
-            <button
-              onClick={() => {
-                if (window.confirm("¿Reiniciar la colección? Se borran todas las liveries vistas.")) {
-                  setCollection(resetCollection());
-                  seenCountedRef.current.clear();
-                }
-              }}
-            >
-              Reiniciar
-            </button>
-            <button onClick={() => setShowCollection(false)}>Cerrar</button>
-          </div>
-          <div className="collection-grid">
-            {ALL_LIVERIES.filter((l) => !onlySpecials || l.special).map((l) => (
-              <LiveryCard key={l.id} livery={l} entry={collection[l.id]} />
-            ))}
-          </div>
-          <p className="collection-note">
-            Una livery cuenta como vista cuando un avión con esa pintura se ve en el mapa con zoom cercano,
-            no por estar en el feed fuera de pantalla. Las especiales (★) se resuelven por matrícula;
-            la tabla es editable en <code>web/src/liveries.ts</code>.
-          </p>
-        </div>
-      )}
     </>
-  );
-}
-
-// Tarjeta de la coleccion: la miniatura se pinta con la MISMA funcion de
-// dibujo del mapa (drawAircraftModel via paintLiveryPreview). Sin ver, se
-// pinta la silueta en gris con "?".
-function LiveryCard({ livery, entry }: { livery: Livery; entry: SeenEntry | undefined }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const seen = !!entry;
-  useEffect(() => {
-    if (ref.current) paintLiveryPreview(ref.current, livery, !seen);
-  }, [livery, seen]);
-  return (
-    <div className={`livery-card${seen ? " seen" : ""}`}>
-      <canvas ref={ref} width={168} height={104} />
-      <div className="livery-name">{livery.special ? "★ " : ""}{livery.airline}</div>
-      <div className="livery-sub">{livery.name} · {livery.exampleType}</div>
-      {seen ? (
-        <div className="livery-meta">
-          Vista {entry!.count} {entry!.count === 1 ? "vez" : "veces"}
-          <br />Primera: {new Date(entry!.firstSeenAt).toLocaleDateString("es-ES")}
-          {entry!.lastReg ? (
-            <>
-              <br />Última: {entry!.lastReg}
-            </>
-          ) : null}
-        </div>
-      ) : (
-        <div className="livery-meta">? Sin ver todavía</div>
-      )}
-    </div>
   );
 }

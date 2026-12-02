@@ -1,25 +1,7 @@
-// Selectores de rendimiento (Fase 6): Calidad y Motor.
-//
-// El usuario reporto en la Pi: "uso bajo pero la interfaz es lenta". El
-// diagnostico en codigo (ver README, Fase 6) apunto al loop de render sin
-// tope de FPS, al shadow map WebGL re-renderizandose cada frame y a
-// asignaciones por frame, no a la CPU del server. Estos selectores dan el
-// control: Calidad ajusta pixelRatio, sombras, tope de FPS y resolucion de
-// la textura de suelo; Motor elige el renderer (Automatico / 3D WebGL /
-// Clasico 2D). Todo este modulo es logica pura y testeable; la aplicacion
-// concreta vive en App.tsx (2D) y en gl/renderer.ts (WebGL).
-//
-// Persistencia: localStorage, claves aeropuertitos-calidad y
-// aeropuertitos-motor. Cualquier fallo de storage cae al default sin
-// romper (mismo patron defensivo que collection.ts).
+// Escalones de calidad (Fase 6): pixelRatio, sombras, tope de FPS y textura de
+// suelo. La eleccion es automatica. Logica pura; la aplica gl/renderer.ts.
 
 export type QualityTier = "alta" | "media" | "baja";
-export type QualitySetting = QualityTier | "auto";
-export type MotorSetting = "auto" | "gl" | "2d";
-export type EngineChoice = "gl" | "2d";
-
-export const QUALITY_KEY = "aeropuertitos-calidad";
-export const MOTOR_KEY = "aeropuertitos-motor";
 
 export interface TierParams {
   // Tope de pixelRatio (devicePixelRatio efectivo del canvas).
@@ -156,12 +138,6 @@ export function stepUpTier(t: QualityTier): QualityTier {
   return TIER_ORDER[Math.min(TIER_ORDER.length - 1, i + 1)];
 }
 
-// Calidad efectiva: el ajuste elegido, o el escalon que mantiene el modo
-// automatico.
-export function resolveTier(setting: QualitySetting, autoTier: QualityTier): QualityTier {
-  return setting === "auto" ? autoTier : setting;
-}
-
 // Paso del modo automatico, evaluado sobre ventanas de 4 s de FPS medido:
 //  - promedio < 25 fps: baja un escalon de inmediato y reinicia el
 //    contador de ventanas buenas;
@@ -212,189 +188,12 @@ export function fpsGateAllows(lastDrawMs: number, nowMs: number, fpsCap: number)
   return nowMs - lastDrawMs >= 1000 / fpsCap - 1;
 }
 
-// Motor efectivo segun el selector y la disponibilidad real de WebGL:
-//  - "2d": siempre el clasico, WebGL ni se inicializa;
-//  - "gl": WebGL si esta disponible; si no, clasico (App muestra el aviso);
-//  - "auto": igual que "gl" hoy (WebGL cuando se puede).
-export function resolveEngine(motor: MotorSetting, webglAvailable: boolean): EngineChoice {
-  if (motor === "2d") return "2d";
-  return webglAvailable ? "gl" : "2d";
-}
-
-// ---------- persistencia ----------
-
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
 
-function defaultStorage(): StorageLike | null {
-  try {
-    return (globalThis as { localStorage?: StorageLike }).localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
-export function loadQualitySetting(
-  storage: StorageLike | null = defaultStorage()
-): QualitySetting {
-  try {
-    const raw = storage?.getItem(QUALITY_KEY);
-    if (raw === "alta" || raw === "media" || raw === "baja" || raw === "auto") return raw;
-  } catch {
-    // storage bloqueado: default
-  }
-  return "auto";
-}
-
-export function saveQualitySetting(
-  v: QualitySetting,
-  storage: StorageLike | null = defaultStorage()
-): void {
-  try {
-    storage?.setItem(QUALITY_KEY, v);
-  } catch {
-    // sin persistencia no pasa nada
-  }
-}
-
-// ---------- tamano de aviones (Fase 8.3) ----------
-//
-// El usuario pidio aviones "un poquito mas grandes": a escala real se
-// leen chicos (el ejemplo, Tiny SFO, exagera el tamanio para que se
-// lean). Es un factor de DIBUJO solamente: no cambia posiciones,
-// rumbos, ocupacion de stands ni rutas; si cambia todo lo que se
-// deriva del tamanio dibujado (puerta del jet bridge, umbrales de LOD
-// por largo proyectado, offset de etiquetas). Persistido aparte, en la
-// misma seccion Rendimiento del panel.
-export type AircraftSizeSetting = "real" | "grande" | "extra";
-
-export const AIRCRAFT_SIZE_KEY = "aeropuertitos-aviones";
-export const AIRCRAFT_SIZE_FACTORS: Record<AircraftSizeSetting, number> = {
-  real: 1.0,
-  grande: 1.35,
-  extra: 1.7,
-};
-// Default Grande (1,35x): es lo que el usuario pidio explicitamente.
-export const DEFAULT_AIRCRAFT_SIZE: AircraftSizeSetting = "grande";
-
-export function aircraftSizeFactor(s: AircraftSizeSetting): number {
-  return AIRCRAFT_SIZE_FACTORS[s] ?? AIRCRAFT_SIZE_FACTORS[DEFAULT_AIRCRAFT_SIZE];
-}
-
-export function loadAircraftSize(
-  storage: StorageLike | null = defaultStorage()
-): AircraftSizeSetting {
-  try {
-    const raw = storage?.getItem(AIRCRAFT_SIZE_KEY);
-    if (raw === "real" || raw === "grande" || raw === "extra") return raw;
-  } catch {
-    // storage bloqueado: default
-  }
-  return DEFAULT_AIRCRAFT_SIZE;
-}
-
-export function saveAircraftSize(
-  v: AircraftSizeSetting,
-  storage: StorageLike | null = defaultStorage()
-): void {
-  try {
-    storage?.setItem(AIRCRAFT_SIZE_KEY, v);
-  } catch {
-    // sin persistencia no pasa nada
-  }
-}
-
-// ---------- suelo (Fase 12) ----------
-//
-// Modo de suelo de las texturas WebGL (base y tiles de detalle):
-// "detallado" es el procedural propio enriquecido de la Fase 12;
-// "satelital" compone fotografia de Esri World Imagery bajada en vivo
-// por el proxy del server (con cache en la Pi) y cae a Detallado si la
-// foto no esta disponible. El motor 2D siempre usa el procedural (ver
-// README, Fase 12). Persistido como los demas ajustes.
-export type GroundSetting = "detallado" | "satelital";
-
-export const GROUND_KEY = "aeropuertitos-suelo";
-export const DEFAULT_GROUND: GroundSetting = "detallado";
-
-export function loadGroundSetting(
-  storage: StorageLike | null = defaultStorage()
-): GroundSetting {
-  try {
-    const raw = storage?.getItem(GROUND_KEY);
-    if (raw === "detallado" || raw === "satelital") return raw;
-  } catch {
-    // storage bloqueado: default
-  }
-  return DEFAULT_GROUND;
-}
-
-export function saveGroundSetting(
-  v: GroundSetting,
-  storage: StorageLike | null = defaultStorage()
-): void {
-  try {
-    storage?.setItem(GROUND_KEY, v);
-  } catch {
-    // sin persistencia no pasa nada
-  }
-}
-
-// ---------- tiempo de reproduccion (Fase 15) ----------
-//
-// "real": el predictor de la Fase 13 extrapola desde el ultimo fix
-// (con la guardia monotonica de la Fase 15). "retraso": se mira lo
-// que paso hace 60 s con el buffer rodante de playback.ts, donde el
-// muestreo interpola entre fixes conocidos y nada se pasa ni vuelve
-// para atras. El default es tiempo real, como siempre.
+// Reproduccion (Fase 15): "real" extrapola desde el ultimo fix; "retraso"
+// muestra lo que paso hace 60 s, interpolado entre fixes conocidos.
 export type TimeMode = "real" | "retraso";
-
-export const TIME_MODE_KEY = "aeropuertitos-tiempo";
-export const DEFAULT_TIME_MODE: TimeMode = "real";
-
-export function loadTimeMode(
-  storage: StorageLike | null = defaultStorage()
-): TimeMode {
-  try {
-    const raw = storage?.getItem(TIME_MODE_KEY);
-    if (raw === "real" || raw === "retraso") return raw;
-  } catch {
-    // storage bloqueado: default
-  }
-  return DEFAULT_TIME_MODE;
-}
-
-export function saveTimeMode(
-  v: TimeMode,
-  storage: StorageLike | null = defaultStorage()
-): void {
-  try {
-    storage?.setItem(TIME_MODE_KEY, v);
-  } catch {
-    // sin persistencia no pasa nada
-  }
-}
-
-export function loadMotor(storage: StorageLike | null = defaultStorage()): MotorSetting {
-  try {
-    const raw = storage?.getItem(MOTOR_KEY);
-    if (raw === "auto" || raw === "gl" || raw === "2d") return raw;
-  } catch {
-    // default
-  }
-  return "auto";
-}
-
-export function saveMotor(
-  v: MotorSetting,
-  storage: StorageLike | null = defaultStorage()
-): void {
-  try {
-    storage?.setItem(MOTOR_KEY, v);
-  } catch {
-    // idem
-  }
-}

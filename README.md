@@ -1044,8 +1044,14 @@ Solo en la vista de tinta, salvo los datos de OSM, que son de las dos.
 
 - 23 puestos de DCA quedan a más de 200 m del grafo de rodaje (`check-geometry` los lista).
 - Alturas de DCA: las de OSM o las de por defecto.
-- El motor viejo sigue detrás de `?clasico=1`; borrarlo espera aprobación.
 - iPhone y iPad reales: se probó con tamaños emulados.
+
+## Fase 25: fuera el motor viejo
+
+- Se borraron el motor 2D, la vista `?clasico=1`, el modo Satelital (cliente y proxy `/api/sat`), la supresión de fantasmas, la elección de motor y el proveedor de vuelos sin uso, con sus tests. Las secciones de fases anteriores que los describen quedan como historia.
+- Sin WebGL la app muestra un aviso claro en lugar de caer al 2D.
+- La colección v1 se sigue migrando a la v2.
+- Quedan en `web/src/gl` y `groundLayer.ts` ramas `!INK` que hoy solo corren en los tests (fuera del navegador `INK` es falso).
 
 ## Ideas futuras (sin fecha)
 
