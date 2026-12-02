@@ -140,6 +140,9 @@ export class AirportPoller {
   }
 
   async fetchAtis(): Promise<void> {
+    // Aeropuertos sin cobertura de atis.info (config atis: false): el
+    // feed queda en null para siempre, sin pegarle a la API cada 60 s.
+    if (this.cfg.atis === false) return;
     if (this.atis.fetching) return this.atis.fetching;
     this.atis.fetching = (async () => {
       try {

@@ -1053,6 +1053,105 @@ Solo en la vista de tinta, salvo los datos de OSM, que son de las dos.
 - La colección v1 se sigue migrando a la v2.
 - Quedan en `web/src/gl` y `groundLayer.ts` ramas `!INK` que hoy solo corren en los tests (fuera del navegador `INK` es falso).
 
+## Rama aeropuertos-bog-mvd: Bogotá (SKBO) y Montevideo (SUMU)
+
+Dos aeropuertos más con el mismo nivel de detalle que KIAD/KDCA, en la
+rama `aeropuertos-bog-mvd` (main no se tocó; viven acá hasta que Nico
+los mergee). Aparecen solos en el selector: config en
+`server/src/config/airports.ts` y geometría generada con el pipeline
+de siempre (`scripts/fetch-geometry.mjs`, Overpass/OSM). La escena
+Regional sigue siendo IAD + DCA y los mobile lounges siguen siendo
+solo de KIAD (la flota ni se construye en otra escena).
+
+- **SKBO Bogotá El Dorado** (4,7016, −74,1469; elevación 2.548 m):
+  4.785 features, 135 stands mapeados en OSM (con ref de puerta), 303
+  taxiways, 5 terminales (T1 y Puente Aéreo T2 entre ellas), 22
+  hangares, 15 barras de espera; grafo de rodaje de 340 nodos con el
+  96 % en la componente principal y todos los stands cubiertos.
+  Pistas 14L/32R y 14R/32L de 3.800 m: OJO, los designadores son los
+  ACTUALES; la renumeración desde 13L/31R y 13R/31L consta en
+  Wikipedia y la geometría OSM ya usa los nuevos.
+- **SUMU Montevideo Carrasco** (−34,8384, −56,0308): 1.147 features,
+  51 stands mapeados, 56 taxiways, la terminal de pasajeros de
+  Carrasco, 10 barras de espera; grafo de 120 nodos, 88 % en la
+  componente principal, todos los stands cubiertos (las dos
+  cabeceras quedan a ~350 m del grafo: el ruteo entra por el nodo
+  más cercano, como avisa `check-geometry`). Pistas 07/25 (3.200 m)
+  y 01/19 (2.250 m), ambas abiertas e iluminadas según Wikipedia y
+  OurAirports; la cerrada es la vieja 10/28.
+- Ningún stand fue derivado: en ambos aeropuertos OSM trae las
+  posiciones de estacionamiento mapeadas, así que salieron del
+  pipeline estándar. La orientación de cada stand se deriva en
+  runtime como en IAD/DCA.
+
+### Iluminación sin NASR (la única adaptación real)
+
+La FAA solo publica EEUU, así que estos dos no tienen archivo
+`<ICAO>-nasr.json`. En su lugar, `web/src/lightingProfiles.ts`
+declara un perfil por aeropuerto con la misma forma que un NASR
+(`NasrData`), y la app lo usa como respaldo cuando el JSON no
+existe: el constructor de luces, las luminarias 3D y la vista de
+tinta consumen el perfil sin saber de dónde salió. Si un día se
+consigue el dato AIP exacto, entra como datos y nada más cambia.
+
+- **SKBO**: presencia de ALS, centerline y TDZ por cabecera según
+  datos Jeppesen del AIP (ciclo 11-2020, con los designadores de
+  entonces): ALS + TDZ en 14L y 14R (ex 13L/13R), centerline en las
+  cuatro cabeceras (la de 32R por ser el mismo sistema físico
+  bidireccional que 14L), ILS en 14L, 14R y 32L. Asumido estándar y
+  marcado como tal en el perfil: el subtipo del ALS (ALSF-2) y el
+  PAPI en las cuatro cabeceras.
+- **SUMU**: sin fuente pública del detalle por cabecera, rige el
+  PERFIL ESTÁNDAR ASUMIDO completo: borde en ambas pistas, PAPI en
+  las cuatro cabeceras, centerline solo en la principal (07/25),
+  sin ALS ni TDZ declarados.
+
+### Feeds
+
+- **ADS-B**: adsb.fi como siempre; la cobertura terrestre en
+  Sudamérica es más fina que en EEUU y la UI ya convive con tráfico
+  escaso (no hay tráfico sintético).
+- **METAR**: aviationweather.gov por ICAO, sin cambios.
+- **ATIS**: atis.info no cubre ninguno de los dos (devuelve
+  "No results found" para siempre). La config trae `atis: false` en
+  ambos y el poller ni siquiera consulta: el feed queda en null sin
+  reintentos cada 60 s.
+
+### Liveries nuevas
+
+Las que dominan estos hubs, en el estilo de siempre: LATAM (LAN) y
+LATAM Colombia (ARE), Wingo (vuela con el designador RPB de Copa
+Colombia), Clic Air (EFY, ex EasyFly), SATENA (NSE), JetSmart
+(JEC/JAT/JES, con el motivo de colas con fauna), Aerolíneas
+Argentinas (ARG), GOL (GLO), Azul (AZU), Air Europa (AEA) y Paranair
+(AZP). Avianca Express (AVR) hereda la livery de Avianca por
+`OPERATOR_BRANDS`, como los regionales de EEUU. Avianca (AVA), Copa
+(CMP) e Iberia (IBE) ya existían.
+
+### Ajustes del pipeline que salieron de estos dos aeropuertos
+
+- `fetch-geometry.mjs` ignora las relaciones de área de pista sin
+  ref (en SUMU, las relaciones `area:aeroway` de las dos pistas
+  colaban fragmentos fantasma de 300 a 1.000 m como si fueran
+  pistas; sin ref no son una pista operable para esta app).
+- El mismo script recorta agua/landuse a ±14,5 km del centro: la
+  relación del Río de la Plata traía miembros a 225 km y rompía el
+  control de datos y la escala del suelo. En KIAD/KDCA/SKBO el
+  recorte es un no-op (máximo real: 11,5 km).
+- `scripts/check-geometry.mjs` ahora controla los cuatro
+  aeropuertos: 0 errores en los cuatro.
+
+### Verificación (y lo no verificado)
+
+- Tests: web 609 → 623, server 64 → 69 (los nuevos cubren config,
+  estructura de la geometría real, cobertura del grafo, derivación
+  de orientaciones, resolución del perfil y generación de luces sin
+  NASR, y el salteo limpio de los lounges). Build limpio y chequeos
+  en vivo contra el build de producción local en la entrega.
+- No verificado, como en todas las fases: el detalle visual en la
+  pantalla de Nico (iPad/PC) y la densidad real de ADS-B en tierra
+  en BOG/MVD a distintas horas.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

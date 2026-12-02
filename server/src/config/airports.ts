@@ -6,6 +6,10 @@ export interface AirportConfig {
   lon: number;
   adsbRadiusNm: number;
   timezone: string;
+  // atis.info solo cubre EEUU (y un puñado de aeropuertos): en el resto
+  // devuelve "No results found" para siempre. false = ni se consulta:
+  // el feed queda en null sin reintentos eternos cada 60 s.
+  atis?: boolean;
 }
 
 // Para agregar un aeropuerto: sumar una entrada aca y generar su geometria con
@@ -29,6 +33,28 @@ export const AIRPORTS: AirportConfig[] = [
     lon: -77.0402,
     adsbRadiusNm: 25,
     timezone: "America/New_York",
+  },
+  {
+    // Rama aeropuertos-bog-mvd: sin NASR (es solo EEUU); la iluminacion
+    // sale del perfil declarado en web/src/lightingProfiles.ts.
+    icao: "SKBO",
+    iata: "BOG",
+    name: "Bogotá El Dorado Intl",
+    lat: 4.7016,
+    lon: -74.1469,
+    adsbRadiusNm: 25,
+    timezone: "America/Bogota",
+    atis: false,
+  },
+  {
+    icao: "SUMU",
+    iata: "MVD",
+    name: "Montevideo Carrasco Intl",
+    lat: -34.8384,
+    lon: -56.0308,
+    adsbRadiusNm: 25,
+    timezone: "America/Montevideo",
+    atis: false,
   },
 ];
 
