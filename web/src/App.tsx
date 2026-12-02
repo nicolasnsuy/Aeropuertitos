@@ -100,6 +100,7 @@ import {
 } from "./perfBudget";
 import { createLoungeFleet, type LoungeFleet } from "./lounges";
 import { offscreenPx } from "./viewCulling";
+import { formatServerHealth, type ServerHealth } from "./serverHealth";
 import {
   PALETTES,
   drawGroundLayer,
@@ -409,6 +410,9 @@ export default function App() {
   // WebGL, draw calls/triangulos/memoria de renderer.info). Se
   // publica a 1 Hz junto con el FPS, nunca por frame.
   const [perfStats, setPerfStats] = useState<PerfStats | null>(null);
+  // Fase 17: salud del servidor (GET /api/health) para el detalle de
+  // rendimiento. null = sin dato aun o fetch fallido: la linea se esconde.
+  const [serverHealth, setServerHealth] = useState<ServerHealth | null>(null);
   const perfOverlay = useMemo(
     () => perfOverlayEnabled(typeof window !== "undefined" ? window.location.search : ""),
     []
@@ -493,13 +497,14 @@ export default function App() {
   const resolvedTierRef = useRef<QualityTier>(resolvedTier);
   resolvedTierRef.current = resolvedTier;
   // Fase 12.2: la cache de imagenes satelitales decodificadas sigue al
-  // escalon (Alta 1200, Media 600, Baja 300). El modo Satelital no
-  // precarga nada fuera de lo pedido: las composiciones piden solo
-  // los tiles de la extension/region visible (ver satGround.ts), y en
-  // Baja los tiles de detalle GL estan apagados por el propio
-  // escalon (groundTileCap 0): queda solo la base.
+  // escalon (Alta 1600 desde la Fase 17, Media 600, Baja 300). El
+  // modo Satelital no precarga nada fuera de lo pedido: las
+  // composiciones piden solo los tiles de la extension/region
+  // visible (ver satGround.ts), y en Baja los tiles de detalle GL
+  // estan apagados por el propio escalon (groundTileCap 0): queda
+  // solo la base.
   useEffect(() => {
-    const cap = resolvedTier === "alta" ? 1200 : resolvedTier === "media" ? 600 : 300;
+    const cap = resolvedTier === "alta" ? 1600 : resolvedTier === "media" ? 600 : 300;
     satMgrRef.current?.setImageCap(cap);
   }, [resolvedTier]);
   const qualitySettingRef = useRef<QualitySetting>(qualitySetting);
@@ -1257,6 +1262,26 @@ export default function App() {
     return () => { alive = false; clearInterval(id); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, frameCfg?.icao, airports.length]);
+
+  // Fase 17: salud del servidor cada 10 s (cadencia baja, no hace falta
+  // el ritmo del poll en vivo). Si el fetch falla, la linea del panel se
+  // esconde sola; la app sigue exactamente como antes.
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const r = await fetch("/api/health");
+        if (!alive || !r.ok) { if (alive) setServerHealth(null); return; }
+        const h = (await r.json()) as ServerHealth;
+        if (alive) setServerHealth(h);
+      } catch {
+        if (alive) setServerHealth(null);
+      }
+    };
+    load();
+    const id = setInterval(load, 10000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
 
   const selected = useMemo<SourcedAircraft | null>(() => {
     if (!selectedHex) return null;
@@ -2378,6 +2403,7 @@ export default function App() {
           {perfStats.drawCalls !== null ? ` · ${perfStats.drawCalls} calls · ${(perfStats.triangles ?? 0).toLocaleString()} tris · ${perfStats.textures} tex · ${perfStats.geometries} geo` : " · 2D"}
           {perfStats.lightPointsDrawn !== null ? ` · luces ${perfStats.lightPointsDrawn.toLocaleString()}` : ""}
           {perfStats.aircraftUpdated !== null ? ` · aviones ${perfStats.aircraftUpdated}/${perfStats.aircraftTotal}` : ""}
+          {formatServerHealth(serverHealth) ? ` · servidor ${formatServerHealth(serverHealth)}` : ""}
         </div>
       )}
       {!tvMode && menuHidden && (
@@ -2479,7 +2505,10 @@ export default function App() {
             <div className="row"><span>Geometrías en GPU</span><b>{perfStats?.geometries ?? "-"}</b></div>
             <div className="row"><span>Puntos de luz dibujados</span><b>{perfStats?.lightPointsDrawn != null ? perfStats.lightPointsDrawn.toLocaleString() : "-"}</b></div>
             <div className="row"><span>Aviones actualizados</span><b>{perfStats?.aircraftUpdated != null ? `${perfStats.aircraftUpdated} de ${perfStats.aircraftTotal}` : "-"}</b></div>
-            <p className="sub">Con estos números (fps, ms y escalón) se puede afinar el rendimiento de tu pantalla sin adivinar. Con ?perf=1 en la URL quedan fijos en una esquina.</p>
+            {formatServerHealth(serverHealth) && (
+              <div className="row"><span>Servidor</span><b>{formatServerHealth(serverHealth)}</b></div>
+            )}
+            <p className="sub">Con estos números (fps, ms y escalón) se puede afinar el rendimiento de tu pantalla sin adivinar. La Automática busca sostener 60 fps: si la ventana cae bajo 50 aplica alivio paso a paso antes de bajar el escalón. Con ?perf=1 en la URL quedan fijos en una esquina.</p>
           </details>
 
           <h2>Modo visual</h2>
@@ -2523,7 +2552,7 @@ export default function App() {
           <p className="sub" style={{ margin: "6px 0 0" }}>
             {motor === "2d"
               ? "Motor clásico 2D forzado: WebGL no se usa."
-              : "La calidad ajusta FPS, sombras y resolución; en Automática sube y baja sola según los fps medidos."}
+              : "La calidad ajusta FPS, sombras y resolución; en Automática busca sostener 60 fps y sube y baja sola según lo medido."}
           </p>
           <div className="row" style={{ marginTop: 6 }}><span>Tamaño de aviones</span></div>
           <select value={aircraftSizeSetting} onChange={(e) => setAircraftSizeSetting(e.target.value as AircraftSizeSetting)} aria-label="Tamaño de aviones">

@@ -67,10 +67,29 @@ describe("nextAutoPerf: bajada por la escalera antes que el escalon", () => {
     expect(a.tier).toBe("alta");
   });
 
-  it("la zona media corta la racha y no cambia nada", () => {
+  it("la zona media (50-57) corta la racha y no cambia nada", () => {
     let s = { ...initialAutoPerf("media"), level: 2, goodStreak: 2, lastChangeMs: 0 };
-    s = nextAutoPerf(s, 40, 50000);
+    s = nextAutoPerf(s, 53, 50000);
     expect(s).toMatchObject({ tier: "media", level: 2, goodStreak: 0 });
+  });
+
+  it("Fase 17: el alivio apunta a 60 (entra bajo 50, no entre 50 y 57)", () => {
+    // 49 fps ya es ventana mala: aplica un paso de alivio.
+    const bad = nextAutoPerf(initialAutoPerf("alta"), 49, 10000);
+    expect(bad).toMatchObject({ tier: "alta", level: 1 });
+    // 51 fps es zona muerta: ni alivio ni racha.
+    const mid = nextAutoPerf(
+      { ...initialAutoPerf("alta"), goodStreak: 2 },
+      51,
+      10000
+    );
+    expect(mid).toMatchObject({ tier: "alta", level: 0, goodStreak: 0 });
+    // 56 tampoco suma racha: subir exige mas de 57.
+    const almost = nextAutoPerf(initialAutoPerf("alta"), 56, 10000);
+    expect(almost.goodStreak).toBe(0);
+    // 58 si suma.
+    const good = nextAutoPerf(initialAutoPerf("alta"), 58, 10000);
+    expect(good.goodStreak).toBe(1);
   });
 
   it("fps invalido no cambia el estado (solo corta la racha)", () => {
@@ -122,13 +141,23 @@ describe("initialAutoTier", () => {
     expect(initialAutoTier({ cores: 2 })).toBe("baja");
     expect(initialAutoTier({ memoryGB: 1 })).toBe("baja");
     expect(initialAutoTier({ cores: 2, memoryGB: 8 })).toBe("baja");
+    // La debilidad manda sobre la pantalla chica.
+    expect(initialAutoTier({ cores: 2, smallScreen: true })).toBe("baja");
   });
 
-  it("una Pi (4 nucleos) y cualquier senal desconocida arrancan en Media", () => {
-    expect(initialAutoTier({ cores: 4, memoryGB: 4 })).toBe("media");
-    expect(initialAutoTier({})).toBe("media");
-    expect(initialAutoTier({ cores: null, memoryGB: null })).toBe("media");
-    expect(initialAutoTier({ cores: 16, memoryGB: 16 })).toBe("media");
+  it("Fase 17: iPad/PC (4+ nucleos) y la senal desconocida arrancan en Alta", () => {
+    // Un iPad expone 4+ nucleos en Safari; una PC, mas.
+    expect(initialAutoTier({ cores: 4, memoryGB: 4 })).toBe("alta");
+    expect(initialAutoTier({ cores: 8 })).toBe("alta");
+    expect(initialAutoTier({ cores: 16, memoryGB: 16 })).toBe("alta");
+    expect(initialAutoTier({})).toBe("alta");
+    expect(initialAutoTier({ cores: null, memoryGB: null })).toBe("alta");
+  });
+
+  it("Fase 17: un telefono de pantalla chica arranca en Media", () => {
+    expect(initialAutoTier({ cores: 8, smallScreen: true })).toBe("media");
+    expect(initialAutoTier({ smallScreen: true })).toBe("media");
+    expect(initialAutoTier({ cores: 8, smallScreen: false })).toBe("alta");
   });
 });
 

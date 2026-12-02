@@ -39,20 +39,40 @@ function fakeStorage(): StorageLike & { map: Map<string, string> } {
 }
 
 describe("TIER_PARAMS (mapeo de escalones)", () => {
-  it("alta: pixelRatio 2, sombras 2048, 60 fps, textura 4096", () => {
+  it("alta: pixelRatio 2, sombras 4096, 120 fps, textura 4096 (Fase 17)", () => {
     const p = TIER_PARAMS.alta;
     expect(p.pixelRatioCap).toBe(2);
-    expect(p.shadowMapSize).toBe(2048);
-    expect(p.fpsCap).toBe(60);
+    expect(p.shadowMapSize).toBe(4096);
+    expect(p.fpsCap).toBe(120);
     expect(p.groundTextureMaxPx).toBe(4096);
     expect(p.aircraftShadows).toBe(true);
   });
-  it("media: pixelRatio 1.5, sombras 1024, 30 fps, textura 3072", () => {
+  it("media: pixelRatio 1.5, sombras 1024, 60 fps, textura 3072 (Fase 17)", () => {
     const p = TIER_PARAMS.media;
     expect(p.pixelRatioCap).toBe(1.5);
     expect(p.shadowMapSize).toBe(1024);
-    expect(p.fpsCap).toBe(30);
+    expect(p.fpsCap).toBe(60);
     expect(p.groundTextureMaxPx).toBe(3072);
+  });
+  it("presupuestos Fase 17: FULL, tiles, cache y lateral por escalon", () => {
+    expect(TIER_PARAMS.alta.fullLodCap).toBe(48);
+    expect(TIER_PARAMS.media.fullLodCap).toBe(12);
+    expect(TIER_PARAMS.baja.fullLodCap).toBe(-1);
+    expect(TIER_PARAMS.alta.groundTileCap).toBe(40);
+    expect(TIER_PARAMS.media.groundTileCap).toBe(20);
+    expect(TIER_PARAMS.baja.groundTileCap).toBe(0);
+    expect(TIER_PARAMS.alta.textureCacheMB).toBe(256);
+    expect(TIER_PARAMS.media.textureCacheMB).toBe(160);
+    expect(TIER_PARAMS.baja.textureCacheMB).toBe(48);
+    // 2048 en todo escalon con FULL (Media incluida); Baja no tiene
+    // FULL y conserva 1024.
+    expect(TIER_PARAMS.alta.liverySideMaxPx).toBe(2048);
+    expect(TIER_PARAMS.media.liverySideMaxPx).toBe(2048);
+    expect(TIER_PARAMS.baja.liverySideMaxPx).toBe(1024);
+    // Los topes de DPR no cambian: 2 es el nativo del iPad.
+    expect(TIER_PARAMS.alta.pixelRatioCap).toBe(2);
+    expect(TIER_PARAMS.media.pixelRatioCap).toBe(1.5);
+    expect(TIER_PARAMS.baja.pixelRatioCap).toBe(1);
   });
   it("baja: pixelRatio 1, sombras APAGADAS, 30 fps, textura 2048, sin autos ni vineta", () => {
     const p = TIER_PARAMS.baja;
@@ -256,8 +276,8 @@ describe("tamano de aviones (Fase 8.3)", () => {
   });
 
   it("gating de la Fase 8.3: sets de servicio y elevacion de lounges", () => {
-    expect(TIER_PARAMS.alta.serviceCap).toBe(14);
-    expect(TIER_PARAMS.media.serviceCap).toBe(8);
+    expect(TIER_PARAMS.alta.serviceCap).toBe(24);
+    expect(TIER_PARAMS.media.serviceCap).toBe(12);
     expect(TIER_PARAMS.baja.serviceCap).toBe(0);
     expect(TIER_PARAMS.alta.loungeRaise).toBe(true);
     expect(TIER_PARAMS.media.loungeRaise).toBe(true);

@@ -1,8 +1,12 @@
 // Presupuestos de rendimiento (Fase 12.2): la fase de rendimiento
-// dedicada. El usuario reporto la app lenta en el navegador de la Pi
-// (su pantalla principal) y en el iPad. Este modulo concentra, como
-// logica pura y testeable, TODO lo que decide cuanto puede gastar la
-// app en una GPU debil:
+// dedicada. Este modulo concentra, como logica pura y testeable,
+// TODO lo que decide cuanto puede gastar la app en la GPU del
+// dispositivo que MUESTRA la app. Fase 17: el supuesto de dispositivo
+// quedo corregido: la Pi es solo el servidor Coolify y nunca
+// renderiza; se mira desde un iPad o una PC. Los techos se
+// re-apuntaron a esos dispositivos (ver quality.ts y el README,
+// Fase 17) sin sacar las redes de seguridad: la escalera de alivio
+// sigue existiendo y Baja queda intacta como piso.
 //
 //  - la escalera de alivio del modo Automatico (nextAutoPerf): pasos
 //    chicos y reversibles ANTES de bajar el escalon de calidad, con
@@ -42,8 +46,12 @@ import {
 //  4: tope de modelos FULL a 6;
 //  5: sombras apagadas + DPR a 1,0 + sprites de luz al 0,8.
 export const MAX_RELIEF_LEVEL = 5;
-export const RELIEF_STEP_DOWN_FPS = 25;
-export const RELIEF_STEP_UP_FPS = 50;
+// Fase 17: la Automatica apunta a 60 fps (antes protegia 25, el piso
+// de un navegador clase Pi que no existe). El alivio entra cuando la
+// ventana cae bajo 50 y subir exige ventanas sobre 57: la banda
+// 50-57 es la zona muerta anti-oscilacion, sumada a la permanencia.
+export const RELIEF_STEP_DOWN_FPS = 50;
+export const RELIEF_STEP_UP_FPS = 57;
 export const RELIEF_MIN_DWELL_MS = 5000;
 export const RELIEF_UP_DWELL_MS = 10000;
 export const RELIEF_GOOD_WINDOWS_TO_STEP_UP = 3;
@@ -63,13 +71,13 @@ export function initialAutoPerf(tier: QualityTier): AutoPerfState {
 
 // Un paso de la maquina de estados, evaluado por ventana de FPS (la
 // ventana la arma App: 4 s de muestras de 1 s, como siempre).
-//  - avgFps < 25: si paso la permanencia minima, baja UN paso (nivel
+//  - avgFps < 50: si paso la permanencia minima, baja UN paso (nivel
 //    +1, o escalon -1 si la escalera se agoto). Sin permanencia, no
 //    cambia nada (ni siquiera la racha: la ventana mala ya la corta).
-//  - avgFps > 50: suma racha; con 3 ventanas buenas seguidas Y la
+//  - avgFps > 57: suma racha; con 3 ventanas buenas seguidas Y la
 //    permanencia de subida cumplida, sube UN paso (nivel -1, o
 //    escalon +1 si no hay alivio aplicado).
-//  - en el medio: se queda y la racha se corta.
+//  - entre 50 y 57: se queda y la racha se corta.
 // Nunca sube de Alta, nunca baja de Baja, un solo paso por ventana.
 export function nextAutoPerf(
   state: AutoPerfState,
@@ -145,20 +153,27 @@ export function effectiveTierParams(tier: QualityTier, level: number): TierParam
 export interface DeviceSignals {
   cores?: number | null;
   memoryGB?: number | null;
+  // Fase 17: pantalla de telefono (lado menor < 600 px CSS). Un
+  // telefono chico arranca en Media aunque tenga nucleos de sobra:
+  // su limite es termico y de bateria, no de GPU.
+  smallScreen?: boolean | null;
 }
 
 // Escalon inicial del modo Automatico segun senales baratas del
 // dispositivo (sin benchmark: el arranque no puede esperar 1 s).
-// Una Pi 4/5 expone 4 nucleos y poca RAM: arranca en Media como
-// siempre, pero un dispositivo claramente debil (2 nucleos o 1 GB)
-// arranca en Baja y la escalera sube sola si sobra. Nada arranca en
-// Alta: subir es barato y silencioso, bajar a la vista es lo que el
-// usuario reporto como problema.
+// Fase 17: los dispositivos reales son el iPad y la PC (la Pi es
+// solo el servidor), asi que el default es Alta: un iPad expone 4+
+// nucleos en Safari y una PC mas todavia. Siguen dos redes: un
+// dispositivo claramente debil (2 nucleos o 1 GB) arranca en Baja,
+// y un telefono de pantalla chica arranca en Media. Si el arranque
+// se pasa, la escalera de alivio corrige en segundos; si se queda
+// corto, la racha buena sube el escalon.
 export function initialAutoTier(signals: DeviceSignals): QualityTier {
   const cores = signals.cores ?? null;
   const mem = signals.memoryGB ?? null;
   if ((cores !== null && cores <= 2) || (mem !== null && mem <= 1)) return "baja";
-  return "media";
+  if (signals.smallScreen) return "media";
+  return "alta";
 }
 
 // Lectura defensiva de las senales reales del navegador (la parte no
@@ -166,9 +181,15 @@ export function initialAutoTier(signals: DeviceSignals): QualityTier {
 export function collectDeviceSignals(): DeviceSignals {
   try {
     const nav = (globalThis as { navigator?: { hardwareConcurrency?: number; deviceMemory?: number } }).navigator;
+    const scr = (globalThis as { screen?: { width?: number; height?: number } }).screen;
+    const minSide =
+      typeof scr?.width === "number" && typeof scr?.height === "number"
+        ? Math.min(scr.width, scr.height)
+        : null;
     return {
       cores: typeof nav?.hardwareConcurrency === "number" ? nav.hardwareConcurrency : null,
       memoryGB: typeof nav?.deviceMemory === "number" ? nav.deviceMemory : null,
+      smallScreen: minSide !== null ? minSide < 600 : null,
     };
   } catch {
     return {};
@@ -273,7 +294,7 @@ export class TextureByteLedger {
 // visibles, ver viewCulling.ts) y aircraftUpdated/aircraftTotal
 // muestran cuantos aviones recibieron actualizacion de nodo contra
 // cuantos hay en escena: los dos ahorros del render guiado por la
-// vista, visibles en la Pi.
+// vista, visibles en la pantalla del usuario (iPad o PC).
 export interface PerfStats {
   fps: number;
   frameMs: number;

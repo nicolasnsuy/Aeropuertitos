@@ -45,9 +45,10 @@ export class SatGroundManager {
 
   private images = new Map<string, HTMLImageElement>();
   // Fase 12.2: tope de imagenes satelitales decodificadas en memoria,
-  // ajustable por escalon de calidad (App lo baja en Media/Baja: cada
-  // imagen son 256x256 px decodificados y en una GPU debil 1200
-  // imagenes residentes es memoria que compite con las texturas).
+  // ajustable por escalon de calidad (App lo fija por escalon: Alta
+  // 1600 desde la Fase 17, Media 600, Baja 300; este 1200 es solo el
+  // default si nadie lo ajusta). Cada imagen son 256x256 px
+  // decodificados: memoria que compite con las texturas.
   private imageCap = IMAGE_CACHE_CAP;
 
   setImageCap(n: number): void {

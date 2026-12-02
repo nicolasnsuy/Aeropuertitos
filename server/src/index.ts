@@ -12,6 +12,7 @@ import { routeBetweenPoints } from "./lib/taxigraph.js";
 import { project } from "./lib/projection.js";
 import { createSatCache, satTilePath } from "./lib/sat.js";
 import { createFlightInfoProvider } from "./providers/flightInfo.js";
+import { healthSnapshot } from "./lib/health.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // En dev el server corre desde server/src (tsx); en prod desde server/dist.
@@ -31,6 +32,11 @@ for (const cfg of AIRPORTS) {
 }
 
 app.get("/api/airports", async () => AIRPORTS);
+
+// Fase 17: salud del proceso (para el detalle de rendimiento del
+// panel). Sin auth como el resto de la app, sin cache: es una lectura
+// barata de process.memoryUsage() en cada llamada.
+app.get("/api/health", async () => healthSnapshot());
 
 app.get("/api/geometry/:icao", async (req, reply) => {
   const { icao } = req.params as { icao: string };

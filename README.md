@@ -548,6 +548,8 @@ Antes la Automática solo bajaba el escalón entero (un salto grueso y visible).
 
 El panel muestra "Detalle de rendimiento" (desplegable junto a la fila Rendimiento): fps, tiempo de frame en ms, escalón aplicado y nivel de alivio, DPR en uso y, en WebGL, draw calls, triángulos, texturas y geometrías en GPU (de `renderer.info`; en 2D se muestra "-"). Con `?perf=1` en la URL esos números quedan fijos en una esquina de la pantalla. Objetivo tras redesplegar: Automática sosteniendo ~30 fps en la vista inclinada de IAD con tráfico normal; si no lo logra, los números del detalle dicen dónde se va el tiempo.
 
+> **Nota (Fase 17):** los presupuestos por escalón y los umbrales de esta sección quedaron re-apuntados: el objetivo de la Automática pasó a ser 60 fps y los techos subieron para iPad/PC. Ver la sección Fase 17; esta queda como el registro de lo que se construyó en la 12.2.
+
 ### No verificable desde el entorno de desarrollo
 
 Los fps y tiempos de frame reales en la Pi y en el iPad: no hay navegador ni acceso a la red cerrada de Nico en este entorno. Todo lo de arriba son presupuestos en código, auditoría y tests; la medición en hardware real la hace Nico con el readout nuevo tras redesplegar en Coolify.
@@ -691,6 +693,8 @@ La capa dinámica ya recortaba luces, stands y aviones, pero con márgenes fijos
 
 El detalle de Rendimiento suma dos filas (y el overlay `?perf=1` las abrevia): "Puntos de luz dibujados", contados por frame con el mismo test de frustum que hace el renderer sobre los chunks visibles, y "Aviones actualizados: N de M", los nodos que recibieron actualización completa este frame contra el total en escena. En el motor 2D ambas muestran "-".
 
+> **Nota (Fase 17):** donde esta fase (y la 12.2) hablan de medir "en la Pi", léase la pantalla del usuario: la Pi es solo el servidor y nunca renderiza. Los presupuestos que este ahorro protege se re-apuntaron a iPad/PC en la Fase 17.
+
 ### Tests
 
 14 tests nuevos (508 en total: 35 de servidor + 473 de web; antes 494): asignación de chunks que cubre cada punto exactamente una vez con cotas y esfera que lo contienen; una huella de zoom cercano descarta más del 75% de los chunks y la huella entera no descarta ninguno; la regla adaptativa de edificios elige 600 m con edificios agrupados y sube la escalera con edificios repartidos hasta entrar en el tope; la cadencia (en vista/siempre = cada frame, fuera = solo a los 500 ms); y la pureza temporal de la reentrada en los dos modos de tiempo.
@@ -698,6 +702,64 @@ El detalle de Rendimiento suma dos filas (y el overlay `?perf=1` las abrevia): "
 ### No verificable desde el entorno de desarrollo
 
 La ganancia real de fps en la Pi y el iPad: sin navegador ni acceso a la red cerrada de Nico, se mide tras redesplegar en Coolify con el detalle de Rendimiento (a zoom cercano de noche, los puntos de luz dibujados deberían caer a una fracción del total y los aviones actualizados a los visibles + ticks).
+
+## Fase 17 (hecha): memoria del servidor visible en el panel
+
+Pedido de Nico (2026-12-01): en Coolify el container no parecía consumir RAM. Es normal para este servidor: no hay base de datos, los datos en vivo son snapshots chicos en memoria, la geometría se sirve de disco y la caché satelital vive en disco (tope 200 MB); todo el trabajo pesado (3D, texturas) lo hace el navegador, no el container. Lo esperable es un RSS de decenas a ~150 MB.
+
+- Endpoint nuevo `GET /api/health` → `{ ok: true, uptimeSec, rssMB, heapUsedMB, heapTotalMB }` (MB enteros, desde `process.memoryUsage()` y `process.uptime()`; sin auth, como el resto de la app).
+- El panel muestra `Servidor: RSS NN MB (heap NN MB)` en el detalle de Rendimiento y en el overlay `?perf=1`, con fetch cada 10 s. Si el fetch falla, la línea se esconde sola y la app sigue igual.
+- Tests: 4 nuevos (512 en total: 37 de servidor + 475 de web; antes 508). Servidor: forma del snapshot y valores sanos (RSS > 0, heap usado dentro del total). Cliente: formato de la línea desde un valor simulado y ausencia de línea sin dato.
+- Subida: esta sección se construyó local y viajó en el mismo snapshot que la sección siguiente (el re-apunte de presupuestos), porque comparten archivos (App.tsx, este README) y el push es por archivo completo.
+
+### No verificable desde el entorno de desarrollo
+
+El número que importa es el del container en la Pi de Nico tras redesplegar (el RSS medido aquí, en el equipo de desarrollo, es solo una referencia de orden de magnitud).
+
+## Fase 17 (hecha): presupuestos de calidad re-apuntados a iPad y PC
+
+Corrección de supuesto (Nico, 2026-12-01): la Raspberry Pi es SOLO el servidor Coolify; nunca renderiza. La app se mira desde un iPad o una PC. Las Fases 12.2 y 16 habían calibrado los techos y la Automática para un hipotético navegador débil en la Pi que no existe. El dispositivo piso real es el iPad (GPU Apple fuerte, con límites de memoria por tab en Safari y térmicos) y la PC es más fuerte todavía. Esta fase re-apunta los techos a esos dispositivos sin sacar ninguna red de seguridad: todo número sigue siendo un tope en código (`TIER_PARAMS` en `quality.ts`, satélite en `App.tsx`).
+
+### Presupuestos: antes → ahora
+
+| Presupuesto | Alta | Media | Baja |
+| --- | --- | --- | --- |
+| Modelos FULL simultáneos | 25 → **48** | 12 | −1 (sin FULL) |
+| Shadow map | 2048 → **4096** | 1024 | apagado |
+| Tope de FPS | 60 → **120** (sigue a la pantalla: ProMotion/monitores rápidos; a 60 Hz manda el vsync) | 30 → **60** | 30 |
+| Lateral de livery FULL | 2048 | 1024 → **2048** | 1024 (sin uso) |
+| Caché de texturas de liveries | 128 → **256 MB** | 96 → **160 MB** | 48 MB |
+| Tiles de suelo residentes | 24 → **40** | 14 → **20** | 0 |
+| Sets de servicio | 14 → **24** | 8 → **12** | 0 |
+| Caché de imágenes satelitales | 1200 → **1600** | 600 | 300 |
+| DPR (tope) | 2 (sin cambio: es el nativo del iPad, más es desperdicio) | 1,5 | 1 |
+| Textura de suelo base | 4096 | 3072 | 2048 |
+
+Con ~60 aviones en la vista más cargada, 48 FULL es en la práctica todo avión visible con el modelo completo.
+
+### La Automática ahora apunta a 60
+
+- El alivio entra cuando la ventana de 4 s cae bajo **50 fps** (antes 25: protegía un piso que ya no es el objetivo).
+- Subir exige lo de siempre, más estricto: 3 ventanas buenas seguidas sobre **57 fps** (antes 50) y 10 s de permanencia. La banda 50-57 es zona muerta: ni baja ni suma racha, así no oscila alrededor del objetivo.
+- El orden de la escalera no cambia (DPR → sombras → tiles → FULL → escalón) ni sus permanencias (5 s entre bajadas).
+- Arranque (`initialAutoTier`): el default ahora es **Alta** (un iPad expone 4+ núcleos en Safari; una PC, más). Quedan dos redes con las mismas señales de siempre más el tamaño de pantalla: dispositivo claramente débil (≤2 núcleos o ≤1 GB) arranca en **Baja**, y un teléfono de pantalla chica (lado menor < 600 px CSS) arranca en **Media** aunque tenga núcleos de sobra, porque su límite es térmico.
+- El panel lo dice sin vueltas: "La Automática busca sostener 60 fps".
+
+### Lo que NO cambió
+
+- **Baja queda intacta** como piso (mismos números de la Fase 12.2).
+- La escalera de alivio sigue existiendo con el mismo orden y sigue bajando bajo carga sostenida (la red térmica/de sesión no se tocó).
+- Con escalón manual, el alivio no se aplica: la elección del usuario manda, como siempre.
+- Nada quedó sin tope: cada número subido es un cap en `perfBudget.ts`/`quality.ts`, no un "sin límite".
+- El render guiado por la vista (Fase 16) sigue igual: lo de afuera de cámara se sigue sin pagar, ahora con más presupuesto para lo de adentro.
+
+### Tests
+
+3 tests netos nuevos (515 en total: 37 de servidor + 478 de web; la base local ya incluía los 4 de la sección anterior, remota de la Fase 16 eran 508): la tabla de presupuestos nueva completa por escalón, los umbrales de la Automática (49 aplica alivio, 51 y 56 son zona muerta, 58 suma racha) y el arranque por señales (débil → Baja aun con pantalla chica, 4+ núcleos o señal desconocida → Alta, teléfono → Media). Los tests de la escalera y del ledger de texturas se actualizaron a los números nuevos sin cambiar su lógica.
+
+### No verificable desde el entorno de desarrollo
+
+Los fps reales, la temperatura y la memoria de tab en el iPad y la PC de Nico: sin navegador ni acceso a su red cerrada, se observan tras redesplegar en Coolify con el detalle de Rendimiento. Lo verificable acá (presupuestos en código, máquina de estados, tests, build) quedó verde.
 
 ## Ideas futuras (sin fecha)
 

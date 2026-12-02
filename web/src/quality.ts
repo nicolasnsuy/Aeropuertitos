@@ -62,37 +62,48 @@ export interface TierParams {
   // Fase 12.2: presupuesto en MB de la cache de texturas de liveries
   // (lateral + cola + emisivo nocturno, con mipmaps). La cache de la
   // Fase 8.1 no tenia tope y cada livery FULL cuesta ~10 MB de GPU.
+  // Fase 17: los techos se re-apuntaron a iPad/PC (la Pi es solo el
+  // servidor): 256 MB en Alta y 160 en Media, siempre con tope.
   textureCacheMB: number;
-  // Fase 12.2: lado maximo de la textura lateral FULL por escalon. En
-  // Media la FULL se genera a 1024 en vez de 2048: un cuarto de
-  // memoria y de costo de generacion, a cambio de liveries un poco
-  // mas suaves de cerca (la FULL de Media ya es un realce).
+  // Fase 12.2: lado maximo de la textura lateral FULL por escalon.
+  // Fase 17: 2048 en TODOS los escalones con FULL (Media tambien;
+  // antes generaba a 1024). Baja no tiene FULL (fullLodCap -1) y
+  // conserva 1024, sin uso.
   liverySideMaxPx: number;
 }
 
 export const TIER_PARAMS: Record<QualityTier, TierParams> = {
   alta: {
     pixelRatioCap: 2,
-    shadowMapSize: 2048,
-    fpsCap: 60,
+    // Fase 17: sombras 4096 y tope de 120 fps (sigue a la pantalla:
+    // ProMotion en iPad, monitores rapidos en PC; en una de 60 Hz
+    // el vsync manda y queda en 60). Antes: 2048 y 60 (Fase 12.2,
+    // pensado para un navegador debil que no existe: la Pi no
+    // renderiza, es solo el servidor Coolify).
+    shadowMapSize: 4096,
+    fpsCap: 120,
     groundTextureMaxPx: 4096,
     aircraftShadows: true,
     cars: true,
     vignette: true,
-    fullLodCap: 25,
+    // Fase 17: 48 FULL simultaneos (antes 25): en la vista mas
+    // cargada (~60 aviones) es en la practica todo avion visible.
+    fullLodCap: 48,
     envReflections: true,
     strobes: true,
-    groundTileCap: 24,
-    serviceCap: 14,
+    groundTileCap: 40,
+    serviceCap: 24,
     loungeRaise: true,
     lightPointScale: 1,
-    textureCacheMB: 128,
+    textureCacheMB: 256,
     liverySideMaxPx: 2048,
   },
   media: {
     pixelRatioCap: 1.5,
     shadowMapSize: 1024,
-    fpsCap: 30,
+    // Fase 17: Media pasa a 60 fps (antes 30): es el escalon del
+    // iPad sostenido, y 30 se sentia como castigo, no como medio.
+    fpsCap: 60,
     groundTextureMaxPx: 3072,
     aircraftShadows: true,
     cars: true,
@@ -100,12 +111,12 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     fullLodCap: 12,
     envReflections: true,
     strobes: true,
-    groundTileCap: 14,
-    serviceCap: 8,
+    groundTileCap: 20,
+    serviceCap: 12,
     loungeRaise: true,
     lightPointScale: 1,
-    textureCacheMB: 96,
-    liverySideMaxPx: 1024,
+    textureCacheMB: 160,
+    liverySideMaxPx: 2048,
   },
   baja: {
     pixelRatioCap: 1,
