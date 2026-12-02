@@ -761,6 +761,18 @@ Con ~60 aviones en la vista más cargada, 48 FULL es en la práctica todo avión
 
 Los fps reales, la temperatura y la memoria de tab en el iPad y la PC de Nico: sin navegador ni acceso a su red cerrada, se observan tras redesplegar en Coolify con el detalle de Rendimiento. Lo verificable acá (presupuestos en código, máquina de estados, tests, build) quedó verde.
 
+## Fase 17.1 (hecha): que un redeploy nunca rompa la pagina por cache
+
+Fallo real tras redesplegar la Fase 17: el navegador de Nico mostro la pagina en blanco con el error de consola "Failed to load module script: Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of text/html" para `/assets/index-aCVX7tJ7.js`. El bundle del build actual es `index-aCVX7ti7.js`: el navegador tenia cacheado el `index.html` del deploy anterior, que referenciaba el hash viejo; ese archivo ya no existe en el container nuevo, y el fallback SPA respondia el `index.html` (text/html) para cualquier ruta, asi que el navegador rechazaba el "modulo". La logica vive en `server/src/lib/staticServing.ts` (`registerStaticWeb`, usado por `index.ts`, testeado con `app.inject`), con tres reglas:
+
+- **`index.html` nunca se cachea**: `Cache-Control: no-cache` tanto cuando fastifyStatic sirve `/` o `/index.html` como cuando el fallback SPA lo envia. Cada carga revalida y el navegador siempre referencia el bundle del deploy actual.
+- **Archivo inexistente = 404 real**: en el handler de no-encontrado, un path bajo `/assets/` o cuyo ultimo segmento tiene extension (.js, .css, .svg, .png, .webmanifest, .json, ...) devuelve 404 JSON en vez del index. Las rutas SPA sin extension siguen cayendo al index.
+- **`/assets/*` immutable por un ano**: `Cache-Control: public, max-age=31536000, immutable`. Vite pone el hash del contenido en el nombre, asi que es seguro y las cargas repetidas son mas rapidas.
+
+Detalle de implementacion: las reglas de cache se aplican en un hook `onSend` (funcion pura `cacheControlForResponse`: solo respuestas 200, HTML => no-cache, `/assets/*` => immutable, la API no se toca) y no en el `setHeaders` de @fastify/static, porque en la version instalada ese hook escribe sobre la respuesta cruda y el plugin despues pisa `Cache-Control` con su default (`public, max-age=0`) al aplicar los headers via Fastify; quedo comprobado por test que el default ganaba.
+
+Verificacion: 16 tests nuevos (531 en total: 53 de servidor + 478 de web; antes 515), entre ellos la URL exacta del error (`/assets/index-aCVX7tJ7.js` => 404 `application/json`) y el bundle real referenciado por el `dist` construido servido immutable. En vivo contra el build de produccion: `/` 200 text/html con `no-cache`, el asset real 200 con el header immutable, `/api/health` y `/api/live/KIAD` 200. Nota de despliegue: tras subir esta fase puede hacer falta UN refresco fuerte (hard refresh) para desalojar el `index.html` viejo ya cacheado; de ahi en mas los redeploys son transparentes.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

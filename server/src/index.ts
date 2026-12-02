@@ -1,5 +1,4 @@
 import Fastify from "fastify";
-import fastifyStatic from "@fastify/static";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -13,6 +12,7 @@ import { project } from "./lib/projection.js";
 import { createSatCache, satTilePath } from "./lib/sat.js";
 import { createFlightInfoProvider } from "./providers/flightInfo.js";
 import { healthSnapshot } from "./lib/health.js";
+import { registerStaticWeb } from "./lib/staticServing.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // En dev el server corre desde server/src (tsx); en prod desde server/dist.
@@ -207,12 +207,12 @@ app.get("/api/sat/:z/:x/:y", async (req, reply) => {
 });
 
 // En produccion sirve el build de la web (sin login, abierto en la LAN).
+// Fase 17.1: registro y fallback en lib/staticServing.ts, con los
+// headers de cache que evitan que un redeploy rompa la pagina por un
+// index.html cacheado (no-cache en el index, immutable en /assets/*,
+// 404 real para archivos inexistentes).
 if (existsSync(webDist)) {
-  await app.register(fastifyStatic, { root: webDist, prefix: "/" });
-  app.setNotFoundHandler((req, reply) => {
-    if (req.url.startsWith("/api/")) return reply.code(404).send({ error: "No encontrado" });
-    return reply.sendFile("index.html");
-  });
+  await registerStaticWeb(app, webDist);
 }
 
 const port = Number(process.env.PORT || 8080);
