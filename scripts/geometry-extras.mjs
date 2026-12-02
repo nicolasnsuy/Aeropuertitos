@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const R = 6371000;
 const DEG = Math.PI / 180;
-export const EXTRA_KINDS = ["service", "hold", "rail", "part", "crossing", "platform"];
+export const EXTRA_KINDS = ["service", "hold", "rail", "part", "crossing", "platform", "land"];
 
 const SERVICE_WIDTH = { service: 6, unclassified: 7, tertiary: 8, residential: 7, tertiary_link: 6 };
 const NEAR_FIELD_M = 350;
@@ -51,6 +51,46 @@ export function joinRing(parts) {
   return ring;
 }
 
+// Recorta un anillo al cuadrado de lado 2*m (Sutherland-Hodgman).
+export function clipRing(ring, m) {
+  let out = ring;
+  for (const [axis, sign] of [[0, 1], [0, -1], [1, 1], [1, -1]]) {
+    const src = out;
+    out = [];
+    for (let i = 0; i < src.length; i++) {
+      const a = src[i], b = src[(i + 1) % src.length];
+      const da = m - sign * a[axis], db = m - sign * b[axis];
+      if (da >= 0) out.push(a);
+      if (da >= 0 !== db >= 0) {
+        const t = da / (da - db);
+        out.push([round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t)]);
+      }
+    }
+  }
+  return out;
+}
+
+// Anillos cerrados de una lista de vias sueltas (un rio son varios).
+export function joinRings(parts) {
+  const rest = parts.map((p) => [...p]);
+  const rings = [];
+  while (rest.length) {
+    let ring = rest.shift();
+    while (ring[0] !== ring.at(-1)) {
+      const i = rest.findIndex((p) => p[0] === ring.at(-1) || p.at(-1) === ring.at(-1));
+      if (i < 0) break;
+      const [p] = rest.splice(i, 1);
+      if (p[0] !== ring.at(-1)) p.reverse();
+      ring = [...ring, ...p.slice(1)];
+    }
+    if (ring.length > 3 && ring[0] === ring.at(-1)) rings.push(ring);
+  }
+  return rings;
+}
+
+const WATER_CLIP_M = 6000;
+const ISLAND_MIN_M2 = 400;
+
 const round = (v) => Math.round(v * 10) / 10;
 
 export function buildExtras(data, center, features) {
@@ -86,6 +126,26 @@ export function buildExtras(data, center, features) {
       const num = (v) => (Number.isFinite(parseFloat(v)) ? round(parseFloat(v)) : null);
       const height = num(t.height) ?? (num(t["building:levels"]) ? round(num(t["building:levels"]) * 3.2) : null);
       if (height) out.push(feat("part", t, pts, { polygon: true, height, minHeight: num(t.min_height) ?? 0 }));
+    }
+  }
+
+  // Rios y lagos mapeados como relacion (el Potomac): cuerpos de agua con su
+  // anillo exterior unido, y las islas aparte, como tierra encima.
+  const ways = new Map(data.elements.filter((e) => e.type === "way").map((w) => [w.id, w]));
+  const rings = (rel, inner) => joinRings(rel.members
+    .filter((m) => m.type === "way" && (m.role === "inner") === inner)
+    .map((m) => ways.get(m.ref)?.nodes).filter((n) => n?.length > 1));
+  const area = (p) => Math.abs(p.reduce((s, q, i) => {
+    const n = p[(i + 1) % p.length];
+    return s + q[0] * n[1] - n[0] * q[1];
+  }, 0)) / 2;
+  const water = [];
+  for (const rel of data.elements.filter((e) => e.type === "relation" && e.tags?.natural === "water")) {
+    for (const inner of [false, true]) for (const ids of rings(rel, inner)) {
+      const pts = clipRing(ptsOf(ids).slice(0, -1), WATER_CLIP_M);
+      if (pts.length < 3 || (inner && area(pts) < ISLAND_MIN_M2)) continue;
+      pts.push(pts[0]);
+      water.push(feat(inner ? "land" : "water", rel.tags, pts, { polygon: true, extra: true }));
     }
   }
 
@@ -136,7 +196,17 @@ export function buildExtras(data, center, features) {
   const anchors = features
     .filter((f) => ["apron", "terminal", "hangar", "runway", "taxiway"].includes(f.kind))
     .flatMap((f) => f.path);
-  return out.filter((f) => f.path.some((p) => anchors.some((a) => Math.hypot(a[0] - p[0], a[1] - p[1]) < NEAR_FIELD_M)));
+  return [...water, ...out.filter((f) => f.path.some((p) => anchors.some((a) => Math.hypot(a[0] - p[0], a[1] - p[1]) < NEAR_FIELD_M)))];
+}
+
+// La base emite los miembros de una relacion por separado: las puntas abiertas
+// del rio (lineas) y las islas (como si fueran agua). Las reemplaza el anillo
+// unido de los extras.
+export function dropLooseWater(features, extras) {
+  const key = (f) => f.path.map((p) => p.join()).sort()[0];
+  const islands = new Set(extras.filter((f) => f.kind === "land").map(key));
+  const rings = new Set(extras.filter((f) => f.kind === "water").map(key));
+  return features.filter((f) => f.kind !== "water" || (f.polygon && !islands.has(key(f)) && !rings.has(key(f))));
 }
 
 // OSM trae cada torre dos veces: el nodo generico (caja de 12 m) y el
@@ -194,10 +264,12 @@ export async function fetchExtras(center, features) {
   way["highway"~"^(${Object.keys(SERVICE_WIDTH).join("|")})$"](${near});
   way["railway"~"^(rail|subway|light_rail|monorail|people_mover)$"](${near});
   way["railway"="platform"](${near});
+  rel["railway"="platform"](${near});
   rel["building"]["type"="multipolygon"](${near});
   way["building:part"](${near});
   node["aeroway"="holding_position"](${near});
   node["highway"="crossing"](${near});
+  rel["natural"="water"]["type"="multipolygon"](${near});
 );
 out body;
 >;
@@ -219,7 +291,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const geo = JSON.parse(await readFile(file, "utf8"));
   const base = mergeRunways(dropDuplicateTowers(geo.features.filter((f) => !EXTRA_KINDS.includes(f.kind) && !f.extra)));
   const extras = await fetchExtras(geo.origin, base);
-  geo.features = await applyHeightOverrides(icao, [...base, ...extras]);
+  geo.features = await applyHeightOverrides(icao, [...dropLooseWater(base, extras), ...extras]);
   geo.extrasAt = new Date().toISOString();
   const counts = {};
   for (const f of extras) counts[f.kind] = (counts[f.kind] || 0) + 1;

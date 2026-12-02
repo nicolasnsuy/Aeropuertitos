@@ -70,6 +70,9 @@ function terminalFrontOf(ap: SceneAirport) {
   return hit;
 }
 
+// Ancho de la franja de agua baja (Fase 24).
+const SHORE_M = 22;
+
 export const PALETTES = {
   day: {
     // Fase 12 (ajuste): la primera version salia palida y anemica en la
@@ -396,7 +399,39 @@ export function drawGroundLayer(
 
   // Agua con borde propio (Fase 12): la costa se lee como linea clara
   // sobre el pasto, de dia y de noche, en vez de un corte seco.
-  for (const f of byKind(["water"])) {
+  // En tinta es una franja de agua baja pegada a la orilla.
+  if (INK) {
+    const shore = (w: number) => {
+      ctx.lineJoin = "round";
+      for (const [m, color] of [[w, (night ? INK_NIGHT : INK_DAY).shallow], [w * 0.25, pal.waterEdge]] as const) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(1, 2 * m * s);
+        ctx.stroke();
+      }
+    };
+    for (const f of byKind(["water"])) {
+      if (!f.polygon || f.path.length < 3) continue;
+      const b = bboxOf(f.path);
+      if (!hitsVis(b)) continue;
+      // Un estanque chico no queda todo orilla.
+      const w = Math.min(SHORE_M, Math.min(b.maxX - b.minX, b.maxY - b.minY) * 0.12);
+      ctx.save();
+      tracePath(ctx, f.path, toScreen);
+      ctx.closePath();
+      ctx.clip();
+      shore(w);
+      ctx.restore();
+    }
+    for (const f of byKind(["land"])) {
+      if (!f.polygon || !hitsVis(bboxOf(f.path))) continue;
+      tracePath(ctx, f.path, toScreen);
+      ctx.closePath();
+      shore(SHORE_M * 0.6);
+      ctx.fillStyle = pal.grass;
+      ctx.fill();
+    }
+  }
+  for (const f of INK ? [] : byKind(["water"])) {
     if (!f.polygon) continue;
     tracePath(ctx, f.path, toScreen);
     ctx.closePath();

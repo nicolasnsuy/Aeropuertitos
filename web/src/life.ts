@@ -3,6 +3,7 @@
 // el transito y el tren son simulados.
 import { hash01 } from "./groundDetail";
 import { groundExtent } from "./gl/groundTexture";
+import { stationOf } from "./heroes";
 import { rasterize } from "./inkGround";
 import { parkingStripeLines } from "./roads";
 import { pointInPolygon, polygonArea } from "./terminalFront";
@@ -42,8 +43,38 @@ export function along(path: Pt[], cum: number[], d: number): { x: number; y: num
   return { x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t, ux: (b[0] - a[0]) / l, uy: (b[1] - a[1]) / l };
 }
 
-const HARD = new Set(["taxiway", "runway", "road", "service", "parking", "building", "terminal", "hangar", "water", "rail"]);
+const HARD = new Set(["taxiway", "runway", "road", "service", "parking", "building", "terminal", "hangar", "rail"]);
 const HALF: Record<string, number> = { taxiway: 14, runway: 40, road: 6, service: 4, rail: 4 };
+
+// Une vias partidas en tramos que siguen derecho; un desvio queda aparte.
+export function joinLines(paths: Pt[][]): Pt[][] {
+  const rest = paths.map((p) => [...p]);
+  const out: Pt[][] = [];
+  const same = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.5;
+  const turn = (a: Pt, b: Pt, c: Pt) => {
+    const ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - b[0], vy = c[1] - b[1];
+    return (ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) || 1);
+  };
+  while (rest.length) {
+    let line = rest.shift() as Pt[];
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (let side = 0; side < 2; side++) {
+        line.reverse();
+        const [a, b] = [line[line.length - 2], line[line.length - 1]];
+        const fits = rest.flatMap((p, i) => [p, [...p].reverse()]
+          .filter((q) => same(q[0], b)).map((q) => ({ q, i, cos: turn(a, b, q[1]) })))
+          .filter((e) => e.cos > 0.94).sort((e, g) => g.cos - e.cos);
+        if (!fits.length) continue;
+        line = [...line, ...fits[0].q.slice(1)];
+        rest.splice(fits[0].i, 1);
+        grew = true;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
 
 export function planLife(features: GeoFeature[]): LifePlan {
   const plan: LifePlan = { trees: [], cars: [], masts: [], lanes: [], trains: [] };
@@ -56,6 +87,13 @@ export function planLife(features: GeoFeature[]): LifePlan {
       rasterize(hard, W, H, ext.minX, ext.minY, CELL, f, Math.max(HALF[f.kind] ?? 4, (f.width ?? 0) / 2 + 2));
     }
   }
+  // El agua tambien, menos sus islas.
+  const wet = new Uint8Array(W * H), land = new Uint8Array(W * H);
+  for (const f of features) {
+    if (f.kind === "water") rasterize(wet, W, H, ext.minX, ext.minY, CELL, f, 4);
+    else if (f.kind === "land") rasterize(land, W, H, ext.minX, ext.minY, CELL, f, 0);
+  }
+  for (let i = 0; i < hard.length; i++) if (wet[i] && !land[i]) hard[i] = 1;
   // Solo lo que tapa un auto: edificios y calles.
   const built = new Uint8Array(W * H);
   for (const f of features) {
@@ -173,14 +211,14 @@ export function planLife(features: GeoFeature[]): LifePlan {
     else { add(-w / 4, 1); add(w / 4, -1); }
   }
 
-  const rails = features.filter((f) => f.kind === "rail" && f.bridge && f.path.length >= 2)
-    .map((f) => { const cum = cumOf(f.path); return { path: f.path, cum, len: cum[cum.length - 1] }; })
+  const rails = joinLines(features.filter((f) => f.kind === "rail" && f.bridge && f.path.length >= 2).map((f) => f.path))
+    .map((path) => { const cum = cumOf(path); return { path, cum, len: cum[cum.length - 1] }; })
     .filter((r) => r.len > 900).sort((a, b) => b.len - a.len).slice(0, 2);
-  const platform = features.find((f) => f.kind === "platform");
+  const station = stationOf(features);
   for (const r of rails) {
     let stop: number | null = null;
-    if (platform) {
-      const mx = (platform.path[0][0] + platform.path[1][0]) / 2, my = (platform.path[0][1] + platform.path[1][1]) / 2;
+    if (station) {
+      const mx = (station.a[0] + station.b[0]) / 2, my = (station.a[1] + station.b[1]) / 2;
       let best = 40;
       for (let d = 0; d < r.len; d += 5) {
         const p = along(r.path, r.cum, d), q = Math.hypot(p.x - mx, p.y - my);
@@ -197,7 +235,7 @@ export function planLife(features: GeoFeature[]): LifePlan {
 const TRAIN_MPS = 16;
 const TRAIN_ACC = 1;
 const DWELL_S = 30;
-const HEADWAY_S = 240;
+const HEADWAY_S = 360;
 export const TRAIN_LEN = 138;
 
 // Centro del tren (m desde el comienzo de la via) en el instante t; sale de

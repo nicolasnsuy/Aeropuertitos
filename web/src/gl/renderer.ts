@@ -1098,7 +1098,8 @@ export class GlRenderer {
   private disposePlate(plate: PlateState, withVehicles: boolean): void {
     if (plate.groundMesh) {
       this.scene.remove(plate.groundMesh);
-      plate.groundMesh.geometry.dispose();
+      for (const o of [plate.groundMesh, ...plate.groundMesh.children] as THREE.Mesh[]) o.geometry.dispose();
+      for (const o of plate.groundMesh.children as THREE.Mesh[]) (o.material as THREE.Material).dispose();
       (plate.groundMesh.material as THREE.MeshStandardMaterial).map?.dispose();
       (plate.groundMesh.material as THREE.Material).dispose();
       plate.groundMesh = null;
@@ -1211,6 +1212,20 @@ export class GlRenderer {
     // extension ya viene en el marco comun: la placa cae en su sitio.
     mesh.position.set(plan.centerX, 0, -plan.centerY);
     mesh.receiveShadow = true;
+    // Fase 24: fuera de la textura el rio sigue, plano, bajo las nubes.
+    if (INK) {
+      const pal = night ? INK_NIGHT : INK_DAY;
+      for (const [kind, color, z] of [["water", pal.water, -0.4], ["land", pal.grass, -0.2]] as const) {
+        const shapes = plate.data.features
+          .filter((f) => f.kind === kind && f.polygon && f.path.length > 3)
+          .map((f) => new THREE.Shape(f.path.map(([x, y]) => new THREE.Vector2(x - plan.centerX, y - plan.centerY))));
+        if (!shapes.length) continue;
+        const far = new THREE.Mesh(new THREE.ShapeGeometry(shapes), groundMaterial(night, { color, roughness: 1, metalness: 0 }));
+        far.layers.set(NO_OUTLINE_LAYER);
+        far.position.z = z;
+        mesh.add(far);
+      }
+    }
     this.scene.add(mesh);
     plate.groundMesh = mesh;
   }
@@ -1513,7 +1528,7 @@ export class GlRenderer {
     const stands = plateStandPts(plate.data);
     for (const b of buildings) {
       const hero = replaced.has(b.feature);
-      if (hero && heroKind(b.feature) !== "concourse") continue;
+      if (hero && !["concourse", "domes", "curved"].includes(heroKind(b.feature) ?? "")) continue;
       const near = stands.reduce((d, s) => Math.min(d, Math.hypot(s.x - b.cx, s.y - b.cy)), Infinity);
       const kind = facadeKindFor(b, near);
       if (hero) inkRoof(kit, b.feature.path, Math.max(13, Math.min(16, b.heightM)), "concourse");

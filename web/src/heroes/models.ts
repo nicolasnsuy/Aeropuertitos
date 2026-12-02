@@ -74,12 +74,13 @@ export function mainTerminal(k: HeroKit, path: P2[]) {
 // ---------- concourses ----------
 // Planta baja de servicio, piso de salas vidriado, cornisa y lucernario
 // corrido sobre el eje.
-export function concourse(k: HeroKit, path: P2[], h: number) {
+export function concourse(k: HeroKit, path: P2[], h: number, vault = true) {
   const ring = ccw(path);
   k.prism(ring, 0, 4, C.base);
   k.glassWall(ring, 4, h - 1);
   k.prism(ring, h - 1, h, C.fascia, C.roof);
   k.rim(ring, h, 0.6);
+  if (!vault) return;
   const { f, len, wid } = frameOf(ring);
   const STEP = 8;
   for (let s = STEP; s < len - STEP; s += STEP) {
@@ -109,6 +110,80 @@ export function concourse(k: HeroKit, path: P2[], h: number) {
     }
     k.box(...f.at(s + STEP / 2, mid), h, STEP, half * 2, 0.6, f.angle, C.fascia);
   }
+}
+
+// Direccion dominante: la de los lados, pesada por su largo (los lados en
+// escuadra cuentan como la misma).
+function mainAxis(ring: P2[]): number {
+  let c = 0, s = 0;
+  ring.forEach((a, i) => {
+    const b = ring[(i + 1) % ring.length];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]), g = 4 * Math.atan2(b[1] - a[1], b[0] - a[0]);
+    c += l * Math.cos(g);
+    s += l * Math.sin(g);
+  });
+  return Math.atan2(s, c) / 4;
+}
+
+// ---------- Terminal 2 de National ----------
+// Salon alto vidriado con cupulas en modulos de 13,7 m (45 pies) y un ojo de
+// vidrio en cada una. Va sobre la franja mas larga y continua de la huella:
+// la espina, aunque OSM la parta en dos poligonos. Devuelve cuantas cupulas puso.
+const DOME_M = 13.7;
+
+export function terminalDomes(k: HeroKit, paths: P2[][], h: number): number {
+  const rings = paths.map(ccw);
+  const ang = mainAxis(rings.reduce((b, r) => (Math.abs(signedArea(r)) > Math.abs(signedArea(b)) ? r : b)));
+  let best: { f: Frame; runs: [number, number][]; n: number } | null = null;
+  for (const a of [ang, ang + Math.PI / 2]) {
+    const probe = new Frame([0, 0], Math.cos(a), Math.sin(a));
+    const pts = rings.flat().map((p) => probe.to(p));
+    const s0 = Math.min(...pts.map((p) => p[0])), s1 = Math.max(...pts.map((p) => p[0]));
+    const t0 = Math.min(...pts.map((p) => p[1])), t1 = Math.max(...pts.map((p) => p[1]));
+    const cells = Math.floor((s1 - s0) / DOME_M);
+    for (let t = t0; t + 2 * DOME_M <= t1; t += 2) {
+      const ok = (i: number) => [0, 0.5, 1].every((u) => [0, 0.25, 0.5, 0.75, 1].every((v) =>
+        rings.some((r) => inside(...probe.at(s0 + (i + u) * DOME_M, t + v * 2 * DOME_M), r))));
+      const runs: [number, number][] = [];
+      for (let i = 0; i < cells; i++) {
+        if (!ok(i)) continue;
+        const last = runs[runs.length - 1];
+        if (last && last[1] === i) last[1] = i + 1;
+        else runs.push([i, i + 1]);
+      }
+      const keep = runs.filter(([p, q]) => q - p >= 4);
+      const n = keep.reduce((m, [p, q]) => m + q - p, 0);
+      if (n && (!best || n > best.n)) best = { f: new Frame(probe.at(s0, t), probe.ux, probe.uy), runs: keep, n };
+    }
+  }
+  if (!best) return 0;
+  const { f, runs, n } = best;
+  const top = h + 5;
+  for (const [p, q] of runs) {
+    const box: P2[] = [f.at(p * DOME_M, 0), f.at(q * DOME_M, 0), f.at(q * DOME_M, 2 * DOME_M), f.at(p * DOME_M, 2 * DOME_M)];
+    k.glassWall(box, h, top - 0.8);
+    k.prism(box, top - 0.8, top, C.fascia, C.roof);
+    for (let i = p; i < q; i++) for (const row of [0.5, 1.5]) {
+      const [x, y] = f.at((i + 0.5) * DOME_M, row * DOME_M);
+      k.box(x, y, top, DOME_M - 0.6, DOME_M - 0.6, 0.5, f.angle, C.white);
+      k.cyl(x, y, top + 0.5, 1.6, 6.2, 5, C.metal, 16);
+      k.cyl(x, y, top + 2.1, 1.1, 5, 3, C.metal, 16);
+      k.cyl(x, y, top + 3.2, 0.5, 3, 1.5, C.metal, 16);
+      k.cyl(x, y, top + 3.7, 0.4, 1.5, 1.1, C.deepGlass, 12);
+    }
+  }
+  return n * 2;
+}
+
+// ---------- Terminal 1 de National (1941) ----------
+// La curva de siempre, y la rotonda en la punta sur del muelle.
+export function curvedTerminal(k: HeroKit, path: P2[], h: number) {
+  concourse(k, path, h);
+  const tip = path.reduce((b, p) => (p[1] < b[1] ? p : b));
+  const c: P2 = [tip[0], tip[1] + 26];
+  k.cyl(c[0], c[1], h, 3, 13, 13, C.deepGlass, 24);
+  k.cyl(c[0], c[1], h + 3, 0.8, 14.5, 14.5, C.white, 24);
+  k.cyl(c[0], c[1], h + 3.8, 2, 13, 2, C.metal, 24);
 }
 
 // ---------- garajes ----------
@@ -181,10 +256,19 @@ export function hangar(k: HeroKit, path: P2[], h: number, doorsTo: P2 | null) {
 // ---------- torres ----------
 // Por partes OSM (altura y base de cada cuerpo): el tramo vidriado es el
 // ultimo, la cabina.
+const SHAFT_MIN_M = 14;
+const CAB_M = 9;
+
 export function towerFromParts(k: HeroKit, parts: GeoFeature[]) {
   const top = Math.max(...parts.map((p) => p.height ?? 0));
   for (const p of parts) {
-    const z0 = p.minHeight ?? 0, z1 = p.height ?? 0;
+    let z0 = p.minHeight ?? 0;
+    const z1 = p.height ?? 0;
+    // Fuste que llega hasta arriba sin cabina aparte: la cabina es lo ultimo.
+    if (z1 === top && z1 - z0 > SHAFT_MIN_M) {
+      k.prism(p.path, z0, z1 - CAB_M, C.concrete, C.roof);
+      z0 = z1 - CAB_M;
+    }
     if (z1 === top) {
       k.prism(p.path, z0, z0 + 1.1, C.concrete);
       k.prism(p.path, z0 + 1.1, z1 - 1, C.deepGlass);
@@ -245,9 +329,10 @@ export function railViaduct(k: HeroKit, path: P2[]) {
 }
 
 // Estacion elevada de la linea plateada: anden central y boveda.
-export function metroStation(k: HeroKit, f: Frame, len: number) {
+// `offs` son los andenes, medidos desde el eje.
+export function metroStation(k: HeroKit, f: Frame, len: number, offs = [0]) {
   const z = RAIL_DECK_M;
-  k.box(...f.at(len / 2, 0), z - 1, len, 7, 2, f.angle, C.fascia, C.deck);
+  for (const t of offs) k.box(...f.at(len / 2, t), z - 1, len, 8 - offs.length, 2, f.angle, C.fascia, C.deck);
   const s0 = len * 0.22, s1 = len * 0.78, half = 13, M = 10;
   const arc = (i: number): [number, number] => {
     const a = (Math.PI * i) / M;

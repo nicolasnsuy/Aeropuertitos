@@ -125,7 +125,7 @@ describe("vida de IAD", () => {
   it("el tren avanza sin saltos, para en la estacion y sale de la via", () => {
     const { len, stop } = plan.trains[0];
     let prev = trainAt({ len, stop }, 0), stopped = 0;
-    for (let t = 0.5; t < 200; t += 0.5) {
+    for (let t = 0.5; t < 300; t += 0.5) {
       const s = trainAt({ len, stop }, t);
       expect(s - prev).toBeGreaterThanOrEqual(-1e-6);
       expect(s - prev).toBeLessThan(20);

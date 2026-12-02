@@ -19,7 +19,7 @@
 // para no traer el tejido residencial de las ciudades vecinas; rutas y agua
 // van en la bbox completa.
 import { writeFile, mkdir } from "node:fs/promises";
-import { applyHeightOverrides, dropDuplicateTowers, fetchExtras, mergeRunways } from "./geometry-extras.mjs";
+import { applyHeightOverrides, dropDuplicateTowers, dropLooseWater, fetchExtras, mergeRunways } from "./geometry-extras.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -348,7 +348,8 @@ for (const rel of relations) {
 
 // Fase 20: tipos extra de suelo, pistas unidas y torres sin duplicar.
 const base = mergeRunways(dropDuplicateTowers(features));
-features.splice(0, features.length, ...(await applyHeightOverrides(icao, [...base, ...(await fetchExtras(center, base))])));
+const extras = await fetchExtras(center, base);
+features.splice(0, features.length, ...(await applyHeightOverrides(icao, [...dropLooseWater(base, extras), ...extras])));
 
 const counts = {};
 for (const f of features) counts[f.kind] = (counts[f.kind] || 0) + 1;

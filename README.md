@@ -1027,6 +1027,26 @@ Solo en la vista de tinta. La clásica (`?clasico=1`) conserva su panel y su col
 
 - iPhone y iPad reales: se probó con tamaños emulados.
 
+## Fase 24: DCA y Regional
+
+Solo en la vista de tinta, salvo los datos de OSM, que son de las dos.
+
+### Lo que se despachó
+
+- **El Potomac:** los ríos mapeados como relación se arman con el anillo unido y recortado a 6 km (`clipRing`, `joinRings`); las islas van como `land`. `dropLooseWater` saca los tramos sueltos que emitía la base. `KDCA.json` regenerado.
+- **Orilla:** franja de agua baja de hasta 22 m y filo claro, también en las islas y los estanques de IAD. Fuera de la textura del suelo el agua sigue, plana, hasta las nubes. Los árboles pueden crecer en las islas.
+- **Terminal 2:** salón vidriado con cúpulas en módulos de 13,7 m sobre la espina (`terminalDomes`); la espina se busca en los dos polígonos de OSM a la vez.
+- **Terminal 1:** la curva de 1941 con la rotonda del muelle sur. **Torre:** fuste de hormigón y cabina (antes era toda de vidrio).
+- **Metro:** la estación sale de los andenes pegados a un tramo elevado (`stationOf`); en DCA son dos bajo una bóveda. Las vías partidas se unen si siguen derecho (`joinLines`), también en IAD, así que el tren recorre la línea entera y pasa cada 6 min.
+- **Regional:** el mismo renderer y la misma cámara; no hizo falta tocarlo.
+
+### Pendiente o no verificado
+
+- 23 puestos de DCA quedan a más de 200 m del grafo de rodaje (`check-geometry` los lista).
+- Alturas de DCA: las de OSM o las de por defecto.
+- El motor viejo sigue detrás de `?clasico=1`; borrarlo espera aprobación.
+- iPhone y iPad reales: se probó con tamaños emulados.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

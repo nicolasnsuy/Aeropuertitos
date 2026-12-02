@@ -4,7 +4,7 @@ export const INK_LINE = "#2c3044";
 export const INK_LINE_NIGHT = "#0d1020";
 
 export const INK_DAY = {
-  grass: "#a9b98a", forest: "#83a07a", water: "#7fb9bd", waterEdge: "#d5ece6",
+  grass: "#a9b98a", forest: "#83a07a", water: "#7fb9bd", waterEdge: "#d5ece6", shallow: "#9dcfcb",
   parking: "#b9b6b4", road: "#9a9da6", roadDash: "rgba(255,255,255,0.75)",
   roadEdge: "rgba(255,255,255,0.6)", curb: "#e6dcc9",
   serviceRoad: "#c3bcb6", serviceRoadEdge: "rgba(255,255,255,0.85)",
