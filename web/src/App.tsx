@@ -108,6 +108,13 @@ import {
 } from "./groundLayer";
 import { selectServiceRoads } from "./servicePlan";
 import {
+  ROAD_CLASS_MODELS,
+  VEHICLE_MODELS,
+  roadClassForIndex,
+  type RoadClass,
+  type VehicleModelSpec,
+} from "./vehicleModels";
+import {
   loadMenuHiddenSaved,
   resolveInitialMenuHidden,
   saveMenuHidden,
@@ -267,6 +274,28 @@ interface Car {
   // en vez de dar la vuelta completa).
   van?: boolean;
   pingpong?: boolean;
+  // Fase 14: clase del trafico de rutas (sedan / SUV / bus), que
+  // define el contorno y el tamanio al dibujar.
+  cls?: RoadClass;
+}
+
+// Fase 14: contorno cenital de un vehiculo segun su modelo
+// (vehicleModels.ts), en el marco local ya rotado del canvas
+// (x = adelante, y = derecha), escalado por k px/m. Deja el path
+// listo para rellenar; la banda de ventanillas la pone quien dibuja
+// en las mismas coordenadas.
+function vehicleOutlinePath(
+  ctx: CanvasRenderingContext2D,
+  spec: VehicleModelSpec,
+  k: number
+): void {
+  const pts = spec.outline;
+  ctx.beginPath();
+  pts.forEach(([fx, ry], i) => {
+    if (i === 0) ctx.moveTo(fx * k, ry * k);
+    else ctx.lineTo(fx * k, ry * k);
+  });
+  ctx.closePath();
 }
 
 function carPosition(car: Car, distOverride?: number): { x: number; y: number; ang: number } {
@@ -1273,6 +1302,7 @@ export default function App() {
         speed: 9 + rnd() * 13,
         dir: i % 2 === 0 ? 1 : -1,
         light: i % 3 !== 0,
+        cls: roadClassForIndex(i),
       });
     }
     carsRef.current = cars;
@@ -1574,28 +1604,57 @@ export default function App() {
           const p2 = carPosition(car, car.dist + car.dir * 4);
           const [tx2, ty2] = toScreen(p2.x, p2.y);
           const ang = Math.atan2(ty2 - sy, tx2 - sx);
-          const carLen = Math.max(2.6, (car.van ? 5.4 : 4.6) * view.scale);
+          // Fase 14: cada clase con su contorno y tamanio del registro
+          // (el sedan se afina en los extremos, la SUV lleva el
+          // escalon del capot, el bus es una caja de 11 m y la
+          // camioneta su propia forma con banda de ventanillas).
+          const spec = VEHICLE_MODELS[car.van ? "van" : ROAD_CLASS_MODELS[car.cls ?? "sedan"]];
+          const k = Math.max(2.6 / spec.lengthM, view.scale);
+          let body: string;
+          let band: string;
+          let bandRect: [number, number, number]; // x0, x1, semiancho (m)
+          if (car.van) {
+            body = isNight ? "#d8dde2" : "#f2f3ef";
+            band = isNight ? "#2c3844" : "#22303c";
+            bandRect = [-2.55, 1.95, 0.8];
+          } else if (car.cls === "bus") {
+            body = isNight ? "#b9c1c8" : "#e8ebee";
+            band = isNight ? "#31485e" : "#33506b";
+            bandRect = [-5.2, 4.55, 0.92];
+          } else if (car.cls === "suv") {
+            body = car.light
+              ? (isNight ? "#c3cad1" : "#dde3e8")
+              : (isNight ? "#23282c" : "#454c52");
+            band = isNight ? "#2c3844" : "#22303c";
+            bandRect = [-2.3, 0.85, 0.78];
+          } else {
+            body = car.light
+              ? (isNight ? "#cfd4d8" : "#eef0ee")
+              : (isNight ? "#22262a" : "#3a3f45");
+            band = isNight ? "#2c3844" : "#22303c";
+            bandRect = [-1.25, 0.85, 0.56];
+          }
           ctx.save();
           ctx.translate(sx, sy);
           ctx.rotate(ang);
-          ctx.fillStyle = car.van
-            ? (isNight ? "#d8dde2" : "#f2f3ef")
-            : car.light
-              ? (isNight ? "#cfd4d8" : "#eef0ee")
-              : (isNight ? "#22262a" : "#3a3f45");
-          ctx.fillRect(-carLen / 2, -carLen / 4, carLen, carLen / 2);
-          if (car.van) {
-            // Banda de ventanillas de la camioneta
-            ctx.fillStyle = isNight ? "#2c3844" : "#22303c";
-            ctx.fillRect(-carLen / 2, -carLen / 8, carLen, carLen / 4);
-          }
+          ctx.fillStyle = body;
+          vehicleOutlinePath(ctx, spec, k);
+          ctx.fill();
+          ctx.fillStyle = band;
+          ctx.fillRect(
+            bandRect[0] * k,
+            -bandRect[2] * k,
+            (bandRect[1] - bandRect[0]) * k,
+            bandRect[2] * 2 * k
+          );
           ctx.restore();
         }
       }
 
-      // Mobile lounges de IAD (Fase 8.3, solo escena IAD): rectangulo
-      // redondeado blanco con la banda de ventanillas, moviendose con
-      // la misma maquina de estados pura que el WebGL (lounges.ts).
+      // Mobile lounges de IAD (Fase 8.3, solo escena IAD): contorno
+      // del modelo (Fase 14: frente chaflanado y collar de atraque
+      // atras) con la banda de ventanillas, moviendose con la misma
+      // maquina de estados pura que el WebGL (lounges.ts).
       // En cenital la elevacion de la cabina no se lee; el viaje si.
       if (!tvMode && sceneRef.current === "KIAD" && !loungeErrorRef.current) {
         try {
@@ -1622,23 +1681,22 @@ export default function App() {
                 const [bx, by] = toScreen(s.x + fx * 7.5, s.y + fy * 7.5);
                 const ang = Math.atan2(by - ay, bx - ax);
                 const lenPx = Math.max(6, Math.hypot(bx - ax, by - ay));
-                const widPx = Math.max(2.5, 4.5 * view.scale);
+                const loungeSpec = VEHICLE_MODELS.lounge;
+                const k = Math.max(lenPx / loungeSpec.lengthM, 2.5 / loungeSpec.widthM);
                 ctx.save();
                 ctx.translate((ax + bx) / 2, (ay + by) / 2);
                 ctx.rotate(ang);
                 ctx.fillStyle = isNight ? "#d8dde2" : "#f4f4ef";
                 ctx.strokeStyle = "rgba(29,39,51,0.55)";
                 ctx.lineWidth = 1;
-                ctx.beginPath();
-                if (typeof ctx.roundRect === "function") {
-                  ctx.roundRect(-lenPx / 2, -widPx / 2, lenPx, widPx, Math.min(4, widPx / 2));
-                } else {
-                  ctx.rect(-lenPx / 2, -widPx / 2, lenPx, widPx);
-                }
+                vehicleOutlinePath(ctx, loungeSpec, k);
                 ctx.fill();
                 ctx.stroke();
+                // Banda de ventanillas y collar de atraque trasero.
                 ctx.fillStyle = isNight ? "#3a4a5a" : "#22303c";
-                ctx.fillRect(-lenPx / 2, -widPx / 6, lenPx, widPx / 3);
+                ctx.fillRect(-7.5 * k, -0.75 * k, 15 * k, 1.5 * k);
+                ctx.fillStyle = isNight ? "#59636c" : "#4a545e";
+                ctx.fillRect(-7.5 * k, -2.05 * k, 0.65 * k, 4.1 * k);
                 ctx.restore();
               }
             }

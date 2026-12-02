@@ -597,6 +597,37 @@ Además: frenada de 70 m/s a 0 termina detenida dentro de la banda sin arrastrar
 
 La sensación real del movimiento en la Pi y el iPad (suavidad percibida en despegues, frenadas y rodajes): no hay navegador ni acceso a la red cerrada de Nico en este entorno. El modelo está verificado contra trayectorias sintéticas con verdad conocida y contra el algoritmo anterior; la confirmación visual es de Nico tras redesplegar en Coolify.
 
+## Fase 14 (hecha): modelos distintos para cada vehículo de superficie
+
+Pedido de Nico (2026-12-01): "los people movers y los demás autos deberían diferenciarse en el modelo". Hasta la Fase 13 los vehículos de tierra eran casi todos la misma caja con otro color. La Fase 14 crea el registro puro `web/src/vehicleModels.ts` (dimensiones, ruedas y contorno cenital por tipo, con tests) y reconstruye cada vehículo desde ahí en los dos motores: WebGL con modelos 3D procedurales por tipo (`web/src/gl/vehicles.ts`) y el motor 2D con los contornos cenitales del mismo registro (`App.tsx`). SOLO cambian los modelos: ubicaciones, rutas, tiempos de aparición (15 s + escalonado), pushback de 6 s, rutas y subida de cabina de los lounges, rutas de camionetas y velocidades del tráfico quedan exactamente como estaban, y los sets se siguen ubicando contra el avión transformado (orientación 12.1, movimiento 13).
+
+| Tipo | Dimensiones (m) | Señales del modelo | Mallas / triángulos (GL) |
+|---|---|---|---|
+| Mobile lounge (Plane Mate) | 15 × 4,5, cabina 1,2→5,5 | Ruedas grandes en las esquinas, tijera con brazos en X, parabrisas de la cabina de conducción, collar de atraque trasero, banda y sombra de contacto | 18 / 598 |
+| Remolcador de pushback | 3,6 × 2,2 × 1,35 | Bajo, ancho y macizo; cabina chica; barra de remolque hacia atrás, hacia el tren de nariz | 7 / 476 |
+| Tractor de equipaje | 2,6 × 1,4 × 1,5 | Tractor chico con cabina y enganche trasero | 5 / 240 |
+| Dolly de equipaje | 2,7 × 1,8 × 1,95 | Lona arqueada (medio cilindro aplastado) sobre la carga | 5 / 284 |
+| Tren de equipaje (set) | tractor + 3 dollys | Articulado con `articulateChain`: cada dolly dobla +5°/−4°/+3° respecto del anterior, como queda un tren real al soltarlo | 20 / 1.092 |
+| Camión de catering | 7,6 × 2,5 | Cabina con escalón, caja que sube a la altura de puerta de cada avión y cruces de tijera visibles bajo la caja | 10 / 300 |
+| Camión cisterna | 7,4 × 2,5 × 2,95 | Tanque cilíndrico ovalado, escotilla superior, gabinete de bomba y carrete de manguera laterales | 8 / 400 |
+| Cinta transportadora | base 3,2 + pluma 5,4 a 27° | La pluma alcanza 3,4 m (bodega de narrowbody); en planta el contorno es una flecha | 7 / 264 |
+| Camioneta de servicio | 5,2 × 2,0 × 2,05 | Caja alta con banda de ventanillas y parabrisas inclinado | 6 / 464 |
+| Sedán (solo 2D) | 4,6 × 1,8 × 1,45 | Contorno afinado en los extremos, invernadero corto | — |
+| SUV / pickup (solo 2D) | 4,95 × 1,98 × 1,85 | Más larga y alta que el sedán, escalón del capot en el contorno | — |
+| Bus / coach (solo 2D) | 11 × 2,55 × 3,1 | Caja larga con banda corrida | — |
+
+Decisiones y detalles:
+
+- **Una plantilla por tipo, compartida**: cada modelo 3D se construye una sola vez con geometrías cacheadas (cajas, cilindros, esferas por tamaño) y materiales compartidos; cada vehículo en escena es un clon (three comparte geometría y material al clonar), así que los sets que aparecen y desaparecen no generan ni liberan geometría. Las ruedas de cada vehículo van fusionadas en UNA malla y el par de faros en otra. El tráfico de rutas no existe en WebGL (vive en el motor 2D), por eso sedán/SUV/bus son solo contornos.
+- **Delta de draw calls**: un set completo de widebody pasa de 43 a 45 mallas (+2: el tren articulado y la tijera del catering), la camioneta baja de 9 a 6 y el lounge sube de 17 a 18. Con el tope de sets de la Fase 12.2 (Alta 14 / Media 8 / Baja 0) el crecimiento máximo teórico es de +28 draw calls en la escena más cargada, y ningún presupuesto de la 12.2 se toca. En **Baja** no hay sets ni camionetas (como antes) y los lounges usan el mismo modelo 3D completo, sin subir la cabina (como antes).
+- **Luces**: faros emisivos compartidos en los vehículos que se mueven (lounges, remolcador durante el pushback y camionetas), prendidos de noche como hasta ahora; los vehículos de servicio estacionados quedan sin luz. La sombra de contacto del lounge ahora es un DataTexture calculado (antes canvas), sin cambios visuales.
+- **2D**: los autos de las rutas se reparten por índice en 60% sedán, 30% SUV y 10% bus (`roadClassForIndex`, determinista), cada uno con su contorno, tamaño y banda; la camioneta y el lounge dibujan los contornos del registro (el lounge suma el collar de atraque trasero). Los sets de servicio en puerta siguen siendo solo WebGL, como hasta ahora.
+- **Tests**: 15 nuevos (472 en total: 35 de servidor + 437 de web; antes 457). El registro: cada rol de servicio mapea a un modelo primario distinto, todo vehículo creable tiene modelo, dimensiones plausibles (lounge 15 × 4,5 cruzado con las constantes de `lounges.ts`, pluma de la cinta entre 3,2 y 3,8 m, bus > SUV > sedán), contornos dentro de las dimensiones declaradas con ruedas dentro de la huella, contornos distinguibles entre todo par de tipos, y la cadena articulada (recta con ángulos en cero y enganches coincidentes; dobla con la suma de ángulos). WebGL: presupuesto de mallas/triángulos por plantilla, huellas 3D distinguibles, tren armado articulado con dollys detrás del tractor, catering ajustado a la puerta del avión y clones que comparten geometría.
+
+### No verificable desde el entorno de desarrollo
+
+La identidad visual de cada vehículo en la Pi y el iPad (si el lounge se lee como Plane Mate, si el tren articulado se nota, si el bus se distingue del sedán en cenital): no hay navegador ni acceso a la red cerrada de Nico en este entorno. Los modelos están verificados por geometría, dimensiones y tests; la confirmación visual es de Nico tras redesplegar en Coolify.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).
