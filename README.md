@@ -660,6 +660,45 @@ Selector nuevo en el panel (sección Rendimiento), persistido en `aeropuertitos-
 
 La sensación en la Pi y el iPad: que el retraso se vea efectivamente más suave en vivo, que la guardia elimine los retrocesos visibles sin frenar el avance, y que los vehículos escalados se lean proporcionados junto a los aviones en Grande. Sin navegador ni acceso a la red cerrada de Nico, eso se verifica redesplegando en Coolify; el panel muestra la profundidad real del retraso mientras el buffer se llena.
 
+## Fase 16 (hecha): render guiado por la vista (chunking espacial y cadencia)
+
+Pedido de Nico (2026-12-01): "para mejorar el rendimiento podemos renderizar mejor el zoom o donde estoy viendo y no renderizar lo demás, a menos que me aleje o el costo sea ínfimo". Lo que ya funcionaba así queda como está (verificado, no rehecho): tiles de suelo generados y residentes por huella visible con margen (8.2/12), categorías de luces fundidas por zoom (10.1), tope de modelos FULL por escalón (8.1/12.2), cámara de sombras acotada a ~6 km y satelital que solo pide la extensión solicitada (la base satelital es UNA textura por placa: costo ínfimo, se deja). Esta fase ataca lo que se pagaba entero aunque estuviera fuera de pantalla. La lógica pura vive en `web/src/viewCulling.ts`; sin cambio visual en ningún zoom: mismos píxeles, menos trabajo.
+
+### Luces del aeródromo en chunks (WebGL)
+
+Las ~8.800 luces eran un `THREE.Points` por categoría y placa (5 por placa + destelladores): el culling de three.js es por objeto, así que el frustum no podía descartar nada y el set entero se procesaba en vértices cada frame aunque la cámara mirara una sola terminal. Ahora cada categoría se parte por celda de la grilla de 600 m (la misma de los tiles de suelo): un Points por (categoría, celda), con la esfera envolvente de la celda fijada explícitamente y el material compartido por categoría dentro de la placa (tamaño y fundido siguen siendo por categoría). Los destelladores ALS se parten igual, por celda, con sus datos (seq, total) por chunk: la intensidad sigue siendo función pura de (seq, total, t absoluto), así que el rabbit cruza las celdas sincronizado, sin deriva de fase. Las cajas PAPI quedan en una malla por placa (32 cajas en IAD, 24 en DCA: costo ínfimo, no se parten). Números calculados desde la geometría y el NASR reales:
+
+| Placa | Puntos estáticos | Chunks (categoría × celda) | Destelladores | Chunks ALS |
+|---|---|---|---|---|
+| KIAD | 7.128 | 98 | 144 | 15 |
+| KDCA | 1.475 | 22 | 36 | 5 |
+
+A zoom amplio dibujan todos (120 chunks estáticos + 20 ALS en la Regional contra 12 objetos antes: más draw calls de objetos triviales, el "costo ínfimo" del pedido). A zoom cercano sobre una terminal (huella de 1.300 × 950 m), el frustum deja pasar 12 chunks con 1.466 puntos en IAD (~20% del total) y 8 chunks con 564 en DCA.
+
+### Edificios por sector (WebGL)
+
+Los edificios fusionados (≤ 4 mallas de pared + 1 de techo por placa) tenían el mismo problema al acercar. Ahora la fusión es por (sector de grilla, tipo de fachada) y el detalle de techo se fusiona por sector, con regla adaptativa pura (`chooseBuildingCellM`): se prueba la escalera de celdas 600 → 900 → 1.200 → 1.800 → 2.400 → 3.600 → 5.400 m y se elige la MENOR cuyo conteo de mallas (pares sector × tipo + sectores de techo) entra en el tope de 96 por placa. Con la geometría real, ambas placas caen en celdas de 1.800 m: IAD produce 47 mallas de pared + 17 de techo (64) y DCA 60 + 22 (82), contra las ≤ 5 de antes a zoom amplio; a zoom cercano sobre la terminal el frustum dibuja ~4-5 mallas de pared. Las texturas de fachada y techo siguen compartidas y el tope de 800 unidades de techo por placa no cambia. En Regional cada placa parte sus sectores por separado y la cámara libre (Fase 9) se beneficia sola: el culling usa el frustum real, no un rectángulo manual.
+
+### Aviones: cadencia por visibilidad (WebGL)
+
+Cada avión en escena evaluaba su nodo cada frame, visible o no. Ahora la cadencia sale de la huella de suelo real de la cámara (`groundFootprintRect` de la Fase 9, con órbita) expandida por un margen (piso de 250 m + 20% del lado mayor): dentro, actualización por frame; fuera, un tick cada 500 ms (`shouldUpdateNode`); el seleccionado (y con él el seguido, que la vista centra) se actualiza siempre. El tick usa el dt acumulado (capado a 0,5 s) para los suavizados de rumbo/banqueo/cabeceo, así el nodo reentra exacto: el estado muestreado es función pura del tiempo (hay test de pureza: muestrear en T da lo mismo que muestrear frame a frame hasta T, exacto en el modo con retraso y a menos de 1e-6 m en el predictor). El LOD acompaña: un avión fuera de vista entra a la resolución con largo proyectado 0, no consume cupo FULL y el tope se reparte entre los visibles rankeados por tamaño, como siempre; al reentrar vuelve a competir. Los puentes y sets de servicio leen la transformada dibujada, que fuera de vista puede tener hasta 500 ms: sin efecto visible (están fuera de pantalla por definición).
+
+### Motor 2D: recorte por entidad
+
+La capa dinámica ya recortaba luces, stands y aviones, pero con márgenes fijos: los autos usaban 6 px (un bus de 11 m a zoom cercano desaparecía todavía visible) y los lounges no tenían recorte. Ahora todo pasa por `offscreenPx` con el margen DE LA ENTIDAD (media diagonal del modelo en px + holgura): autos y camionetas por su contorno del registro de vehículos, lounges por su contorno, aviones por la diagonal de su modelo dibujado (el fijo de 90 px quedaba corto para un widebody en Extra a zoom extremo) y stands por su radio dibujado. Las etiquetas también se recortan: si su arranque cae fuera del canvas no se miden ni se dibujan. El avión seguido en modo TV nunca se recorta (regla explícita, no solo porque la vista lo centra). La capa estática cacheada no cambia.
+
+### Panel: el ahorro se lee
+
+El detalle de Rendimiento suma dos filas (y el overlay `?perf=1` las abrevia): "Puntos de luz dibujados", contados por frame con el mismo test de frustum que hace el renderer sobre los chunks visibles, y "Aviones actualizados: N de M", los nodos que recibieron actualización completa este frame contra el total en escena. En el motor 2D ambas muestran "-".
+
+### Tests
+
+14 tests nuevos (508 en total: 35 de servidor + 473 de web; antes 494): asignación de chunks que cubre cada punto exactamente una vez con cotas y esfera que lo contienen; una huella de zoom cercano descarta más del 75% de los chunks y la huella entera no descarta ninguno; la regla adaptativa de edificios elige 600 m con edificios agrupados y sube la escalera con edificios repartidos hasta entrar en el tope; la cadencia (en vista/siempre = cada frame, fuera = solo a los 500 ms); y la pureza temporal de la reentrada en los dos modos de tiempo.
+
+### No verificable desde el entorno de desarrollo
+
+La ganancia real de fps en la Pi y el iPad: sin navegador ni acceso a la red cerrada de Nico, se mide tras redesplegar en Coolify con el detalle de Rendimiento (a zoom cercano de noche, los puntos de luz dibujados deberían caer a una fracción del total y los aviones actualizados a los visibles + ticks).
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

@@ -99,6 +99,7 @@ import {
   type PerfStats,
 } from "./perfBudget";
 import { createLoungeFleet, type LoungeFleet } from "./lounges";
+import { offscreenPx } from "./viewCulling";
 import {
   PALETTES,
   drawGroundLayer,
@@ -936,6 +937,11 @@ export default function App() {
             triangles: gl?.triangles ?? null,
             textures: gl?.textures ?? null,
             geometries: gl?.geometries ?? null,
+            // Fase 16: ahorro del render guiado por la vista (solo
+            // WebGL: en 2D quedan null y el panel muestra "-").
+            lightPointsDrawn: gl?.lightPointsDrawn ?? null,
+            aircraftUpdated: gl?.aircraftUpdated ?? null,
+            aircraftTotal: gl?.aircraftTotal ?? null,
           });
         } catch {
           // el detalle es opcional: el FPS ya quedo publicado
@@ -1628,7 +1634,9 @@ export default function App() {
           const standsList = liveMapRef.current[ap.icao]?.stands?.list ?? [];
           for (const sd of standsList) {
             const [sx, sy] = toScreen(sd.x + ap.offset[0], sd.y + ap.offset[1]);
-            if (sx < -10 || sy < -10 || sx > W + 10 || sy > H + 10) continue;
+            // Fase 16: margen segun el radio dibujado (a zoom cercano
+            // el punto ocupado mide 9*effS px, mas que el fijo viejo).
+            if (offscreenPx(sx, sy, Math.max(10, 9 * effS + 4), W, H)) continue;
             if (sd.occupied) {
               ctx.fillStyle = "#e67e22";
               ctx.strokeStyle = "#1d2733";
@@ -1682,10 +1690,6 @@ export default function App() {
           }
           const pos = carPosition(car);
           const [sx, sy] = toScreen(pos.x, pos.y);
-          if (sx < -6 || sy < -6 || sx > W + 6 || sy > H + 6) continue;
-          const p2 = carPosition(car, car.dist + car.dir * 4);
-          const [tx2, ty2] = toScreen(p2.x, p2.y);
-          const ang = Math.atan2(ty2 - sy, tx2 - sx);
           // Fase 14: cada clase con su contorno y tamanio del registro
           // (el sedan se afina en los extremos, la SUV lleva el
           // escalon del capot, el bus es una caja de 11 m y la
@@ -1694,6 +1698,13 @@ export default function App() {
           // aumento de los aviones, como los vehiculos WebGL.
           const spec = VEHICLE_MODELS[car.van ? "van" : ROAD_CLASS_MODELS[car.cls ?? "sedan"]];
           const k = Math.max(2.6 / spec.lengthM, view.scale) * vehicleScaleForAircraft(aircraftSizeFactorRef.current);
+          // Fase 16: recorte con el margen DE LA ENTIDAD (media
+          // diagonal del contorno en px): con el fijo viejo de 6 px
+          // un bus a zoom cercano desaparecia todavia visible.
+          if (offscreenPx(sx, sy, (Math.hypot(spec.lengthM, spec.widthM) / 2) * k + 4, W, H)) continue;
+          const p2 = carPosition(car, car.dist + car.dir * 4);
+          const [tx2, ty2] = toScreen(p2.x, p2.y);
+          const ang = Math.atan2(ty2 - sy, tx2 - sx);
           let body: string;
           let band: string;
           let bandRect: [number, number, number]; // x0, x1, semiancho (m)
@@ -1769,6 +1780,10 @@ export default function App() {
                 // Fase 15: el lounge 2D escala como el 3D (mitad del
                 // aumento de los aviones), sobre su propio centro.
                 const k = Math.max(lenPx / loungeSpec.lengthM, 2.5 / loungeSpec.widthM) * vehicleScaleForAircraft(aircraftSizeFactorRef.current);
+                // Fase 16: los lounges no tenian recorte: se dibujaban
+                // siempre, estuvieran donde estuvieran. Margen = media
+                // diagonal del contorno en px.
+                if (offscreenPx((ax + bx) / 2, (ay + by) / 2, Math.hypot(lenPx, loungeSpec.widthM * k) / 2 + 4, W, H)) continue;
                 ctx.save();
                 ctx.translate((ax + bx) / 2, (ay + by) / 2);
                 ctx.rotate(ang);
@@ -1891,7 +1906,17 @@ export default function App() {
         }
         const [gx, gy] = toScreen(x, y);
         const raise = view.tilt ? altitudeRaisePx(dd.altFt, dd.ground) : 0;
-        if (gx < -90 || gy - raise < -90 || gx > W + 90 || gy - raise > H + 90) continue;
+        // Fase 16: recorte con el margen DEL MODELO (media diagonal
+        // dibujada en px + holgura para el charco nocturno), no un
+        // fijo de 90 px que a zoom extremo quedaba corto para un
+        // widebody en Extra. El avion seguido (TV / seguir) nunca se
+        // recorta: la vista lo centra por construccion y la regla
+        // queda explicita para que el modo TV no dependa de eso.
+        if (a.hex !== followHex) {
+          const sz = aircraftSize(a.type, a.category);
+          const halfDiag = (Math.hypot(sz.length, sz.span) / 2) * aircraftSizeFactorRef.current * view.scale;
+          if (offscreenPx(gx, gy - raise, halfDiag + 48, W, H)) continue;
+        }
         anchors.set(a.hex, [gx, gy - raise]);
         items.push({ kind: "aircraft", key: aircraftSortKey(gy, raise), data: dd, x, y });
       }
@@ -1970,6 +1995,10 @@ export default function App() {
         const size = aircraftSize(job.a.type, job.a.category);
         // El offset sale del modelo DIBUJADO (con el factor de tamano).
         const off = Math.max(size.length, size.span) * aircraftSizeFactorRef.current * view.scale * 0.55 + 6;
+        // Fase 16: una etiqueta cuyo arranque cae fuera del canvas
+        // no se mide ni se dibuja (el avion del borde puede estar
+        // visible con su etiqueta ya fuera de pantalla).
+        if (offscreenPx(job.sx + off, job.sy, 14, W, H)) continue;
         ctx.font = "600 10px system-ui, sans-serif";
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
@@ -2347,6 +2376,8 @@ export default function App() {
           {perfStats.fps} fps · {perfStats.frameMs.toFixed(1)} ms · {TIER_LABEL[perfStats.tier]}
           {perfStats.reliefLevel > 0 ? ` · alivio ${perfStats.reliefLevel}` : ""} · DPR {perfStats.dpr.toFixed(2)}
           {perfStats.drawCalls !== null ? ` · ${perfStats.drawCalls} calls · ${(perfStats.triangles ?? 0).toLocaleString()} tris · ${perfStats.textures} tex · ${perfStats.geometries} geo` : " · 2D"}
+          {perfStats.lightPointsDrawn !== null ? ` · luces ${perfStats.lightPointsDrawn.toLocaleString()}` : ""}
+          {perfStats.aircraftUpdated !== null ? ` · aviones ${perfStats.aircraftUpdated}/${perfStats.aircraftTotal}` : ""}
         </div>
       )}
       {!tvMode && menuHidden && (
@@ -2446,6 +2477,8 @@ export default function App() {
             <div className="row"><span>Triángulos</span><b>{perfStats?.triangles ?? "-"}</b></div>
             <div className="row"><span>Texturas en GPU</span><b>{perfStats?.textures ?? "-"}</b></div>
             <div className="row"><span>Geometrías en GPU</span><b>{perfStats?.geometries ?? "-"}</b></div>
+            <div className="row"><span>Puntos de luz dibujados</span><b>{perfStats?.lightPointsDrawn != null ? perfStats.lightPointsDrawn.toLocaleString() : "-"}</b></div>
+            <div className="row"><span>Aviones actualizados</span><b>{perfStats?.aircraftUpdated != null ? `${perfStats.aircraftUpdated} de ${perfStats.aircraftTotal}` : "-"}</b></div>
             <p className="sub">Con estos números (fps, ms y escalón) se puede afinar el rendimiento de tu pantalla sin adivinar. Con ?perf=1 en la URL quedan fijos en una esquina.</p>
           </details>
 

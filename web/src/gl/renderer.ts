@@ -17,9 +17,10 @@
 //    textura de alta resolucion sobre un plano por placa (ver
 //    groundTexture.ts).
 //  - EDIFICIOS: prismas extruidos reales desde la geometria OSM y las
-//    alturas de la Fase 4, fusionados en un solo mesh por placa; el test de
-//    profundidad da oclusion REAL (los aviones pasan detras de las
-//    terminales sin orden de pintor).
+//    alturas de la Fase 4, fusionados por sector de grilla y tipo de
+//    fachada (Fase 16: el frustum descarta los sectores fuera de
+//    vista); el test de profundidad da oclusion REAL (los aviones
+//    pasan detras de las terminales sin orden de pintor).
 //  - AVIONES: modelos procedurales por tipo (aircraftModel.ts) con
 //    texturas de livery generadas (liveryTexture.ts).
 //  - JET BRIDGES por puerta (jetBridge.ts) cuando un avion esta parado.
@@ -140,6 +141,17 @@ import {
   standPointKey,
   type StandOrientation,
 } from "../standOrientation";
+import {
+  cellIndex,
+  cellKey,
+  chooseBuildingCellM,
+  chunkByCell,
+  expandWorldRect,
+  pointInRect,
+  shouldUpdateNode,
+  viewMarginM,
+  type WorldRect,
+} from "../viewCulling";
 
 export interface GlAircraftState {
   hex: string;
@@ -270,6 +282,34 @@ interface AircraftNode {
   // Fase 12.1 (R2): ultimo estado dia/noche aplicado a la escala de
   // los sprites de luces del nodo (null = sin aplicar).
   lightsNight: boolean | null;
+  // Fase 16: instante de la ultima actualizacion completa del nodo.
+  // Los aviones fuera de vista se actualizan a cadencia reducida
+  // (viewCulling.shouldUpdateNode): su estado es funcion pura del
+  // tiempo, asi que al reentrar caen exactos con el dt acumulado.
+  lastUpdateMs: number;
+}
+
+// Fase 16: un chunk de puntos de luz del aerodromo: todas las luces
+// de UNA categoria dentro de UNA celda de la grilla de 600 m, en un
+// solo THREE.Points con su esfera envolvente correcta. El culling
+// de three.js es por objeto: con el set entero en un solo Points,
+// el frustum no podia descartar nada y las ~8.800 luces se
+// procesaban cada frame aunque la camara mirara una terminal. El
+// material se comparte por categoria dentro de la placa (tamano y
+// opacidad son por categoria, no por chunk).
+interface LightChunk {
+  cat: LightCategory;
+  points: THREE.Points;
+  count: number;
+}
+
+// Fase 16: un chunk de destelladores ALS (el rabbit). La animacion
+// es funcion del tiempo absoluto y de (seq, total) por punto, asi
+// que partirlos por celda no introduce deriva de fase: cada chunk
+// guarda los datos de SUS puntos y se actualiza con el mismo tSec.
+interface FlasherChunk {
+  points: THREE.Points;
+  data: { seq: number; total: number }[];
 }
 
 interface BridgeNode {
@@ -296,17 +336,24 @@ interface PlateState {
   tileRange: TileRange | null;
   tilesActive: boolean;
   buildingsMesh: THREE.Object3D | null;
-  // Fase 12.1 (R4): malla fusionada de detalle de techo (unidades y
-  // parapetos) de la placa; una sola por placa, o null.
-  roofFittingsMesh: THREE.Mesh | null;
-  // Fase 10.1: los puntos estaticos van separados POR CATEGORIA (cada
-  // una con su Points: tamano y fundido por escala son por categoria).
-  lightPoints: Partial<Record<LightCategory, THREE.Points>>;
+  // Fase 16: tamano de celda de los sectores de edificios de esta
+  // placa (regla adaptativa de viewCulling.chooseBuildingCellM).
+  buildingCellM: number;
+  // Fase 12.1 (R4): detalle de techo (unidades y parapetos) de la
+  // placa. Fase 16: fusionado POR SECTOR (un grupo con una malla
+  // por sector), para que el frustum lo descarte como a los muros.
+  roofFittingsMesh: THREE.Group | null;
+  // Fase 10.1: los puntos estaticos van separados POR CATEGORIA
+  // (tamano y fundido por escala son por categoria). Fase 16: dentro
+  // de cada categoria van partidos por celda de grilla en chunks
+  // (LightChunk), con UN material compartido por categoria.
+  lightChunks: LightChunk[];
+  lightMats: Map<LightCategory, THREE.PointsMaterial>;
   // Fase 12.2: categorias presentes, cacheadas al construir las luces
   // (updateLightStyle iteraba Object.keys por placa y por frame).
   lightCats: LightCategory[];
-  flasherPoints: THREE.Points | null;
-  flasherData: { seq: number; total: number }[];
+  flasherChunks: FlasherChunk[];
+  flasherMat: THREE.PointsMaterial | null;
   papiMesh: THREE.Mesh | null;
   bridgeDefs: { key: string; standPt: Pt; anchorPt: Pt }[];
   bridges: Map<string, BridgeNode>;
@@ -451,6 +498,12 @@ export class GlRenderer {
   private envTex: THREE.Texture | null = null;
   private envKind: "room" | "gradient" | "none" = "none";
   private fullCount = 0;
+  // Fase 16: contadores del ultimo frame para el detalle de
+  // Rendimiento (puntos de luz que pasaron el frustum y aviones
+  // actualizados contra totales): el ahorro se lee, no se promete.
+  private lastLightPointsDrawn = 0;
+  private lastAircraftUpdated = 0;
+  private lastAircraftTotal = 0;
   // Fase 8.3: vehiculos de superficie (lounges de IAD, sets de
   // servicio, camionetas). Capa defensiva: si algo falla se apaga
   // (vehiclesError) y el render de aviones sigue como si no existiera.
@@ -721,6 +774,9 @@ export class GlRenderer {
         triangles: info.render.triangles,
         textures: info.memory.textures,
         geometries: info.memory.geometries,
+        lightPointsDrawn: this.lastLightPointsDrawn,
+        aircraftUpdated: this.lastAircraftUpdated,
+        aircraftTotal: this.lastAircraftTotal,
       };
     } catch {
       return null;
@@ -836,11 +892,13 @@ export class GlRenderer {
       tileRange: null,
       tilesActive: false,
       buildingsMesh: null,
+      buildingCellM: 0,
       roofFittingsMesh: null,
-      lightPoints: {},
+      lightChunks: [],
+      lightMats: new Map(),
       lightCats: [],
-      flasherPoints: null,
-      flasherData: [],
+      flasherChunks: [],
+      flasherMat: null,
       papiMesh: null,
       bridgeDefs: [],
       bridges: new Map(),
@@ -872,23 +930,29 @@ export class GlRenderer {
     }
     if (plate.roofFittingsMesh) {
       this.scene.remove(plate.roofFittingsMesh);
-      plate.roofFittingsMesh.geometry.dispose();
+      plate.roofFittingsMesh.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose();
+      });
       plate.roofFittingsMesh = null;
     }
-    for (const pts of Object.values(plate.lightPoints)) {
-      if (!pts) continue;
-      this.scene.remove(pts);
-      pts.geometry.dispose();
-      (pts.material as THREE.Material).dispose();
+    // Fase 16: las geometrias son por chunk; los materiales, uno por
+    // categoria (compartido entre chunks) y uno de destelladores.
+    for (const chunk of plate.lightChunks) {
+      this.scene.remove(chunk.points);
+      chunk.points.geometry.dispose();
     }
-    plate.lightPoints = {};
+    plate.lightChunks = [];
+    for (const mat of plate.lightMats.values()) mat.dispose();
+    plate.lightMats.clear();
     plate.lightCats = [];
-    if (plate.flasherPoints) {
-      this.scene.remove(plate.flasherPoints);
-      plate.flasherPoints.geometry.dispose();
-      (plate.flasherPoints.material as THREE.Material).dispose();
-      plate.flasherPoints = null;
-      plate.flasherData = [];
+    for (const chunk of plate.flasherChunks) {
+      this.scene.remove(chunk.points);
+      chunk.points.geometry.dispose();
+    }
+    plate.flasherChunks = [];
+    if (plate.flasherMat) {
+      plate.flasherMat.dispose();
+      plate.flasherMat = null;
     }
     if (plate.papiMesh) {
       this.scene.remove(plate.papiMesh);
@@ -1170,9 +1234,18 @@ export class GlRenderer {
     }
     // Fase 12.1 (R3): cada edificio se clasifica por tipo de fachada
     // (buildingStyle: kind, huella y cercania al stand mas cercano) y
-    // los extruidos se fusionan POR TIPO, cada grupo con su material
-    // de pared texturado. La altura pasa por el saneamiento por
-    // huella (effectiveHeightM): nada de terminales-torre de 60 m.
+    // los extruidos se fusionan, cada grupo con su material de pared
+    // texturado. La altura pasa por el saneamiento por huella
+    // (effectiveHeightM): nada de terminales-torre de 60 m.
+    // Fase 16: la fusion ya no es solo por tipo: es por SECTOR de
+    // grilla y tipo, para que el frustum descarte los sectores fuera
+    // de vista al acercar (con la fusion por placa entera, el
+    // aeropuerto completo se dibujaba mirando una sola terminal). El
+    // tamano de celda sale de la regla adaptativa pura
+    // (chooseBuildingCellM: la menor celda de la escalera cuyo
+    // conteo de mallas entra en el tope por placa; a zoom amplio
+    // dibujan todas y son pocas decenas, a zoom cercano casi todas
+    // quedan fuera del frustum).
     const standPts = plateStandPts(plate.data);
     const nearestStandM = (cx: number, cy: number): number | null => {
       let best: number | null = null;
@@ -1182,7 +1255,8 @@ export class GlRenderer {
       }
       return best;
     };
-    const byKind = new Map<FacadeKind, THREE.BufferGeometry[]>();
+    interface BuiltOne { geo: THREE.BufferGeometry; kind: FacadeKind; cx: number; cy: number }
+    const built: BuiltOne[] = [];
     for (const b of buildings) {
       try {
         const shape = new THREE.Shape();
@@ -1214,17 +1288,25 @@ export class GlRenderer {
           colArr[i * 3 + 2] = t[2];
         }
         geo.setAttribute("color", new THREE.BufferAttribute(colArr, 3));
-        const kind = facadeKindFor(b, nearestStandM(b.cx, b.cy));
-        const arr = byKind.get(kind);
-        if (arr) arr.push(geo);
-        else byKind.set(kind, [geo]);
+        built.push({ geo, kind: facadeKindFor(b, nearestStandM(b.cx, b.cy)), cx: b.cx, cy: b.cy });
       } catch {
         // un poligono roto no tumba el resto de los edificios
       }
     }
-    if (!byKind.size) return;
+    if (!built.length) return;
+    const cellPick = chooseBuildingCellM(
+      built.map((o) => ({ x: o.cx, y: o.cy, kind: o.kind }))
+    );
+    plate.buildingCellM = cellPick.cellM;
+    const bySectorKind = new Map<string, { kind: FacadeKind; geos: THREE.BufferGeometry[] }>();
+    for (const o of built) {
+      const key = `${cellKey(cellIndex(o.cx, cellPick.cellM), cellIndex(o.cy, cellPick.cellM))}|${o.kind}`;
+      const arr = bySectorKind.get(key);
+      if (arr) arr.geos.push(o.geo);
+      else bySectorKind.set(key, { kind: o.kind, geos: [o.geo] });
+    }
     const group = new THREE.Group();
-    for (const [kind, geos] of byKind) {
+    for (const { kind, geos } of bySectorKind.values()) {
       const merged = mergeGeometries(geos, true);
       for (const g of geos) g.dispose();
       if (!merged) continue;
@@ -1257,18 +1339,22 @@ export class GlRenderer {
   // Detalle de techo (Fase 12.1, R4): unidades de techo (cajas bajas)
   // y parapetos (tiras perimetrales de 0,45 m) segun el plan puro de
   // buildingStyle (topes duros por placa, prioridad por superficie).
-  // Todo fusionado en una sola geometria con un material propio; en
-  // el escalon Baja (sin sombras de aviones, ver quality.ts) se omite.
+  // Fusionado con un material propio; en el escalon Baja (sin
+  // sombras de aviones, ver quality.ts) se omite.
+  // Fase 16: la fusion es POR SECTOR (la misma celda elegida para
+  // los muros de la placa), una malla por sector en un grupo: el
+  // frustum descarta el detalle de los sectores fuera de vista
+  // igual que los edificios.
   private roofFittingsMat = new THREE.MeshStandardMaterial({ color: "#a9a294", roughness: 0.9 });
   private buildRoofFittings(plate: PlateState): void {
     try {
       if (!this.bridge.getQuality().aircraftShadows) return;
       const plan = roofFittingsPlan(plate.data.buildings);
-      const boxes: THREE.BufferGeometry[] = [];
+      const boxes: { geo: THREE.BufferGeometry; cx: number; cy: number }[] = [];
       const pushBox = (cx: number, cy: number, cz: number, w: number, d: number, h: number) => {
         const g = new THREE.BoxGeometry(w, h, d);
         g.translate(cx, cz + h / 2, -cy);
-        boxes.push(g);
+        boxes.push({ geo: g, cx, cy });
       };
       for (const [b, units] of plan.unitsByBuilding) {
         const top = Math.max(2.5, effectiveHeightM(b));
@@ -1287,19 +1373,34 @@ export class GlRenderer {
           // lleva +X a (cos a, 0, -sin a); a = atan2(dy, dx) alinea
           // la caja con el borde.
           g.rotateY(Math.atan2(y2 - y1, x2 - x1));
-          g.translate((x1 + x2) / 2, top + 0.22, -((y1 + y2) / 2));
-          boxes.push(g);
+          const mx = (x1 + x2) / 2;
+          const my = (y1 + y2) / 2;
+          g.translate(mx, top + 0.22, -my);
+          boxes.push({ geo: g, cx: mx, cy: my });
         }
       }
       if (!boxes.length) return;
-      const merged = mergeGeometries(boxes);
-      for (const g of boxes) g.dispose();
-      if (!merged) return;
-      const mesh = new THREE.Mesh(merged, this.roofFittingsMat);
-      mesh.castShadow = false;
-      mesh.receiveShadow = true;
-      this.scene.add(mesh);
-      plate.roofFittingsMesh = mesh;
+      const cellM = plate.buildingCellM > 0 ? plate.buildingCellM : 600;
+      const bySector = new Map<string, THREE.BufferGeometry[]>();
+      for (const b of boxes) {
+        const key = cellKey(cellIndex(b.cx, cellM), cellIndex(b.cy, cellM));
+        const arr = bySector.get(key);
+        if (arr) arr.push(b.geo);
+        else bySector.set(key, [b.geo]);
+      }
+      const group = new THREE.Group();
+      for (const geos of bySector.values()) {
+        const merged = mergeGeometries(geos);
+        for (const g of geos) g.dispose();
+        if (!merged) continue;
+        const mesh = new THREE.Mesh(merged, this.roofFittingsMat);
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+      }
+      if (!group.children.length) return;
+      this.scene.add(group);
+      plate.roofFittingsMesh = group;
     } catch {
       // El detalle de techo es un realce: si algo falla, los
       // edificios quedan como estaban, sin romper la escena.
@@ -1330,7 +1431,19 @@ export class GlRenderer {
     const flashers = lights.filter((l) => l.kind === "flasher");
     const papis = lights.filter((l) => l.kind === "papi");
     const c = new THREE.Color();
-    const makePoints = (list: AirfieldLight[], y: number): THREE.Points => {
+    // Fase 16: la geometria de cada chunk lleva su esfera envolvente
+    // EXPLICITA (centro y radio de la celda, de viewCulling): las
+    // posiciones ya viven en coordenadas de mundo (el Points no
+    // tiene transform), asi que la esfera de la celda ES la esfera
+    // del objeto y el frustum descarta el chunk entero sin procesar
+    // sus vertices. Fijarla a mano ahorra el calculo desde las
+    // posiciones y garantiza que cubre la celda entera.
+    const makePoints = (
+      list: AirfieldLight[],
+      y: number,
+      mat: THREE.PointsMaterial,
+      chunk: { centerX: number; centerY: number; radiusM: number }
+    ): THREE.Points => {
       const pos = new Float32Array(list.length * 3);
       const col = new Float32Array(list.length * 3);
       list.forEach((p, i) => {
@@ -1345,16 +1458,24 @@ export class GlRenderer {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
       geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
-      const mat = new THREE.PointsMaterial({
-        size: 6, sizeAttenuation: false, vertexColors: true,
-        map: sprite, transparent: true, opacity: 0.92,
-        depthWrite: false,
-      });
+      geo.boundingSphere = new THREE.Sphere(
+        new THREE.Vector3(chunk.centerX, y, -chunk.centerY),
+        chunk.radiusM
+      );
       const points = new THREE.Points(geo, mat);
       points.visible = this.night;
+      // El culling por frustum es EL mecanismo de esta fase: queda
+      // explicito para que nadie lo apague creyendo que es un flag
+      // decorativo (el default ya es true).
+      points.frustumCulled = true;
       this.scene.add(points);
       return points;
     };
+    const makeMat = (): THREE.PointsMaterial => new THREE.PointsMaterial({
+      size: 6, sizeAttenuation: false, vertexColors: true,
+      map: sprite, transparent: true, opacity: 0.92,
+      depthWrite: false,
+    });
     const byCategory = new Map<LightCategory, AirfieldLight[]>();
     for (const l of lights) {
       if (l.kind === "flasher" || l.kind === "papi") continue;
@@ -1364,12 +1485,25 @@ export class GlRenderer {
       else byCategory.set(cat, [l]);
     }
     for (const [cat, list] of byCategory) {
-      plate.lightPoints[cat] = makePoints(list, 1.4);
+      const mat = makeMat();
+      plate.lightMats.set(cat, mat);
       plate.lightCats.push(cat);
+      for (const chunk of chunkByCell(list, (l) => l.x, (l) => l.y)) {
+        plate.lightChunks.push({
+          cat,
+          points: makePoints(chunk.items, 1.4, mat, chunk),
+          count: chunk.items.length,
+        });
+      }
     }
     if (flashers.length) {
-      plate.flasherPoints = makePoints(flashers, 2.1);
-      plate.flasherData = flashers.map((f) => ({ seq: f.seq ?? 0, total: f.seqTotal ?? 1 }));
+      plate.flasherMat = makeMat();
+      for (const chunk of chunkByCell(flashers, (l) => l.x, (l) => l.y)) {
+        plate.flasherChunks.push({
+          points: makePoints(chunk.items, 2.1, plate.flasherMat, chunk),
+          data: chunk.items.map((f) => ({ seq: f.seq ?? 0, total: f.seqTotal ?? 1 })),
+        });
+      }
     }
     if (papis.length) {
       const boxes: THREE.BufferGeometry[] = [];
@@ -1412,15 +1546,20 @@ export class GlRenderer {
     const animate = this.bridge.getQuality().strobes;
     // Fase 11: cada placa tiene sus destelladores (el rabbit corre en
     // los dos aeropuertos a la vez, con la misma fase de tiempo).
+    // Fase 16: los destelladores van por chunks de celda, pero la
+    // intensidad sigue siendo funcion pura de (seq, total, tSec
+    // absoluto): partirlos no mueve la fase de ningun punto, el
+    // rabbit cruza las celdas sincronizado como siempre.
     for (const plate of this.plates) {
-      if (!plate.flasherPoints) continue;
-      const attr = plate.flasherPoints.geometry.getAttribute("color") as THREE.BufferAttribute;
-      for (let i = 0; i < plate.flasherData.length; i++) {
-        const d = plate.flasherData[i];
-        const v = animate ? 0.05 + 0.95 * rabbitIntensity(d.seq, d.total, tSec) : 0.8;
-        attr.setXYZ(i, v, v, v);
+      for (const chunk of plate.flasherChunks) {
+        const attr = chunk.points.geometry.getAttribute("color") as THREE.BufferAttribute;
+        for (let i = 0; i < chunk.data.length; i++) {
+          const d = chunk.data[i];
+          const v = animate ? 0.05 + 0.95 * rabbitIntensity(d.seq, d.total, tSec) : 0.8;
+          attr.setXYZ(i, v, v, v);
+        }
+        attr.needsUpdate = true;
       }
-      attr.needsUpdate = true;
     }
   }
 
@@ -1456,10 +1595,8 @@ export class GlRenderer {
     this.sun.intensity = night ? 0.35 : 2.1;
     this.sun.color.set(night ? "#a8c0e8" : "#fff2dd");
     for (const p of this.plates) {
-      for (const pts of Object.values(p.lightPoints)) {
-        if (pts) pts.visible = night;
-      }
-      if (p.flasherPoints) p.flasherPoints.visible = night;
+      for (const chunk of p.lightChunks) chunk.points.visible = night;
+      for (const chunk of p.flasherChunks) chunk.points.visible = night;
       if (p.papiMesh) p.papiMesh.visible = night;
     }
   }
@@ -1540,22 +1677,26 @@ export class GlRenderer {
     // sprites de luz mas chicos = menos overdraw en GPUs debiles.
     const lightScale = this.bridge.getQuality().lightPointScale;
     for (const plate of this.plates) {
+      // Fase 16: el material es UNO por categoria (compartido por
+      // los chunks de esa categoria): tamano y opacidad se ajustan
+      // una vez por categoria y la visibilidad se aplica por chunk.
       for (const cat of plate.lightCats) {
-        const pts = plate.lightPoints[cat];
-        if (!pts) continue;
-        const mat = pts.material as THREE.PointsMaterial;
+        const mat = plate.lightMats.get(cat);
+        if (!mat) continue;
         const op = lightCategoryOpacity(cat, effS);
         mat.size = lightPointSizePx(LIGHT_SIZE_WORLD_M[cat], view.scale) * dpr * lightScale;
         mat.opacity = 0.92 * op;
         // Las categorias fundidas por el declutter salen del dibujo
         // (visible=false), no quedan como puntos de opacidad 0:
         // verificado en la auditoria de la Fase 12.2.
-        pts.visible = this.night && op > 0.02;
+        const vis = this.night && op > 0.02;
+        for (const chunk of plate.lightChunks) {
+          if (chunk.cat === cat) chunk.points.visible = vis;
+        }
       }
-      if (plate.flasherPoints) {
-        const mat = plate.flasherPoints.material as THREE.PointsMaterial;
-        mat.size = lightPointSizePx(FLASHER_SIZE_WORLD_M, view.scale, 3, FLASHER_MAX_PX) * dpr * lightScale;
-        plate.flasherPoints.visible = this.night;
+      if (plate.flasherMat) {
+        plate.flasherMat.size = lightPointSizePx(FLASHER_SIZE_WORLD_M, view.scale, 3, FLASHER_MAX_PX) * dpr * lightScale;
+        for (const chunk of plate.flasherChunks) chunk.points.visible = this.night;
       }
       if (plate.papiMesh) {
         const op = lightCategoryOpacity("papi", effS);
@@ -1563,6 +1704,37 @@ export class GlRenderer {
         plate.papiMesh.visible = this.night && op > 0.02;
       }
     }
+  }
+
+  // Fase 16: conteo de puntos de luz que el frustum deja pasar este
+  // frame (suma de los chunks visibles de todas las placas, con el
+  // mismo test que hace el renderer al dibujar). Alimenta el
+  // detalle de Rendimiento: el ahorro del chunking se LEE en la Pi
+  // (de noche a zoom amplio entra casi todo el campo; sobre una
+  // terminal, una fraccion chica). De dia las luces no dibujan: 0.
+  private scratchFrustum = new THREE.Frustum();
+  private scratchProjMat = new THREE.Matrix4();
+  private scratchInvMat = new THREE.Matrix4();
+  private countVisibleLightPoints(): number {
+    if (!this.night) return 0;
+    this.camera.updateMatrixWorld();
+    this.scratchInvMat.copy(this.camera.matrixWorld).invert();
+    this.scratchProjMat.multiplyMatrices(this.camera.projectionMatrix, this.scratchInvMat);
+    this.scratchFrustum.setFromProjectionMatrix(this.scratchProjMat);
+    let n = 0;
+    for (const plate of this.plates) {
+      for (const chunk of plate.lightChunks) {
+        if (chunk.points.visible && this.scratchFrustum.intersectsObject(chunk.points)) {
+          n += chunk.count;
+        }
+      }
+      for (const chunk of plate.flasherChunks) {
+        if (chunk.points.visible && this.scratchFrustum.intersectsObject(chunk.points)) {
+          n += chunk.data.length;
+        }
+      }
+    }
+    return n;
   }
 
   // ---------- jet bridges ----------
@@ -1843,7 +2015,7 @@ export class GlRenderer {
     const byHex = this.byHex;
     byHex.clear();
     for (const a of snapshot) byHex.set(a.hex, a);
-    this.updateAircraft(snapshot, dt, nowMs);
+    this.updateAircraft(snapshot, dt, nowMs, footprint);
     this.updateLightStyle(view);
     this.updateFlashers(nowMs / 1000);
     this.updateBridges(dt, nowMs, byHex);
@@ -1894,6 +2066,9 @@ export class GlRenderer {
       }
     }
 
+    // Fase 16: el conteo de puntos de luz visibles se mide con la
+    // camara ya ubicada, justo antes del render (mismo frustum).
+    this.lastLightPointsDrawn = this.countVisibleLightPoints();
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1971,13 +2146,25 @@ export class GlRenderer {
 
   private lastCastShadows: boolean | null = null;
 
-  private updateAircraft(snapshot: GlAircraftState[], dt: number, nowMs: number): void {
+  private updateAircraft(
+    snapshot: GlAircraftState[],
+    dt: number,
+    nowMs: number,
+    footprint: GroundExtent
+  ): void {
     // Fase 12.2: el set de vistos se reutiliza entre frames (antes se
     // asignaba uno nuevo por frame, como el resto de asignaciones que
     // la auditoria marco en el loop).
     const seen = this.seenScratch;
     seen.clear();
     const quality = this.bridge.getQuality();
+    // Fase 16: rectangulo de cadencia = huella de suelo real de la
+    // camara (la de la Fase 9, con orbita y todo) expandida por el
+    // margen de viewCulling. Dentro: actualizacion por frame. Fuera:
+    // cadencia de 500 ms (el nodo ni se toca; el frustum ya lo
+    // descarta en GPU y su estado es funcion pura del tiempo).
+    const viewRect: WorldRect = expandWorldRect(footprint, viewMarginM(footprint));
+    const inViewOf = (ac: GlAircraftState): boolean => pointInRect(viewRect, ac.x, ac.y);
     const castShadows =
       quality.aircraftShadows &&
       snapshot.length <= SHADOW_OFF_AIRCRAFT_OVER;
@@ -2004,9 +2191,17 @@ export class GlRenderer {
     for (const ac of snapshot) {
       const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
       paramsByHex.set(ac.hex, params);
+      // Fase 16: un avion fuera de vista no consume cupo FULL: su
+      // largo proyectado entra como 0 (deseo SIMPLE por la regla de
+      // siempre) y el tope se reparte entre los visibles, rankeados
+      // por tamano como siempre. El seleccionado entra con su px
+      // real este donde este (es siempre FULL y siempre se
+      // actualiza). Al reentrar en vista, el avion recupera su px y
+      // vuelve a competir por el cupo en el frame siguiente.
+      const visible = ac.hex === selectedHex || inViewOf(ac);
       lodItems.push({
         hex: ac.hex,
-        px: params.length * view.scale * sizeF,
+        px: visible ? params.length * view.scale * sizeF : 0,
         selected: ac.hex === selectedHex,
         current: this.aircraft.get(ac.hex)?.lod ?? "simple",
       });
@@ -2037,8 +2232,33 @@ export class GlRenderer {
     this.renderXforms.clear();
 
     const tSec = nowMs / 1000;
+    let updatedCount = 0;
     for (const ac of snapshot) {
       seen.add(ac.hex);
+      // Fase 16: compuerta de cadencia. Un nodo fuera de vista que
+      // no toca actualizar se salta ENTERO (matriz, luces, suavizados
+      // y hasta el cambio de LOD quedan para su tick): el frustum ya
+      // lo descarta en GPU, y como el estado muestreado es funcion
+      // pura del tiempo, al reentrar el tick lo deja exacto con el
+      // dt acumulado (dtN), sin deriva ni correccion. La creacion de
+      // un nodo nuevo nunca se salta (costo unico).
+      const prevNode = this.aircraft.get(ac.hex);
+      if (
+        prevNode &&
+        !shouldUpdateNode({
+          inView: inViewOf(ac),
+          always: ac.hex === selectedHex,
+          lastUpdateMs: prevNode.lastUpdateMs,
+          nowMs,
+        })
+      ) {
+        continue;
+      }
+      updatedCount++;
+      const dtN =
+        prevNode && prevNode.lastUpdateMs > 0
+          ? Math.min(0.5, Math.max(dt, (nowMs - prevNode.lastUpdateMs) / 1000))
+          : dt;
       const params = paramsByHex.get(ac.hex)!;
       const lod = lods.get(ac.hex) ?? "simple";
       const livery = resolveLivery(ac.callsign, ac.reg);
@@ -2067,6 +2287,7 @@ export class GlRenderer {
           sizeF: 0, // se aplica abajo, junto con el resto del frame
           glow: null,
           lightsNight: null,
+          lastUpdateMs: 0, // la pone el cierre de esta actualizacion
         };
         this.aircraft.set(ac.hex, node);
       }
@@ -2107,15 +2328,15 @@ export class GlRenderer {
           ac.ground ? standHeadingByHex.get(ac.hex) ?? null : null
         ) ?? node.heading;
       const dHead = angleDeltaDeg(node.heading, targetHeading);
-      const turnRate = dt > 0 ? dHead / Math.max(dt, 0.001) : 0;
-      node.heading += dHead * Math.min(1, dt * 6);
+      const turnRate = dtN > 0 ? dHead / Math.max(dtN, 0.001) : 0;
+      node.heading += dHead * Math.min(1, dtN * 6);
       const targetBank = ac.ground ? 0 : Math.max(-25, Math.min(25, turnRate * 0.9));
-      node.bank += (targetBank - node.bank) * Math.min(1, dt * 3);
+      node.bank += (targetBank - node.bank) * Math.min(1, dtN * 3);
       // Pitch por velocidad vertical
       const targetPitch = ac.ground
         ? 0
         : Math.max(-12, Math.min(12, ((ac.vertRate ?? 0) / 5000) * 10));
-      node.pitch += (targetPitch - node.pitch) * Math.min(1, dt * 2);
+      node.pitch += (targetPitch - node.pitch) * Math.min(1, dtN * 2);
 
       const altY = ac.ground ? 0 : Math.min(MAX_ALT_Y_M, Math.max(0, (ac.altFt ?? 0) * 0.3048));
       // Fase 10.1: en tierra el modelo NO se centra en el punto ADS-B
@@ -2161,8 +2382,11 @@ export class GlRenderer {
         for (const d of node.props) d.visible = spinning;
         for (const b of node.propBlades) b.visible = !spinning;
       }
-      for (const prop of node.props) if (prop.visible) prop.rotation.x += dt * 42;
+      for (const prop of node.props) if (prop.visible) prop.rotation.x += dtN * 42;
+      node.lastUpdateMs = nowMs;
     }
+    this.lastAircraftUpdated = updatedCount;
+    this.lastAircraftTotal = snapshot.length;
     for (const [hex, node] of [...this.aircraft]) {
       if (!seen.has(hex)) {
         this.scene.remove(node.outer);

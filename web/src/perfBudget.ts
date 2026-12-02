@@ -268,6 +268,12 @@ export class TextureByteLedger {
 // frameMs salen del medidor de App; drawCalls/triangles/textures/
 // geometries salen de renderer.info del WebGL cuando esta activo
 // (null en el motor 2D, donde no hay equivalente: se muestra "-").
+// Fase 16: lightPointsDrawn cuenta los puntos de luz del aerodromo
+// que el frustum dejo pasar este frame (la suma sobre los chunks
+// visibles, ver viewCulling.ts) y aircraftUpdated/aircraftTotal
+// muestran cuantos aviones recibieron actualizacion de nodo contra
+// cuantos hay en escena: los dos ahorros del render guiado por la
+// vista, visibles en la Pi.
 export interface PerfStats {
   fps: number;
   frameMs: number;
@@ -278,6 +284,9 @@ export interface PerfStats {
   triangles: number | null;
   textures: number | null;
   geometries: number | null;
+  lightPointsDrawn: number | null;
+  aircraftUpdated: number | null;
+  aircraftTotal: number | null;
 }
 
 // El flag ?perf=1 activa el overlay flotante con los mismos numeros,
