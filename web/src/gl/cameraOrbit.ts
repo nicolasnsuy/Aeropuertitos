@@ -26,6 +26,7 @@
 // Con A = 0 y f = 0,55 esto es exactamente worldToScreen con tilt.
 import { TILT_FACTOR } from "../view";
 import { clampScale } from "../gestures";
+import { INK } from "../mode";
 import type { GroundExtent } from "./groundTexture";
 
 // Rango del factor de inclinacion: 0,30 es una vista bien rasante
@@ -50,10 +51,10 @@ export interface OrbitState {
   tiltFactor: number;
 }
 
-export const DEFAULT_ORBIT: OrbitState = {
-  azimuthDeg: 0,
-  tiltFactor: TILT_FACTOR,
-};
+// Vista de tinta (Fase 19): camara fija mirando al NNO a 45 grados.
+export const DEFAULT_ORBIT: OrbitState = INK
+  ? { azimuthDeg: 28, tiltFactor: Math.SQRT1_2 }
+  : { azimuthDeg: 0, tiltFactor: TILT_FACTOR };
 
 // Normaliza un acimut a (-180, 180]: 180 queda 180, -180 pasa a 180.
 export function normalizeAzimuth(deg: number): number {

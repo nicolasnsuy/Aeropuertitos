@@ -16,6 +16,7 @@
 //    TAP_MAX_MS: equivale al click (seleccionar / limpiar seleccion);
 //  - doble tap = dos taps seguidos cerca: zoom de un paso anclado en el
 //    punto del tap (y NO selecciona).
+import { INK } from "./mode";
 import { screenToWorld, tiltFactor, type ViewState } from "./view";
 
 export const TAP_MAX_MOVE_PX = 6;
@@ -25,7 +26,7 @@ export const DOUBLE_TAP_MAX_DIST_PX = 48;
 export const DOUBLE_TAP_ZOOM_FACTOR = 1.4;
 // Mismos limites que el zoom con rueda de App.tsx.
 export const ZOOM_MIN_SCALE = 0.012;
-export const ZOOM_MAX_SCALE = 2.5;
+export const ZOOM_MAX_SCALE = INK ? 8 : 2.5;
 
 export interface Pt {
   x: number;

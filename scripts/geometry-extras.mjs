@@ -1,0 +1,172 @@
+// Geometria extra de suelo (Fase 20): calles de servicio, barras de espera,
+// vias de tren en superficie, partes de edificio y cruces peatonales, desde
+// OpenStreetMap (Overpass). fetch-geometry.mjs la suma al archivo completo;
+// suelto, reemplaza SOLO estos tipos en el archivo ya generado:
+//   node scripts/geometry-extras.mjs KIAD
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const R = 6371000;
+const DEG = Math.PI / 180;
+export const EXTRA_KINDS = ["service", "hold", "rail", "part", "crossing"];
+
+const SERVICE_WIDTH = { service: 6, unclassified: 7, tertiary: 8, residential: 7, tertiary_link: 6 };
+const NEAR_FIELD_M = 350;
+const SKIP_SERVICE = new Set(["parking_aisle", "driveway", "drive-through"]);
+
+// Segmento mas cercano a un punto entre varias polilineas.
+function nearestSegment(p, paths) {
+  let best = null;
+  for (const pathPts of paths) {
+    for (let i = 0; i + 1 < pathPts.length; i++) {
+      const [ax, ay] = pathPts[i];
+      const dx = pathPts[i + 1][0] - ax, dy = pathPts[i + 1][1] - ay;
+      const len2 = dx * dx + dy * dy;
+      if (len2 < 0.01) continue;
+      const t = Math.max(0, Math.min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / len2));
+      const d = Math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy);
+      if (!best || d < best.d) {
+        const l = Math.sqrt(len2);
+        best = { d, ux: dx / l, uy: dy / l, qx: ax + t * dx, qy: ay + t * dy };
+      }
+    }
+  }
+  return best;
+}
+
+const round = (v) => Math.round(v * 10) / 10;
+
+export function buildExtras(data, center, features) {
+  const project = (lat, lon) => [
+    round((lon - center.lon) * DEG * R * Math.cos(center.lat * DEG)),
+    round((lat - center.lat) * DEG * R),
+  ];
+  const nodes = new Map();
+  for (const el of data.elements) if (el.type === "node") nodes.set(el.id, el);
+  const ptsOf = (ids) => (ids || []).map((id) => nodes.get(id)).filter(Boolean).map((n) => project(n.lat, n.lon));
+  const out = [];
+  const feat = (kind, tags, pathPts, extra = {}) => ({
+    kind, ref: tags.ref || null, name: tags.name || null, width: null, path: pathPts, polygon: false, ...extra,
+  });
+
+  for (const w of data.elements.filter((e) => e.type === "way")) {
+    const t = w.tags || {};
+    const pts = ptsOf(w.nodes);
+    if (pts.length < 2 || t.tunnel) continue;
+    if (t.highway in SERVICE_WIDTH && !SKIP_SERVICE.has(t.service)) {
+      out.push(feat("service", t, pts, { width: SERVICE_WIDTH[t.highway] }));
+    } else if (t.railway) {
+      out.push(feat("rail", t, pts, { width: 3, bridge: !!t.bridge }));
+    } else if (t["building:part"] && pts.length >= 4) {
+      const num = (v) => (Number.isFinite(parseFloat(v)) ? round(parseFloat(v)) : null);
+      const height = num(t.height) ?? (num(t["building:levels"]) ? round(num(t["building:levels"]) * 3.2) : null);
+      if (height) out.push(feat("part", t, pts, { polygon: true, height, minHeight: num(t.min_height) ?? 0 }));
+    }
+  }
+
+  const taxis = features.filter((f) => f.kind === "taxiway" && !f.polygon);
+  const runways = features.filter((f) => f.kind === "runway").map((f) => f.path);
+  const roads = [...features.filter((f) => f.kind === "road"), ...out.filter((f) => f.kind === "service")];
+  for (const n of nodes.values()) {
+    const t = n.tags || {};
+    const p = project(n.lat, n.lon);
+    if (t.aeroway === "holding_position") {
+      const s = nearestSegment(p, taxis.map((f) => f.path));
+      if (!s || s.d > 12) continue;
+      // Barra perpendicular al rodaje; la pista queda a la IZQUIERDA de a->b.
+      const half = 13;
+      let a = [s.qx - s.uy * half, s.qy + s.ux * half];
+      let b = [s.qx + s.uy * half, s.qy - s.ux * half];
+      const rw = nearestSegment([s.qx, s.qy], runways);
+      if (!rw || rw.d > 250) continue; // espera intermedia: no es de pista
+      const cross = (b[0] - a[0]) * (rw.qy - a[1]) - (b[1] - a[1]) * (rw.qx - a[0]);
+      if (cross < 0) [a, b] = [b, a];
+      out.push(feat("hold", t, [a.map(round), b.map(round)], { width: 26 }));
+    } else if (t.highway === "crossing") {
+      const s = nearestSegment(p, roads.map((f) => f.path));
+      if (!s || s.d > 6) continue;
+      out.push(feat("crossing", t, [[round(s.qx - s.uy * 4), round(s.qy + s.ux * 4)], [round(s.qx + s.uy * 4), round(s.qy - s.ux * 4)]], { width: 3 }));
+    }
+  }
+  // En aeropuertos urbanos la bbox trae el barrio entero: solo queda lo que
+  // pasa a menos de NEAR_FIELD_M del campo (plataformas, terminales, pistas).
+  const anchors = features
+    .filter((f) => ["apron", "terminal", "hangar", "runway", "taxiway"].includes(f.kind))
+    .flatMap((f) => f.path);
+  return out.filter((f) => f.path.some((p) => anchors.some((a) => Math.hypot(a[0] - p[0], a[1] - p[1]) < NEAR_FIELD_M)));
+}
+
+// OSM trae cada torre dos veces: el nodo generico (caja de 12 m) y el
+// edificio con su forma. Si un edificio con nombre de torre contiene o roza
+// al generico, el generico sobra.
+export function dropDuplicateTowers(features) {
+  const mid = (f) => {
+    let x = 0, y = 0;
+    for (const p of f.path) { x += p[0]; y += p[1]; }
+    return [x / f.path.length, y / f.path.length];
+  };
+  const named = features.filter((f) => f.kind === "building" && /tower/i.test(f.name || "")).map(mid);
+  return features.filter((f) => {
+    if (f.kind !== "building" || f.name !== "Torre de control") return true;
+    const [x, y] = mid(f);
+    return !named.some(([a, b]) => Math.hypot(a - x, b - y) < 40);
+  });
+}
+
+// OSM puede partir una pista en varias vias (DCA 04/22: 1,4 km y 61 m): cada
+// tramo se dibujaba con sus propios umbrales. Se unen los que comparten punta.
+export function mergeRunways(features) {
+  const out = [];
+  const same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1;
+  for (const f of features) {
+    const prev = f.kind === "runway" && !f.polygon && out.find((o) =>
+      o.kind === "runway" && !o.polygon && o.ref && o.ref === f.ref &&
+      [o.path[0], o.path.at(-1)].some((p) => same(p, f.path[0]) || same(p, f.path.at(-1))));
+    if (!prev) { out.push(f); continue; }
+    let [p, q] = [prev.path, f.path];
+    if (same(p[0], q[0]) || same(p[0], q.at(-1))) p = [...p].reverse();
+    if (same(p.at(-1), q.at(-1))) q = [...q].reverse();
+    prev.path = [...p, ...q.slice(1)];
+  }
+  return out;
+}
+
+export async function fetchExtras(center, features) {
+  const near = [center.lat - 0.032, center.lon - 0.042, center.lat + 0.032, center.lon + 0.042].join(",");
+  const query = `[out:json][timeout:180];
+(
+  way["highway"~"^(${Object.keys(SERVICE_WIDTH).join("|")})$"](${near});
+  way["railway"~"^(rail|subway|light_rail|monorail|people_mover)$"](${near});
+  way["building:part"](${near});
+  node["aeroway"="holding_position"](${near});
+  node["highway"="crossing"](${near});
+);
+out body;
+>;
+out skel qt;`;
+  const res = await fetch("https://overpass-api.de/api/interpreter", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "geometry-script/1.0" },
+    body: "data=" + encodeURIComponent(query),
+  });
+  if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
+  const data = await res.json();
+  if (data.remark) throw new Error(`Overpass: ${data.remark}`);
+  return buildExtras(data, center, features);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const icao = (process.argv[2] || "KIAD").toUpperCase();
+  const file = path.join(__dirname, "..", "web", "public", "geometry", `${icao}.json`);
+  const geo = JSON.parse(await readFile(file, "utf8"));
+  const base = mergeRunways(dropDuplicateTowers(geo.features.filter((f) => !EXTRA_KINDS.includes(f.kind))));
+  const extras = await fetchExtras(geo.origin, base);
+  geo.features = [...base, ...extras];
+  geo.extrasAt = new Date().toISOString();
+  const counts = {};
+  for (const f of extras) counts[f.kind] = (counts[f.kind] || 0) + 1;
+  console.log(icao, counts);
+  await writeFile(file, JSON.stringify(geo));
+}

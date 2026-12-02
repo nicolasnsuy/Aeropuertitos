@@ -15,7 +15,7 @@ export interface GeoFeature {
 }
 
 export interface AirportStaticData {
-  stands: { ref: string | null; x: number; y: number }[];
+  stands: { ref: string | null; x: number; y: number; path: [number, number][] }[];
   runways: { ref: string; start: [number, number]; end: [number, number] }[];
   apronCentroid: [number, number] | null;
   taxiGraph: TaxiGraph | null;
@@ -50,7 +50,7 @@ export async function loadAirportStatic(geometryDir: string, icao: string): Prom
     for (const f of geo.features) {
       if (f.kind === "parking_position" && f.path.length) {
         const [x, y] = standPoint(f.path);
-        data.stands.push({ ref: f.ref, x, y });
+        data.stands.push({ ref: f.ref, x, y, path: f.path });
       } else if (f.kind === "runway" && f.path.length >= 2) {
         data.runways.push({
           ref: f.ref ?? "",

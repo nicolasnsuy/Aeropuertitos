@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 import type { GeoFeature } from "../types";
 import { precomputeBuildings, type PrecompBuilding } from "../buildings";
 import { BUILDING_MESH_CAP } from "../viewCulling";
-import { collectBuildingGeos } from "./buildingGeos";
+import { collectBuildingGeos, mergeBuildingGeos } from "./buildingGeos";
 
 const CAM_DIST = 9000; // renderer.ts
 
@@ -110,6 +110,21 @@ describe("Fase 18: sectores de edificios, esferas y frustum (KIAD real)", () => 
     expect(frustum.intersectsSphere(target!)).toBe(true);
     const farFrustum = frustumOf(cameraAt(main.cx + 20000, main.cy, 1.2));
     expect(farFrustum.intersectsSphere(target!)).toBe(false);
+  });
+
+  it("la fusion conserva techos y paredes de TODOS los edificios en dos grupos", () => {
+    const { groups } = collectBuildingGeos(buildings, standPts, false);
+    expect(groups.some((g) => g.geos.length > 2)).toBe(true);
+    for (const g of groups) {
+      const merged = mergeBuildingGeos(g.geos);
+      const total = g.geos.reduce((n, q) => n + q.getAttribute("position").count, 0);
+      expect(merged.groups.map((x) => x.materialIndex)).toEqual([0, 1]);
+      expect(merged.groups[0].count + merged.groups[1].count).toBe(total);
+      const ny = merged.getAttribute("normal");
+      for (let i = 0; i < merged.groups[0].count; i += 97) expect(Math.abs(ny.getY(i))).toBeGreaterThan(0.5);
+      for (let i = merged.groups[1].start; i < total; i += 97) expect(Math.abs(ny.getY(i))).toBeLessThan(0.5);
+      merged.dispose();
+    }
   });
 
   it("en modo plano las huellas quedan chatas (fallback regional intacto)", () => {

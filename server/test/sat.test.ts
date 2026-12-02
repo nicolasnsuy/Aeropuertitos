@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   SAT_ZOOM_MAX,
@@ -11,7 +12,7 @@ import {
 
 describe("satTilePath", () => {
   it("arma la ruta z/x/y.jpg dentro de la cache", () => {
-    expect(satTilePath("/data/sat", 16, 18667, 25057)).toBe("/data/sat/16/18667/25057.jpg");
+    expect(satTilePath("/data/sat", 16, 18667, 25057)).toBe(path.join("/data/sat", "16", "18667", "25057.jpg"));
   });
   it("rechaza zooms fuera de rango", () => {
     expect(satTilePath("/d", SAT_ZOOM_MIN - 1, 0, 0)).toBeNull();

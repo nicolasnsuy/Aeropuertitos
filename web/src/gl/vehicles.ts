@@ -23,6 +23,7 @@
 // Los vehiculos NO entran al picking: el raycast de renderer.ts solo
 // apunta a los grupos de aviones.
 import * as THREE from "three";
+import { NO_OUTLINE_LAYER, surface } from "./ink";
 import { prefixForCallsign } from "../liveries";
 import {
   LOUNGE_TRAVEL_FLOOR_M,
@@ -57,20 +58,20 @@ function headingToRotY(headingDeg: number): number {
 
 // Materiales compartidos por capa (no se liberan por vehiculo).
 const MAT = {
-  white: new THREE.MeshStandardMaterial({ color: "#e9eae6", roughness: 0.7 }),
-  grey: new THREE.MeshStandardMaterial({ color: "#9aa0a3", roughness: 0.85 }),
-  dark: new THREE.MeshStandardMaterial({ color: "#2c3136", roughness: 0.9 }),
-  glass: new THREE.MeshStandardMaterial({ color: "#22303c", roughness: 0.35, metalness: 0.2 }),
-  accent: new THREE.MeshStandardMaterial({ color: "#d97b29", roughness: 0.7 }),
-  canvasCover: new THREE.MeshStandardMaterial({ color: "#7a7f6d", roughness: 1 }),
-  tank: new THREE.MeshStandardMaterial({ color: "#c8cbcc", roughness: 0.35, metalness: 0.45 }),
-  belt: new THREE.MeshStandardMaterial({ color: "#3a3f45", roughness: 0.9 }),
+  white: surface({ color: "#e9eae6", roughness: 0.7 }),
+  grey: surface({ color: "#9aa0a3", roughness: 0.85 }),
+  dark: surface({ color: "#2c3136", roughness: 0.9 }),
+  glass: surface({ color: "#22303c", roughness: 0.35, metalness: 0.2 }),
+  accent: surface({ color: "#d97b29", roughness: 0.7 }),
+  canvasCover: surface({ color: "#7a7f6d", roughness: 1 }),
+  tank: surface({ color: "#c8cbcc", roughness: 0.35, metalness: 0.45 }),
+  belt: surface({ color: "#3a3f45", roughness: 0.9 }),
 };
 
 // Faros compartidos (lounges, remolcador en pushback y camionetas: los
 // vehiculos que se mueven). De dia quedan tenues; de noche prenden.
 // Los vehiculos de servicio estacionados no llevan faros.
-const HEADLIGHT_MAT = new THREE.MeshStandardMaterial({
+const HEADLIGHT_MAT = surface({
   color: "#fff6d8",
   emissive: "#ffedb5",
   emissiveIntensity: 0.25,
@@ -79,10 +80,10 @@ const HEADLIGHT_MAT = new THREE.MeshStandardMaterial({
 // Materiales propios del lounge (Fase 10.1): cuerpo gris claro con
 // menos reflejo de entorno, TECHO mas oscuro, franja de acento bajo la
 // banda y banda de ventanillas con emision nocturna.
-const LOUNGE_BODY = new THREE.MeshStandardMaterial({ color: "#d6d8d2", roughness: 0.65, envMapIntensity: 0.5 });
-const LOUNGE_ROOF = new THREE.MeshStandardMaterial({ color: "#9ea29c", roughness: 0.85, envMapIntensity: 0.4 });
-const LOUNGE_STRIPE = new THREE.MeshStandardMaterial({ color: "#3f5a78", roughness: 0.6, envMapIntensity: 0.5 });
-const LOUNGE_BAND = new THREE.MeshStandardMaterial({
+const LOUNGE_BODY = surface({ color: "#d6d8d2", roughness: 0.65, envMapIntensity: 0.5 });
+const LOUNGE_ROOF = surface({ color: "#9ea29c", roughness: 0.85, envMapIntensity: 0.4 });
+const LOUNGE_STRIPE = surface({ color: "#3f5a78", roughness: 0.6, envMapIntensity: 0.5 });
+const LOUNGE_BAND = surface({
   color: "#22303c",
   roughness: 0.4,
   emissive: "#ffb45e",
@@ -287,6 +288,7 @@ function buildLounge(): THREE.Group {
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.22;
   shadow.renderOrder = 1;
+  shadow.layers.set(NO_OUTLINE_LAYER);
   group.add(shadow);
   // Cabina (grupo que sube)
   const cabin = new THREE.Group();

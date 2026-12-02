@@ -40,6 +40,9 @@
 //
 // Ejes three: X = este, Y = arriba, Z = sur (el norte local es -Z).
 import * as THREE from "three";
+import { InkPass, NO_OUTLINE_LAYER, surface } from "./ink";
+import { INK } from "../mode";
+import { INK_DAY, INK_NIGHT, INK_ROOF, INK_ROOF_TERMINAL, NIGHT_MUL } from "../palette";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { GeoFeature, StandInfo } from "../types";
@@ -66,10 +69,18 @@ import {
   TILE_BLEED_M,
   TILE_SIZE_M,
   TILE_Y_OFFSET_M,
+  FINE_CAP_SHARE,
+  FINE_PREFIX,
+  FINE_TILE_BLEED_M,
+  FINE_TILE_PPM,
+  FINE_TILE_SIZE_M,
+  FINE_TILE_Y_OFFSET_M,
   TileGenBudget,
   TileLru,
   allocateTiles,
   expandRect,
+  fineRange,
+  nextFineActive,
   nextTilesActive,
   parseTileKey,
   tileCanvasPlan,
@@ -140,7 +151,7 @@ import {
   makeRoofTerminalTexture,
   makeRoofTexture,
 } from "./facadeTexture";
-import { collectBuildingGeos } from "./buildingGeos";
+import { collectBuildingGeos, mergeBuildingGeos } from "./buildingGeos";
 import { terminalLoopCanopy } from "../terminalFront";
 import { streetlightPoints } from "../roads";
 import {
@@ -396,6 +407,14 @@ function headingToRotY(headingDeg: number): number {
   return Math.PI / 2 - (headingDeg * Math.PI) / 180;
 }
 
+// Material del suelo. De noche en tinta la textura ya trae la luz pintada
+// (charcos de plataforma): va sin iluminar, o se oscureceria dos veces.
+function groundMaterial(night: boolean, p: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
+  if (!INK || !night) return surface(p);
+  const { roughness: _r, metalness: _m, ...rest } = p;
+  return new THREE.MeshBasicMaterial(rest as THREE.MeshBasicMaterialParameters) as unknown as THREE.MeshStandardMaterial;
+}
+
 export class GlRenderer {
   onError: ((err: unknown) => void) | null = null;
 
@@ -428,6 +447,10 @@ export class GlRenderer {
     { mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; tex: THREE.CanvasTexture }
   >();
   private tileLru = new TileLru();
+  // Nivel fino (Fase 20): mismas colas y mallas, con LRU y geometria propias.
+  private fineLru = new TileLru();
+  private fineActive = false;
+  private fineGeo: THREE.PlaneGeometry | null = null;
   private tileQueue: string[] = [];
   // Fase 12.2: presupuesto de tiempo de generacion de tiles (medido,
   // ver TileGenBudget), instantes de encolado (para la guarda
@@ -457,15 +480,15 @@ export class GlRenderer {
   // Fase 18: el color del material de techo baja (ROOF_MATERIAL_DAY
   // de facadeTexture): medido, el techo renderizado quedaba a 0,033
   // de luminancia de la plataforma y el volumen se perdia.
-  private roofMat = new THREE.MeshStandardMaterial({ color: ROOF_MATERIAL_DAY, roughness: 0.95, vertexColors: true });
+  private roofMat = surface({ color: ROOF_MATERIAL_DAY, roughness: 0.95, vertexColors: true });
   // Fase 18: las terminales llevan su propia textura de techo
   // (paneles + franjas de tragaluces) sobre el mismo color.
-  private roofTerminalMat = new THREE.MeshStandardMaterial({ color: ROOF_MATERIAL_DAY, roughness: 0.95, vertexColors: true });
+  private roofTerminalMat = surface({ color: ROOF_MATERIAL_DAY, roughness: 0.95, vertexColors: true });
   private roofTerminalTex: THREE.Texture | null = null;
   // Fase 18: materiales del frente (marquesina y postes), propios
   // porque applyPalette los califica dia/noche como a los techos.
-  private canopyMat = new THREE.MeshStandardMaterial({ color: "#ded7c3", roughness: 0.85 });
-  private poleMat = new THREE.MeshStandardMaterial({ color: "#3f4448", roughness: 0.7, metalness: 0.35 });
+  private canopyMat = surface({ color: "#ded7c3", roughness: 0.85 });
+  private poleMat = surface({ color: "#3f4448", roughness: 0.7, metalness: 0.35 });
   // Fase 12.1 (R3): materiales de pared POR TIPO DE FACHADA (cuatro
   // como maximo, compartidos por todos los edificios de la escena):
   // mapa difuso diurno con la estructura de la fachada (grilla de
@@ -486,7 +509,7 @@ export class GlRenderer {
     const nightTex = makeFacadeNightTexture(kind);
     this.facadeDayTex.set(kind, day);
     this.facadeNightTex.set(kind, nightTex);
-    mat = new THREE.MeshStandardMaterial({
+    mat = surface({
       map: day, roughness: 0.95, vertexColors: true,
       emissive: "#ffffff", emissiveMap: nightTex, emissiveIntensity: 0,
     });
@@ -498,6 +521,7 @@ export class GlRenderer {
   // Fase 10.1: sprite redondo compartido de los puntos de luz (ver
   // makeLightSpriteTexture) y constantes de calificacion nocturna.
   private lightSpriteTex: THREE.Texture | null = null;
+  private ink: InkPass | null = null;
   private ring: THREE.Mesh;
   private aircraft = new Map<string, AircraftNode>();
   private sceneSig = "";
@@ -563,26 +587,37 @@ export class GlRenderer {
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
 
-    this.setupEnvironment();
+    if (INK) {
+      // Tinta: color plano sin curva de tonos ni reflejos y sombra neta.
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+      this.ink = new InkPass();
+    } else {
+      this.setupEnvironment();
+    }
 
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 100, 26000);
+    this.camera.layers.enable(NO_OUTLINE_LAYER);
     this.hemi = new THREE.HemisphereLight("#cfe5ff", "#5a6a4a", 1.1);
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight("#fff2dd", 2.4);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
-    this.sun.shadow.bias = -0.2;
-    this.sun.shadow.normalBias = 1.5;
+    // El bias va en profundidad normalizada: -0,2 eran ~3 km y ninguna
+    // sombra llegaba a verse. La clasica queda como estaba.
+    this.sun.shadow.bias = INK ? -0.00004 : -0.2;
+    this.sun.shadow.normalBias = INK ? 0.4 : 1.5;
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
 
     const underGeo = new THREE.PlaneGeometry(140000, 140000);
     this.underMesh = new THREE.Mesh(
       underGeo,
-      new THREE.MeshStandardMaterial({ color: "#749c49", roughness: 1 })
+      surface({ color: "#749c49", roughness: 1 })
     );
     this.underMesh.rotation.x = -Math.PI / 2;
     this.underMesh.position.y = -0.6;
+    this.underMesh.layers.set(NO_OUTLINE_LAYER);
     this.scene.add(this.underMesh);
     this.disposables.push(underGeo);
 
@@ -596,6 +631,7 @@ export class GlRenderer {
     );
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.position.y = 0.4;
+    this.ring.layers.set(NO_OUTLINE_LAYER);
     this.ring.visible = false;
     this.scene.add(this.ring);
     this.disposables.push(ringGeo);
@@ -690,12 +726,15 @@ export class GlRenderer {
       this.envTex = null;
       this.scene.environment = null;
     }
+    this.ink?.dispose();
     this.disposePlates(true);
     this.clearVehicles();
     this.clearTiles();
     if (this.tileGeo) {
       this.tileGeo.dispose();
       this.tileGeo = null;
+      this.fineGeo?.dispose();
+      this.fineGeo = null;
     }
     for (const d of this.disposables) {
       try { d.dispose(); } catch { /* ya liberado */ }
@@ -746,7 +785,9 @@ export class GlRenderer {
       this.scene.environment = q.envReflections ? this.envTex : null;
     }
     this.fpsCap = q.fpsCap;
-    const pr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap);
+    // Tinta: en pantallas de densidad 1 se dibuja al doble para que la
+    // linea no salga dentada.
+    const pr = Math.min(Math.max(window.devicePixelRatio || 1, INK ? 2 : 1), q.pixelRatioCap);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     if (q.shadowMapSize <= 0) {
@@ -789,7 +830,7 @@ export class GlRenderer {
   // nada que leer: App muestra "-" en el motor 2D.
   getPerfStats(): PerfStats | null {
     try {
-      const info = this.renderer.info;
+      const info = this.renderer.info; // en tinta suma los pases del frame
       return {
         fps: 0,
         frameMs: 0,
@@ -1031,8 +1072,9 @@ export class GlRenderer {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
     const geo = new THREE.PlaneGeometry(plan.widthM, plan.heightM);
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 1, metalness: 0 });
+    const mat = groundMaterial(this.night, { map: tex, roughness: 1, metalness: 0 });
     const mesh = new THREE.Mesh(geo, mat);
+    mesh.layers.set(NO_OUTLINE_LAYER);
     mesh.rotation.x = -Math.PI / 2;
     // El plano three (X este, Z sur) con la textura del render 2D: el
     // canvas 2D tiene el norte arriba; tras rotar -90 en X, el borde
@@ -1055,6 +1097,8 @@ export class GlRenderer {
     }
     this.tileMeshes.clear();
     this.tileLru.clear();
+    this.fineLru.clear();
+    this.fineActive = false;
     this.tileQueue = [];
     this.tileQueueSince.clear();
     this.tileTargetMemo = "";
@@ -1072,6 +1116,7 @@ export class GlRenderer {
     entry.tex.dispose();
     this.tileMeshes.delete(key);
     this.tileLru.remove(key);
+    this.fineLru.remove(key);
   }
 
   // Genera UN tile: pide al bridge el canvas de su rectangulo expandido
@@ -1079,14 +1124,17 @@ export class GlRenderer {
   // marca la clave como fallida (no se reintenta hasta el proximo cambio
   // de escena) y la base sigue visible debajo: nunca un hueco.
   private generateTile(key: string): void {
-    const parsed = parseTileKey(key);
+    const fine = key.startsWith(FINE_PREFIX);
+    const parsed = parseTileKey(fine ? key.slice(FINE_PREFIX.length) : key);
     if (!parsed) return;
+    const size = fine ? FINE_TILE_SIZE_M : TILE_SIZE_M;
+    const bleed = fine ? FINE_TILE_BLEED_M : TILE_BLEED_M;
     try {
-      const rect = tileRect(parsed.i, parsed.j);
-      const plan = tileCanvasPlan();
+      const rect = tileRect(parsed.i, parsed.j, size);
+      const plan = fine ? tileCanvasPlan(size, bleed, FINE_TILE_PPM) : tileCanvasPlan();
       const canvas = this.bridge.renderGroundCanvasRegion(
         this.night,
-        expandRect(rect, TILE_BLEED_M),
+        expandRect(rect, bleed),
         plan.ppm
       );
       if (!canvas) {
@@ -1103,29 +1151,31 @@ export class GlRenderer {
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
-      const uv = tileUvTransform();
+      const uv = tileUvTransform(size, bleed);
       tex.repeat.set(uv.repeat, uv.repeat);
       tex.offset.set(uv.offset, uv.offset);
-      const mat = new THREE.MeshStandardMaterial({
+      const mat = groundMaterial(this.night, {
         map: tex,
         roughness: 1,
         metalness: 0,
         polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
+        polygonOffsetFactor: fine ? -3 : -2,
+        polygonOffsetUnits: fine ? -3 : -2,
       });
       if (!this.tileGeo) this.tileGeo = new THREE.PlaneGeometry(TILE_SIZE_M, TILE_SIZE_M);
-      const mesh = new THREE.Mesh(this.tileGeo, mat);
+      if (fine && !this.fineGeo) this.fineGeo = new THREE.PlaneGeometry(FINE_TILE_SIZE_M, FINE_TILE_SIZE_M);
+      const mesh = new THREE.Mesh(fine ? this.fineGeo! : this.tileGeo, mat);
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.set(
         (rect.minX + rect.maxX) / 2,
-        TILE_Y_OFFSET_M,
+        fine ? FINE_TILE_Y_OFFSET_M : TILE_Y_OFFSET_M,
         -(rect.minY + rect.maxY) / 2
       );
       mesh.receiveShadow = true;
+      mesh.layers.set(NO_OUTLINE_LAYER);
       this.tileGroup.add(mesh);
       this.tileMeshes.set(key, { mesh, mat, tex });
-      this.tileLru.touch(key);
+      (fine ? this.fineLru : this.tileLru).touch(key);
     } catch {
       this.tileFailed.add(key);
     }
@@ -1193,13 +1243,21 @@ export class GlRenderer {
         this.tileQueue.length === 0 &&
         this.tileRetryAt.size === 0;
       if (!memoHit) {
-        const target = allocateTiles(footprint, ranges, cap);
+        const coarse = allocateTiles(footprint, ranges, cap);
+        this.fineActive = INK && nextFineActive(this.fineActive, view.scale);
+        const fineCap = this.fineActive ? Math.floor(cap * FINE_CAP_SHARE) : 0;
+        // El memo cuantiza la huella a 50 m: 30 m de aire evitan franjas.
+        // Los finos van primero: el anillo grueso puede esperar.
+        const target = allocateTiles(expandRect(footprint, 30), ranges.map(fineRange), fineCap, FINE_TILE_SIZE_M, 0)
+          .map((k) => FINE_PREFIX + k)
+          .concat(coarse);
         const targetSet = new Set(target);
+        this.tileQueue = this.tileQueue.filter((k) => !k.startsWith(FINE_PREFIX) || targetSet.has(k));
         this.tileGroup.visible = this.tileMeshes.size > 0 || target.length > 0;
         const nowMs = performance.now();
         for (const key of target) {
           if (this.tileMeshes.has(key)) {
-            this.tileLru.touch(key);
+            (key.startsWith(FINE_PREFIX) ? this.fineLru : this.tileLru).touch(key);
           } else if (!this.tileFailed.has(key) && !this.tileQueue.includes(key)) {
             // Fase 12: un tile satelital en espera no se reencola hasta
             // que vence su reintento.
@@ -1216,6 +1274,7 @@ export class GlRenderer {
         for (const key of this.tileLru.evictable(cap, targetSet)) {
           this.evictTile(key);
         }
+        for (const key of this.fineLru.evictable(fineCap, targetSet)) this.evictTile(key);
         // El memo solo vale si no quedo trabajo encolado: con cola, el
         // proximo frame reevalua (los reintentos satelitales dependen
         // del reloj, no de la huella).
@@ -1259,7 +1318,14 @@ export class GlRenderer {
   }
 
   private buildBuildings(plate: PlateState, flat: boolean): void {
-    const buildings = plate.data.buildings;
+    let buildings = plate.data.buildings;
+    const ground = INK ? groundExtent(plate.data.features) : null;
+    // Tinta: fuera de la textura de suelo no hay calles ni lotes, y los
+    // edificios sueltos quedaban flotando sobre el pasto.
+    if (ground) {
+      buildings = buildings.filter((b) =>
+        b.cx > ground.minX && b.cx < ground.maxX && b.cy > ground.minY && b.cy < ground.maxY);
+    }
     if (!buildings.length) return;
     if (!this.roofTex) {
       this.roofTex = makeRoofTexture();
@@ -1287,7 +1353,7 @@ export class GlRenderer {
     if (!groups.length) return;
     const group = new THREE.Group();
     for (const g of groups) {
-      const merged = mergeGeometries(g.geos, true);
+      const merged = mergeBuildingGeos(g.geos);
       for (const geo of g.geos) geo.dispose();
       if (!merged) continue;
       const roof = g.kind === "terminal" ? this.roofTerminalMat : this.roofMat;
@@ -1330,7 +1396,7 @@ export class GlRenderer {
   // los muros de la placa), una malla por sector en un grupo: el
   // frustum descarta el detalle de los sectores fuera de vista
   // igual que los edificios.
-  private roofFittingsMat = new THREE.MeshStandardMaterial({ color: "#a9a294", roughness: 0.9 });
+  private roofFittingsMat = surface({ color: "#a9a294", roughness: 0.9 });
   private buildRoofFittings(plate: PlateState): void {
     try {
       if (!this.bridge.getQuality().aircraftShadows) return;
@@ -1571,6 +1637,7 @@ export class GlRenderer {
         chunk.radiusM
       );
       const points = new THREE.Points(geo, mat);
+      points.layers.set(NO_OUTLINE_LAYER);
       points.visible = this.night;
       // El culling por frustum es EL mecanismo de esta fase: queda
       // explicito para que nadie lo apague creyendo que es un flag
@@ -1641,6 +1708,7 @@ export class GlRenderer {
         mesh.visible = this.night;
         this.scene.add(mesh);
         plate.papiMesh = mesh;
+        mesh.layers.set(NO_OUTLINE_LAYER);
       }
     }
   }
@@ -1704,11 +1772,31 @@ export class GlRenderer {
     // corta el resplandor que lavaba la textura de suelo en la iPad.
     this.sun.intensity = night ? 0.35 : 2.1;
     this.sun.color.set(night ? "#a8c0e8" : "#fff2dd");
+    if (INK) this.applyInkLight(night);
     for (const p of this.plates) {
       for (const chunk of p.lightChunks) chunk.points.visible = night;
       for (const chunk of p.flasherChunks) chunk.points.visible = night;
       if (p.papiMesh) p.papiMesh.visible = night;
     }
+  }
+
+  // Luz de la tinta: ambiente + sol suman 1 sobre el plano horizontal, asi
+  // la paleta sale tal cual al sol y la sombra queda azul grisacea.
+  private applyInkLight(night: boolean): void {
+    const grass = night ? INK_NIGHT.grass : INK_DAY.grass;
+    this.scene.background = new THREE.Color(grass);
+    (this.underMesh.material as THREE.MeshStandardMaterial).color.set(INK_DAY.grass);
+    this.roofMat.color.set(INK_ROOF);
+    this.roofTerminalMat.color.set(INK_ROOF_TERMINAL);
+    this.canopyMat.color.set(INK_DAY.canopy);
+    this.roofFittingsMat.color.set("#cfc8bd");
+    for (const mat of this.wallMats.values()) mat.color.set("#ffffff");
+    const k = night ? NIGHT_MUL.map((v) => v ** 2.2) : [1, 1, 1];
+    this.hemi.intensity = Math.PI;
+    this.hemi.color.setRGB(0.6 * k[0], 0.63 * k[1], 0.74 * k[2]);
+    this.hemi.groundColor.copy(this.hemi.color);
+    this.sun.intensity = Math.PI;
+    this.sun.color.setRGB(0.4 * k[0], 0.37 * k[1], 0.26 * k[2]);
   }
 
   // Charco de luz de plataforma bajo un avion estacionado (Fase 12):
@@ -1733,13 +1821,14 @@ export class GlRenderer {
         transparent: true,
         // Fase 12.1 (R2): charco mas presente (NIGHT_VIS): el avion
         // en tierra se ubica de un vistazo sin aclarar la escena.
-        opacity: NIGHT_VIS.glowOpacity,
+        opacity: INK ? 0.3 : NIGHT_VIS.glowOpacity,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
     }
     const mesh = new THREE.Mesh(this.glowGeo, this.glowMat);
     mesh.name = "apronGlow";
+    mesh.layers.set(NO_OUTLINE_LAYER);
     const d = Math.max(params.length, params.span) * NIGHT_VIS.glowDiameterFactor;
     mesh.scale.set(d, d, 1);
     mesh.rotation.x = -Math.PI / 2;
@@ -1870,7 +1959,7 @@ export class GlRenderer {
   private makeBridgeNode(def: { key: string; standPt: Pt; anchorPt: Pt }): BridgeNode {
     const group = new THREE.Group();
     const ribbed = makeRibbedMaterial();
-    const solid = new THREE.MeshStandardMaterial({ color: "#b9bfc2", roughness: 0.8 });
+    const solid = surface({ color: "#b9bfc2", roughness: 0.8 });
     // Rotonda fija junto a la terminal
     const rotunda = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.6, 4.9, 12), solid);
     rotunda.position.y = 2.45;
@@ -2179,7 +2268,10 @@ export class GlRenderer {
     // Fase 16: el conteo de puntos de luz visibles se mide con la
     // camara ya ubicada, justo antes del render (mismo frustum).
     this.lastLightPointsDrawn = this.countVisibleLightPoints();
-    this.renderer.render(this.scene, this.camera);
+    this.renderer.info.autoReset = !this.ink;
+    if (this.ink) this.renderer.info.reset();
+    if (this.ink) this.ink.render(this.renderer, this.scene, this.camera, view.scale, this.night);
+    else this.renderer.render(this.scene, this.camera);
   }
 
   // Fase 9: lee la orbita del bridge y la sanea. Cualquier error o
@@ -2248,7 +2340,8 @@ export class GlRenderer {
     if (this.night) {
       this.sun.position.set(view.cx - 2500, 4200, tz - 1500);
     } else {
-      this.sun.position.set(view.cx + 2600, 4200, tz + 1800);
+      // En tinta el sol viene del SO: fachada sur clara, este en sombra.
+      this.sun.position.set(view.cx + (INK ? -2200 : 2600), 4200, tz + (INK ? 2300 : 1800));
     }
     this.sun.target.position.set(view.cx, 0, tz);
     this.sun.target.updateMatrixWorld();
@@ -2567,5 +2660,5 @@ function makeRibbedMaterial(): THREE.Material {
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(5, 1);
   tex.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8 });
+  return surface({ map: tex, roughness: 0.8 });
 }

@@ -52,6 +52,9 @@ export class AirportPoller {
   metar: FeedState<MetarState> = { data: null, at: 0, ok: false, fetching: null };
   private timers: NodeJS.Timeout[] = [];
 
+  // Aviso tras cada poll ADS-B exitoso (nunca tras uno fallido).
+  onAdsb: ((aircraft: LiveAircraft[]) => void) | null = null;
+
   constructor(private cfg: AirportConfig) {}
 
   start() {
@@ -117,6 +120,7 @@ export class AirportPoller {
             });
           this.adsb.at = Date.now();
           this.adsb.ok = true;
+          try { this.onAdsb?.(this.adsb.data!); } catch { /* el aviso no tumba el poll */ }
           return;
         } catch (e) {
           lastErr = e;

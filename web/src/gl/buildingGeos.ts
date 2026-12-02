@@ -13,6 +13,7 @@ import {
   terminalSpineFor,
   type FacadeKind,
 } from "../buildingStyle";
+import { INK } from "../mode";
 import { cellIndex, cellKey, chooseBuildingCellM } from "../viewCulling";
 import { FLAT_BUILDING_HEIGHT_M } from "./plates";
 
@@ -32,7 +33,8 @@ function tintGeo(geo: THREE.BufferGeometry, tint: { wall: number[]; roof: number
   const norAttr = geo.getAttribute("normal");
   const colArr = new Float32Array(posAttr.count * 3);
   for (let i = 0; i < posAttr.count; i++) {
-    const t = Math.abs(norAttr.getY(i)) > 0.5 ? tint.roof : tint.wall;
+    // Tinta: el techo es claro como la pared (el tono por edificio queda).
+    const t = Math.abs(norAttr.getY(i)) > 0.5 && !INK ? tint.roof : tint.wall;
     colArr[i * 3] = t[0];
     colArr[i * 3 + 1] = t[1];
     colArr[i * 3 + 2] = t[2];
@@ -115,4 +117,35 @@ export function collectBuildingGeos(
     else bySectorKind.set(key, { kind: o.kind, sectorKey: key, geos: [o.geo] });
   }
   return { cellM: cellPick.cellM, groups: [...bySectorKind.values()] };
+}
+
+// Fusiona extruidos (grupo 0 = tapas, grupo 1 = paredes) en una sola
+// geometria con DOS grupos, techo y pared. mergeGeometries(geos, true) no
+// sirve: numera un material por edificio, y con dos materiales el tercero
+// en adelante no se dibujaba.
+export function mergeBuildingGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const out = new THREE.BufferGeometry();
+  const total = geos.reduce((n, g) => n + g.getAttribute("position").count, 0);
+  for (const name of ["position", "normal", "uv", "color"]) {
+    const size = geos[0].getAttribute(name).itemSize;
+    const arr = new Float32Array(total * size);
+    let at = 0;
+    for (const mi of [0, 1]) {
+      for (const g of geos) {
+        const src = g.getAttribute(name).array;
+        for (const gr of g.groups) {
+          if (gr.materialIndex !== mi) continue;
+          arr.set(src.subarray(gr.start * size, (gr.start + gr.count) * size) as Float32Array, at);
+          at += gr.count * size;
+        }
+      }
+    }
+    out.setAttribute(name, new THREE.BufferAttribute(arr, size));
+  }
+  const roofs = geos.reduce(
+    (n, g) => n + g.groups.reduce((m, gr) => m + (gr.materialIndex === 0 ? gr.count : 0), 0), 0
+  );
+  out.addGroup(0, roofs, 0);
+  out.addGroup(roofs, total - roofs, 1);
+  return out;
 }

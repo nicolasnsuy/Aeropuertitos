@@ -23,6 +23,9 @@
 // Ejes del modelo: +X = morro, +Y = arriba, Z = lateral (+Z = estribor).
 // El origen esta en el suelo, bajo el centro del fuselaje.
 import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { NO_OUTLINE_LAYER, surface } from "./ink";
+import { INK } from "../mode";
 import type { Livery } from "../liveries";
 import { GEOMETRY_SEGMENTS, geometryKey, surfaceFinish, type ModelParams } from "./modelParams";
 import {
@@ -54,21 +57,21 @@ interface LiveryMaterials {
 const materialCache = new Map<string, LiveryMaterials>();
 const geometryCache = new Map<string, THREE.BufferGeometry[]>();
 
-const darkMat = new THREE.MeshStandardMaterial({ color: "#141c24", roughness: 0.6, metalness: 0.1 });
-const wingMat = new THREE.MeshStandardMaterial({
+const darkMat = surface({ color: "#141c24", roughness: 0.6, metalness: 0.1 });
+const wingMat = surface({
   color: "#dde1e4", roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide,
   envMapIntensity: 0.4,
 });
-const propMat = new THREE.MeshStandardMaterial({
+const propMat = surface({
   color: "#1a2129", roughness: 0.4, metalness: 0.2,
   transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false,
 });
-const gearMat = new THREE.MeshStandardMaterial({ color: "#2c333a", roughness: 0.8 });
+const gearMat = surface({ color: "#2c333a", roughness: 0.8 });
 // Fase 10: patas del tren (acero claro) y cono del fan (spinner).
-const gearStrutMat = new THREE.MeshStandardMaterial({
+const gearStrutMat = surface({
   color: "#c9ced4", roughness: 0.45, metalness: 0.55,
 });
-const spinnerMat = new THREE.MeshStandardMaterial({
+const spinnerMat = surface({
   color: "#9aa2a9", roughness: 0.35, metalness: 0.6, envMapIntensity: 0.6,
 });
 
@@ -110,7 +113,7 @@ function getFanMat(): THREE.Material {
   ctx.fill();
   fanTexture = new THREE.CanvasTexture(c);
   fanTexture.colorSpace = THREE.SRGBColorSpace;
-  fanMat = new THREE.MeshStandardMaterial({
+  fanMat = surface({
     map: fanTexture, roughness: 0.5, metalness: 0.5,
   });
   return fanMat;
@@ -153,7 +156,7 @@ function makePropTextures(): void {
   dctx.stroke();
   const discTex = new THREE.CanvasTexture(disc);
   discTex.colorSpace = THREE.SRGBColorSpace;
-  propDiscMat = new THREE.MeshStandardMaterial({
+  propDiscMat = surface({
     map: discTex, transparent: true, opacity: 1, depthWrite: false,
     side: THREE.DoubleSide, roughness: 0.5, metalness: 0.1,
   });
@@ -187,7 +190,7 @@ function makePropTextures(): void {
   bctx.stroke();
   const bladesTex = new THREE.CanvasTexture(blades);
   bladesTex.colorSpace = THREE.SRGBColorSpace;
-  propBladesMat = new THREE.MeshStandardMaterial({
+  propBladesMat = surface({
     map: bladesTex, transparent: true, alphaTest: 0.03, depthWrite: false,
     side: THREE.DoubleSide, roughness: 0.6, metalness: 0.1,
   });
@@ -207,12 +210,23 @@ export const NIGHT_EMISSIVE_INTENSITY = 1.15;
 
 let nightWindowsOn = false;
 
+// Tinta: de noche el avion esta bajo los reflectores de plataforma; su
+// color se levanta sobre la luz de la escena.
+const INK_NIGHT_LIFT = 1.9;
+function liftForNight(m: THREE.Material): void {
+  if (!INK) return;
+  const sm = m as THREE.MeshStandardMaterial;
+  const base = (sm.userData.baseColor ??= sm.color.clone()) as THREE.Color;
+  sm.color.copy(base).multiplyScalar(nightWindowsOn ? INK_NIGHT_LIFT : 1);
+}
+
 // El renderer avisa el cambio dia/noche: ajusta la intensidad del
 // emisivo de TODOS los materiales de banda ya creados (los nuevos
 // nacen con el valor vigente). Sin mapa emisivo (SIMPLE, cargueros)
 // no hay nada que ajustar.
 export function setNightWindows(on: boolean): void {
   nightWindowsOn = on;
+  for (const m of [wingMat, gearStrutMat, spinnerMat]) liftForNight(m);
   for (const mats of materialCache.values()) {
     for (const m of [mats.decal, mats.decalFlip]) {
       const sm = m as THREE.MeshStandardMaterial;
@@ -226,6 +240,7 @@ export function setNightWindows(on: boolean): void {
       const sm = m as THREE.MeshStandardMaterial;
       const base = typeof sm.userData.baseEnv === "number" ? sm.userData.baseEnv : sm.envMapIntensity;
       sm.envMapIntensity = base + (on ? NIGHT_VIS.fuselageEnvLift : 0);
+      liftForNight(m);
     }
   }
 }
@@ -274,7 +289,7 @@ export function liveryMaterials(
         emissiveIntensity: nightWindowsOn ? NIGHT_EMISSIVE_INTENSITY : 0,
       }
     : {};
-  const decal = new THREE.MeshStandardMaterial({
+  const decal = surface({
     map: tex.side, transparent: false, alphaTest: 0.08,
     roughness: 0.36, metalness: 0.18, envMapIntensity: 0.55,
     ...nightProps,
@@ -295,26 +310,26 @@ export function liveryMaterials(
       emissiveIntensity: nightWindowsOn ? NIGHT_EMISSIVE_INTENSITY : 0,
     };
   }
-  const decalFlip = new THREE.MeshStandardMaterial({
+  const decalFlip = surface({
     map: sideFlip, transparent: false, alphaTest: 0.08,
     roughness: 0.36, metalness: 0.18, envMapIntensity: 0.55,
     ...nightFlipProps,
   });
   const mats: LiveryMaterials = {
-    fuselage: new THREE.MeshStandardMaterial({
+    fuselage: surface({
       color: spec.fuselageTop,
       roughness: finish.roughness, metalness: finish.metalness,
       envMapIntensity: 0.65,
     }),
     decal,
     decalFlip,
-    tail: new THREE.MeshStandardMaterial({
+    tail: surface({
       map: tex.tail, roughness: 0.45, metalness: 0.1, envMapIntensity: 0.4,
     }),
-    engine: new THREE.MeshStandardMaterial({
+    engine: surface({
       color: spec.engine, roughness: 0.4, metalness: 0.35, envMapIntensity: 0.5,
     }),
-    winglet: new THREE.MeshStandardMaterial({
+    winglet: surface({
       color: spec.winglet, roughness: 0.5, metalness: 0.08, envMapIntensity: 0.35,
     }),
   };
@@ -324,6 +339,7 @@ export function liveryMaterials(
   // Si nace de noche, nace ya realzado.
   for (const m of [mats.fuselage, mats.decal, mats.decalFlip, mats.tail, mats.engine, mats.winglet]) {
     const sm = m as THREE.MeshStandardMaterial;
+    liftForNight(m);
     sm.userData.baseEnv = sm.envMapIntensity;
     if (nightWindowsOn) sm.envMapIntensity = sm.envMapIntensity + NIGHT_VIS.fuselageEnvLift;
   }
@@ -803,6 +819,7 @@ function makeSprite(color: string, scale: number): { sprite: THREE.Sprite; mat: 
     depthWrite: false,
   });
   const sprite = new THREE.Sprite(mat);
+  sprite.layers.set(NO_OUTLINE_LAYER);
   sprite.scale.set(scale, scale, 1);
   return { sprite, mat };
 }
@@ -827,6 +844,7 @@ function buildLights(p: ModelParams, wingY: number): AircraftLights {
     const { sprite, mat } = shared
       ? { sprite: new THREE.Sprite(shared), mat: shared }
       : makeSprite(color, scale);
+    sprite.layers.set(NO_OUTLINE_LAYER);
     sprite.scale.set(scale, scale, 1);
     sprite.position.set(x, y, z);
     group.add(sprite);
@@ -841,6 +859,7 @@ function buildLights(p: ModelParams, wingY: number): AircraftLights {
   beaconTop.sprite.position.set(0.03 * L, p.centerHeight + R + 0.2, 0);
   group.add(beaconTop.sprite);
   const beaconBot = new THREE.Sprite(beaconTop.mat);
+  beaconBot.layers.set(NO_OUTLINE_LAYER);
   beaconBot.scale.set(1.9, 1.9, 1);
   beaconBot.position.set(-0.03 * L, p.centerHeight - R - 0.15, 0);
   group.add(beaconBot);
@@ -849,6 +868,7 @@ function buildLights(p: ModelParams, wingY: number): AircraftLights {
   strobeL.sprite.position.set(-0.08 * L, wingY + 0.1, -halfSpan);
   group.add(strobeL.sprite);
   const strobeR = new THREE.Sprite(strobeL.mat);
+  strobeR.layers.set(NO_OUTLINE_LAYER);
   strobeR.scale.set(2.8, 2.8, 1);
   strobeR.position.set(-0.08 * L, wingY + 0.1, halfSpan);
   group.add(strobeR);
@@ -895,6 +915,67 @@ function buildGear(p: ModelParams, geos: THREE.BufferGeometry[]): THREE.Group | 
     return grp;
   } catch {
     return null;
+  }
+}
+
+// Fase 19: un avion FULL son ~35 piezas, y cada una un draw call por pase.
+// Las piezas fijas que comparten material se funden en una malla por
+// material; la geometria fundida se comparte por tipo y LOD.
+const mergedCache = new Map<THREE.BufferGeometry[], Map<string, THREE.BufferGeometry[]>>();
+
+function bake(m: THREE.Mesh): THREE.BufferGeometry {
+  m.updateMatrix();
+  const src = m.geometry;
+  const g = src.index ? src.toNonIndexed() : src.clone();
+  for (const name of Object.keys(g.attributes)) {
+    if (name !== "position" && name !== "normal" && name !== "uv") g.deleteAttribute(name);
+  }
+  const n = g.getAttribute("position").count;
+  if (!g.getAttribute("uv")) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(n * 2), 2));
+  g.clearGroups();
+  g.applyMatrix4(m.matrix);
+  if (m.matrix.determinant() < 0) {
+    // Pieza espejada: se invierte el giro de cada triangulo.
+    for (const a of Object.values(g.attributes) as THREE.BufferAttribute[]) {
+      for (let t = 0; t < n; t += 3) {
+        for (let c = 0; c < a.itemSize; c++) {
+          const v = a.getComponent(t + 1, c);
+          a.setComponent(t + 1, c, a.getComponent(t + 2, c));
+          a.setComponent(t + 2, c, v);
+        }
+      }
+    }
+  }
+  return g;
+}
+
+function collapse(group: THREE.Group, geos: THREE.BufferGeometry[], tag: string, keep: Set<THREE.Object3D>): void {
+  const byMat = new Map<THREE.Material, THREE.Mesh[]>();
+  for (const o of group.children) {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || keep.has(m) || Array.isArray(m.material)) continue;
+    const arr = byMat.get(m.material);
+    if (arr) arr.push(m);
+    else byMat.set(m.material, [m]);
+  }
+  let cache = mergedCache.get(geos);
+  if (!cache) mergedCache.set(geos, (cache = new Map()));
+  let merged = cache.get(tag);
+  if (!merged) {
+    merged = [...byMat.values()].map((ms) => {
+      const parts = ms.map(bake);
+      const out = mergeGeometries(parts)!;
+      for (const p of parts) p.dispose();
+      return out;
+    });
+    cache.set(tag, merged);
+  }
+  let i = 0;
+  for (const [mat, ms] of byMat) {
+    const one = new THREE.Mesh(merged[i++], mat);
+    one.castShadow = ms.some((m) => m.castShadow);
+    group.remove(...ms);
+    group.add(one);
   }
 }
 
@@ -1067,11 +1148,13 @@ function buildAircraftInner(p: ModelParams, mats: LiveryMaterials, lod: Lod): Bu
         const z = side * 0.19 * p.span;
         const frontX = engX + engLen / 2 + 0.3;
         const disc = new THREE.Mesh(geos[GEO.prop], getPropDiscMat());
+        disc.layers.set(NO_OUTLINE_LAYER);
         disc.position.set(frontX, engY, z);
         g.add(disc);
         props.push(disc);
         const propR = Math.min(2.0, p.span * 0.075);
         const blades = new THREE.Mesh(geos[FGEO.blades], getPropBladesMat());
+        blades.layers.set(NO_OUTLINE_LAYER);
         blades.scale.set(1, propR, propR);
         blades.position.set(frontX - 0.06, engY, z);
         blades.rotation.x = side > 0 ? 0.5 : 1.15;
@@ -1122,6 +1205,9 @@ function buildAircraftInner(p: ModelParams, mats: LiveryMaterials, lod: Lod): Bu
   const lights = buildLights(p, full && !p.highWing ? wingYAt(p.span / 2) : wingY);
   g.add(lights.group);
 
+  collapse(g, geos, "body", new Set([...props, ...propBlades]));
+  if (gear) collapse(gear, geos, "gear", new Set());
+
   return { group: g, props, lights, gear, propBlades };
 }
 
@@ -1140,6 +1226,8 @@ export function disposeAircraftLights(lights: AircraftLights): void {
 export function disposeAircraftCaches(): void {
   for (const geos of geometryCache.values()) for (const geo of geos) geo.dispose();
   geometryCache.clear();
+  for (const c of mergedCache.values()) for (const l of c.values()) for (const geo of l) geo.dispose();
+  mergedCache.clear();
   for (const mats of materialCache.values()) {
     mats.fuselage.dispose();
     mats.decal.dispose();

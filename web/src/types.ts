@@ -18,6 +18,9 @@ export interface GeoFeature {
   // Fase 3: altura en metros (edificios, terminales, hangares, torre).
   // Opcional para que geometrias de fases anteriores sigan cargando.
   height?: number | null;
+  // Fase 20: base de una parte de edificio (m) y via de tren elevada.
+  minHeight?: number;
+  bridge?: boolean;
 }
 
 export interface Geometry {

@@ -4,6 +4,7 @@
 // que cubre la textura y su resolucion: el lado largo se capa a
 // TEXTURE_MAX_PX pixeles.
 import type { GeoFeature } from "../types";
+import { INK } from "../mode";
 
 export const TEXTURE_MAX_PX = 4096;
 // Extension: solo el campo de vuelo propiamente dicho (pistas, taxiways,
@@ -18,7 +19,7 @@ export const GROUND_EXTENT_KINDS = new Set([
   "parking_position",
   "hangar",
 ]);
-export const GROUND_EXTENT_PAD_M = 250;
+export const GROUND_EXTENT_PAD_M = INK ? 700 : 250;
 
 export interface GroundExtent {
   minX: number;

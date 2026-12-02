@@ -813,6 +813,59 @@ Pedido de Nico (2026-12-02, captura de dia de la plataforma de IAD): "a la termi
 
 El look final en la pantalla de Nico (iPad/PC) tras redesplegar: aca no hay navegador ni WebGL real, y la red de la Pi es cerrada. El diagnostico y las separaciones son numeros medidos sobre el codigo y el dato reales; que la terminal "se lea" como masa es confirmacion visual suya.
 
+## Fase 19 (aprobada): vista de tinta
+
+La vista nueva es la de entrada. La anterior sigue en `?clasico=1` hasta que la tinta quede probada.
+
+### Lo que se despachó
+
+- **Vista reproducible:** `?demo=1&view=field|terminal|ab|cd|runway|gate&t=day|night` usa una foto grabada de `/api/live/KIAD` (`web/src/fixtures/`). La foto casi no trae aviones en puerta, así que la demo completa puertas con aviones **sintéticos** (hex `demoN`); no son datos reales y solo existen ahí.
+- **Cámara fija:** 45 grados, acimut 28, zoom hasta 8 px/m. Sin gestos ni botones de giro.
+- **Tinta (`gl/ink.ts`):** materiales de tres tonos, sin curva de tonos ni reflejos, y un pase final que traza el contorno por quiebre de profundidad y de normal. Paleta en `palette.ts`. Aviones a tamaño real (1,0). Noche en índigo con ventanas encendidas.
+- **Aviones estacionados recordados (servidor):** `parkedMemory.ts` guarda el avión detenido en un stand cuando apaga el transponder y lo suelta si se lo escucha en otro lado, si otro toma el stand o a las 36 h. Persiste en `DATA_DIR`; `/api/live` suma `parked[]`. El cliente todavía no lo dibuja.
+
+### Errores previos encontrados y corregidos
+
+- **Edificios invisibles:** `mergeGeometries(geos, true)` numeraba un material por edificio y solo hay dos: del tercero en adelante, en cada sector, no se dibujaban (Concourse A y E entre ellos). Ahora `mergeBuildingGeos` arma dos grupos. También mejora la clásica.
+- **Sombras ausentes:** el bias -0,2 va en profundidad normalizada (~3 km). Corregido en la tinta; la clásica queda igual.
+- **Frente de terminal por tile:** se derivaba entero en cada tile y con las features recortadas. Ahora se calcula una vez por aeropuerto.
+- **Draw calls:** las piezas fijas de cada avión que comparten material se funden.
+
+### Pendiente
+
+- Partir `App.tsx` y `renderer.ts`: se pospone hasta aprobar el aspecto.
+- El punto de parada de los stands es el punto medio de la línea de guía: algunos aviones quedan corridos o encima del edificio (Fase 5).
+- En Regional y DCA la tinta no se revisó.
+
+### No verificado
+
+- iPad y GPU dedicada. En el panel del navegador de desarrollo (Intel UHD, 1440x900) la tinta y la clásica dieron 23 fps cada una en la vista `cd`.
+- La imagen Docker y su volumen, y un avión real que salga del feed.
+
+## Fase 20: suelo de tinta
+
+### Lo que se despachó
+
+- **Datos:** `scripts/geometry-extras.mjs` suma de OpenStreetMap calles de servicio, barras de espera, vías de tren, partes de edificio y cruces peatonales, a menos de 350 m del campo. Descarta la torre genérica duplicada y une los tramos de una misma pista. `fetch-geometry.mjs` lo usa; suelto (`node scripts/geometry-extras.mjs KIAD`) reemplaza solo esos tipos.
+- **Control:** `npm run check-geometry` falla con valores imposibles y lista los huecos del rodaje. En IAD y DCA todas las cabeceras son alcanzables; en IAD también todos los stands. No hizo falta un archivo de enlaces a mano.
+- **Segundo nivel de tiles:** 150 m a 0,1 m/px desde 3,2 px/m, con LRU propia y hasta el 30 % del tope del escalón.
+- **Marcas (`web/src/inkGround.ts`):** rodajes con doble borde y cruces limpios, línea con borde negro sobre hormigón, barras de espera, islas rayadas (huecos de 120 a 5000 m² encerrados por pavimento), cajas de stand, zonas rojas de equipo, calles de servicio, cruces, boxes de autos, tren y marcas de pista a escala real.
+
+### Errores previos encontrados y corregidos
+
+- **Designadores cruzados:** el número de pista se pintaba según el orden de OSM; las cuatro pistas de IAD no coinciden todas con ese orden. En la tinta sale del rumbo.
+- **Pista 04/22 de DCA** partida en dos, con un tramo de 61 m que llevaba sus propios umbrales.
+
+### Pendiente
+
+- En DCA hay stands a más de 200 m de cualquier rodaje de OSM: la lista sale con `npm run check-geometry` (Fase 7).
+- Las partes de edificio ya están en los datos, pero se dibujan recién en la Fase 4.
+- El corrimiento de los aviones contra su stand sigue igual (Fase 5).
+
+### No verificado
+
+- `npm run geometry` completo contra Overpass después de sumar los tipos nuevos (sí la corrida suelta de cada aeropuerto). iPad y memoria de GPU con los dos niveles.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

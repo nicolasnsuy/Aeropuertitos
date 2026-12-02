@@ -47,6 +47,28 @@ export const TILE_EXIT_RATIO = 0.65;
 // exterior ya estan listos cuando el usuario panea un poco.
 export const TILE_MARGIN = 1;
 
+// Nivel fino (Fase 20, tinta): tiles de 150 m a 0,1 m/px sobre los de 600 m,
+// solo con la camara muy cerca. Sus claves llevan el prefijo FINE_PREFIX.
+export const FINE_TILE_SIZE_M = 150;
+export const FINE_TILE_BLEED_M = 2;
+export const FINE_TILE_PPM = 10;
+export const FINE_TILE_Y_OFFSET_M = 0.25;
+export const FINE_ENTER_SCALE = 3.2;
+export const FINE_EXIT_SCALE = 2.6;
+export const FINE_PREFIX = "f";
+// Parte del tope del escalon que puede ocupar el nivel fino.
+export const FINE_CAP_SHARE = 0.3;
+
+export function nextFineActive(wasActive: boolean, scale: number): boolean {
+  return wasActive ? scale >= FINE_EXIT_SCALE : scale > FINE_ENTER_SCALE;
+}
+
+// Rango de una grilla de 600 m expresado en la grilla fina.
+export function fineRange(r: TileRange): TileRange {
+  const k = TILE_SIZE_M / FINE_TILE_SIZE_M;
+  return { i0: r.i0 * k, i1: r.i1 * k + k - 1, j0: r.j0 * k, j1: r.j1 * k + k - 1 };
+}
+
 export interface TileRange {
   i0: number;
   i1: number;

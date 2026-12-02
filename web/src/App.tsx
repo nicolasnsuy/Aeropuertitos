@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DEMO, DEMO_TIME, DEMO_VIEW, INK, demoLive } from "./mode";
 import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData } from "./types";
 import { airlineForCallsign } from "./airlines";
 import { buildAirfieldLights, lightDotOpacity, type AirfieldLight } from "./airfieldLights";
@@ -131,6 +132,7 @@ import {
 import {
   DOUBLE_TAP_ZOOM_FACTOR,
   GestureTracker,
+  clampScale,
   pinchView,
   twistDeltaDeg,
   zoomAtPoint,
@@ -332,7 +334,7 @@ export default function App() {
   const [selectedHex, setSelectedHex] = useState<string | null>(null);
   const [follow, setFollow] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
-  const [mode, setMode] = useState<"auto" | "dia" | "noche">("auto");
+  const [mode, setMode] = useState<"auto" | "dia" | "noche">(DEMO ? DEMO_TIME : "auto");
   const [tilt, setTilt] = useState(true);
   const [tick, setTick] = useState(0);
   const [taxiRoute, setTaxiRoute] = useState<TaxiRouteData | null>(null);
@@ -352,18 +354,18 @@ export default function App() {
     initialAutoPerf(initialAutoTier(collectDeviceSignals()))
   );
   const autoTier = autoPerf.tier;
-  const [motor, setMotor] = useState<MotorSetting>(() => loadMotor());
+  const [motor, setMotor] = useState<MotorSetting>(() => (INK ? "auto" : loadMotor()));
   // Fase 8.3: tamano de dibujo de los aviones (Real/Grande/Extra),
   // persistido; default Grande (1,35x) a pedido del usuario.
   const [aircraftSizeSetting, setAircraftSizeSetting] = useState<AircraftSizeSetting>(() => loadAircraftSize());
   const aircraftSizeFactorRef = useRef(1.35);
-  aircraftSizeFactorRef.current = aircraftSizeFactor(aircraftSizeSetting);
+  aircraftSizeFactorRef.current = INK ? 1 : aircraftSizeFactor(aircraftSizeSetting);
   // Fase 15: tiempo de reproduccion (real / con retraso de 60 s),
   // persistido. El buffer rodante de fixes corre SIEMPRE (el poll lo
   // alimenta en los dos modos), asi al pasar a retraso ya hay
   // historia acumulada; la profundidad vigente se publica a 1 Hz
   // para el readout del panel ("Retraso: NN s").
-  const [timeMode, setTimeMode] = useState<TimeMode>(() => loadTimeMode());
+  const [timeMode, setTimeMode] = useState<TimeMode>(() => (DEMO ? "real" : loadTimeMode()));
   const timeModeRef = useRef<TimeMode>(timeMode);
   timeModeRef.current = timeMode;
   const [delaySec, setDelaySec] = useState(0);
@@ -374,7 +376,7 @@ export default function App() {
   // avisa cuando un set de tiles se completa (satEpoch sube y el
   // renderer reconstruye el suelo con la foto) o cuando una placa cae
   // (satNotice en el panel y esa placa vuelve a Detallado).
-  const [groundSetting, setGroundSetting] = useState<GroundSetting>(() => loadGroundSetting());
+  const [groundSetting, setGroundSetting] = useState<GroundSetting>(() => (INK ? "detallado" : loadGroundSetting()));
   const groundSettingRef = useRef<GroundSetting>(groundSetting);
   groundSettingRef.current = groundSetting;
   const [satEpoch, setSatEpoch] = useState(0);
@@ -395,6 +397,7 @@ export default function App() {
   // guardada manda siempre; el default movil no se persiste hasta que
   // el usuario toca el toggle (ver el efecto de guardado).
   const [menuHidden, setMenuHidden] = useState<boolean>(() => {
+    if (DEMO) return true;
     let w = 0;
     let coarse = false;
     try {
@@ -539,10 +542,10 @@ export default function App() {
 
   // Persistencia de los selectores y del menu (Fase 6).
   useEffect(() => { saveQualitySetting(qualitySetting); }, [qualitySetting]);
-  useEffect(() => { saveMotor(motor); }, [motor]);
+  useEffect(() => { if (!INK) saveMotor(motor); }, [motor]);
   useEffect(() => { saveAircraftSize(aircraftSizeSetting); }, [aircraftSizeSetting]);
-  useEffect(() => { saveGroundSetting(groundSetting); }, [groundSetting]);
-  useEffect(() => { saveTimeMode(timeMode); }, [timeMode]);
+  useEffect(() => { if (!INK) saveGroundSetting(groundSetting); }, [groundSetting]);
+  useEffect(() => { if (!DEMO) saveTimeMode(timeMode); }, [timeMode]);
   // Fase 12: el aviso de caida a Detallado es breve (se va solo) y los
   // fallos satelitales se reintentan al cambiar de escena/aeropuerto.
   useEffect(() => {
@@ -615,6 +618,8 @@ export default function App() {
   const [orbitUi, setOrbitUi] = useState<OrbitState>({ ...DEFAULT_ORBIT });
   const orbitSyncRef = useRef(0);
   const applyOrbit = useCallback((next: OrbitState, forceSync = false) => {
+    // Tinta: la camara es fija, ningun gesto la gira.
+    if (INK) return;
     const clean = sanitizeOrbit(next);
     orbitRef.current = clean;
     const now = performance.now();
@@ -859,6 +864,7 @@ export default function App() {
         const MARGIN = 90;
         const filtered = airportsNow.map((ap) => ({
           ...ap,
+          allFeatures: ap.features,
           features: ap.features.filter((f) => {
             let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
             for (const [x, y] of f.path) {
@@ -1115,7 +1121,10 @@ export default function App() {
     if (fittedForRef.current === scene) return;
     const ready = sceneIcaos.every((i) => geoMap[i]);
     if (!ready || !sceneAirports.length) return;
-    const rect = fitRectForFeatures(sceneAirports.flatMap((ap) => ap.features));
+    // Tinta: el encuadre son las pistas (la geometria trae contexto lejano).
+    const rect = fitRectForFeatures(
+      sceneAirports.flatMap((ap) => (INK ? ap.features.filter((f) => f.kind === "runway") : ap.features))
+    );
     if (!rect) return;
     viewRef.current = fitViewForRect(
       rect,
@@ -1123,6 +1132,17 @@ export default function App() {
       window.innerHeight,
       tiltRef.current
     );
+    if (INK) {
+      // El mapa se ve girado: se encuadra la caja girada y con la
+      // compresion vertical de la camara fija.
+      const a = (DEFAULT_ORBIT.azimuthDeg * Math.PI) / 180;
+      const w = (rect.maxX - rect.minX) * 1.1, h = (rect.maxY - rect.minY) * 1.1;
+      viewRef.current.scale = clampScale(Math.min(
+        window.innerWidth / (w * Math.cos(a) + h * Math.sin(a)),
+        window.innerHeight / ((w * Math.sin(a) + h * Math.cos(a)) * DEFAULT_ORBIT.tiltFactor)
+      ));
+    }
+    if (DEMO_VIEW) Object.assign(viewRef.current, DEMO_VIEW);
     fittedForRef.current = scene;
     lastInteractRef.current = 0;
     staticRef.current = null;
@@ -1200,7 +1220,9 @@ export default function App() {
       if (!origin) return;
       const results = await Promise.allSettled(
         sceneIcaos.map((icao) =>
-          fetch(`/api/live/${icao}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error("live")))) as Promise<LiveData>
+          DEMO && icao === "KIAD"
+            ? demoLive()
+            : (fetch(`/api/live/${icao}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error("live")))) as Promise<LiveData>)
         )
       );
       if (!alive) return;
@@ -2417,10 +2439,10 @@ export default function App() {
             ))}
             <option value={REGIONAL}>Regional · IAD + DCA</option>
           </select>
-          <div className="seg">
+          {!INK && <div className="seg">
             <button className={tilt ? "on" : ""} onClick={() => onTiltChange(true)}>Inclinada</button>
             <button className={!tilt ? "on" : ""} onClick={() => onTiltChange(false)}>Cenital</button>
-          </div>
+          </div>}
         </div>
       )}
       {!tvMode && (
@@ -2429,7 +2451,7 @@ export default function App() {
           <button onClick={() => zoomStep(1 / 1.35)} aria-label="Alejar">−</button>
         </div>
       )}
-      {!tvMode && glEnabled && glStatus === "ready" && (
+      {!INK && !tvMode && glEnabled && glStatus === "ready" && (
         <div className="orbit-tools" role="group" aria-label="Cámara 3D">
           <div className="orbit-col">
             <button onClick={() => applyOrbit(applyTiltDelta(orbitRef.current, ORBIT_TILT_STEP), true)} aria-label="Cámara más cenital" title="Cámara más cenital">▲</button>
@@ -2512,14 +2534,16 @@ export default function App() {
           </details>
 
           <h2>Modo visual</h2>
+          {!INK && (<>
           <div className="seg" style={{ marginBottom: 6 }}>
             <button className={tilt ? "on" : ""} onClick={() => onTiltChange(true)}>Inclinada</button>
             <button className={!tilt ? "on" : ""} onClick={() => onTiltChange(false)}>Cenital</button>
           </div>
+          </>)}
           {tilt && glStatus === "ready" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>Inclinada en 3D (WebGL): modelos por tipo, liveries con textura y jet bridges por puerta{scene === REGIONAL ? ", en los dos aeropuertos a la vez" : ""}.</p>
           )}
-          {tilt && glStatus === "ready" && (
+          {!INK && tilt && glStatus === "ready" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>
               Cámara libre: Alt + arrastrar (o botón derecho) gira e inclina; en el celular, girá dos dedos sobre el mapa.
               La brújula o la tecla R vuelven a la vista clásica{isDefaultOrbit(orbitUi) ? "" : ` (ahora: ${Math.round(orbitUi.azimuthDeg)}°)`}.
@@ -2543,17 +2567,20 @@ export default function App() {
             <option value="media">Media</option>
             <option value="baja">Baja</option>
           </select>
+          {!INK && (<>
           <div className="row" style={{ marginTop: 6 }}><span>Motor</span></div>
           <select value={motor} onChange={(e) => setMotor(e.target.value as MotorSetting)} aria-label="Motor de render">
             <option value="auto">Automático</option>
             <option value="gl">3D WebGL</option>
             <option value="2d">Clásico 2D</option>
           </select>
+          </>)}
           <p className="sub" style={{ margin: "6px 0 0" }}>
             {motor === "2d"
               ? "Motor clásico 2D forzado: WebGL no se usa."
               : "La calidad ajusta FPS, sombras y resolución; en Automática busca sostener 60 fps y sube y baja sola según lo medido."}
           </p>
+          {!INK && (<>
           <div className="row" style={{ marginTop: 6 }}><span>Tamaño de aviones</span></div>
           <select value={aircraftSizeSetting} onChange={(e) => setAircraftSizeSetting(e.target.value as AircraftSizeSetting)} aria-label="Tamaño de aviones">
             <option value="real">Real (1,0×)</option>
@@ -2563,6 +2590,7 @@ export default function App() {
           <p className="sub" style={{ margin: "6px 0 0" }}>
             A escala real los aviones se leen chicos: Grande y Extra exageran solo el dibujo (como el ejemplo), sin tocar posiciones ni rutas. Los vehículos y autos acompañan con la mitad del aumento (Grande: 1,18×; Extra: 1,35×), cada uno sobre su lugar.
           </p>
+          </>)}
           <div className="row" style={{ marginTop: 6 }}><span>Tiempo</span></div>
           <div className="seg" style={{ marginBottom: 6 }}>
             <button className={timeMode === "real" ? "on" : ""} onClick={() => setTimeMode("real")}>Tiempo real</button>
@@ -2573,11 +2601,13 @@ export default function App() {
               ? `Retraso: ${delaySec} s. Se ve lo que pasó hace ${delaySec} s, interpolado entre datos conocidos de ambos lados: sin saltos ni vueltas para atrás.`
               : "En vivo, con predicción entre actualizaciones (cada 5 s). Con retraso se ve todo 60 s atrás, mucho más suave."}
           </p>
+          {!INK && (<>
           <div className="row" style={{ marginTop: 6 }}><span>Suelo</span></div>
           <select value={groundSetting} onChange={(e) => setGroundSetting(e.target.value as GroundSetting)} aria-label="Modo de suelo">
             <option value="detallado">Detallado (dibujo propio)</option>
             <option value="satelital">Satelital (foto Esri)</option>
           </select>
+          </>)}
           <p className="sub" style={{ margin: "6px 0 0" }}>
             {groundSetting === "satelital"
               ? "Foto satelital en vivo (Esri World Imagery) cacheada en este equipo; si no hay red, vuelve solo a Detallado. Solo afecta la vista 3D."

@@ -1,0 +1,3 @@
+{"version":"0.0.1","configurations":[
+{"name":"server","runtimeExecutable":"npm","runtimeArgs":["run","dev","--workspace","server"],"port":8080},
+{"name":"web","runtimeExecutable":"npm","runtimeArgs":["run","dev","--workspace","web"],"port":5173}]}

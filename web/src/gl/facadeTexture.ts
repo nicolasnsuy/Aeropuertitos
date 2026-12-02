@@ -10,6 +10,7 @@
 // techo cubre ROOF_TILE_M y lleva costuras de panel y manchas suaves.
 import * as THREE from "three";
 import type { FacadeKind } from "../buildingStyle";
+import { INK } from "../mode";
 
 export const FACADE_TILE_M = 12;
 export const ROOF_TILE_M = 24;
@@ -44,7 +45,46 @@ type Ctx = CanvasRenderingContext2D;
 // textura x color del material x tono por edificio (vertexColors),
 // igual que el resto de la escena. Lo que la textura aporta es la
 // ESTRUCTURA: grilla de ventanas, bandas de piso, juntas de panel.
+// Fachadas de la vista de tinta (Fase 19): planos claros, vidrio celeste en
+// bandas y marcos finos. Cuatro pisos de 3 m por tile.
+function paintInkFacade(ctx: Ctx, kind: FacadeKind, size: number): void {
+  const m = size / FACADE_TILE_M;
+  const ink = "rgba(44,48,68,0.55)";
+  const rect = (c: string, x: number, y: number, w: number, h: number) => {
+    ctx.fillStyle = c;
+    ctx.fillRect(x * m, y * m, w * m, h * m);
+  };
+  rect(kind === "hangar" ? "#e2ddd6" : kind === "terminal" ? "#f3ead8" : "#ead9c3", 0, 0, 12, 12);
+  if (kind === "hangar") {
+    for (let x = 0; x < 12; x += 3) rect("rgba(44,48,68,0.25)", x, 0, 0.12, 12);
+    return;
+  }
+  for (let y = 0; y < 12; y += 3) {
+    if (kind === "terminal") {
+      rect("#8fc0dc", 0, y + 0.5, 12, 1.9);
+      rect("#c3e0ee", 0, y + 0.5, 12, 0.5);
+      for (let x = 0; x < 12; x += 1.5) rect(ink, x, y + 0.5, 0.1, 1.9);
+      rect(ink, 0, y + 2.4, 12, 0.1);
+    } else {
+      const step = kind === "office" ? 2 : 3;
+      for (let x = 0.5; x < 12; x += step) rect("#8fb4cc", x, y + 0.8, kind === "office" ? 1.2 : 1, 1.2);
+      rect("rgba(44,48,68,0.18)", 0, y, 12, 0.1);
+    }
+  }
+}
+
+function paintInkRoof(ctx: Ctx, size: number): void {
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = "rgba(120,100,80,0.16)";
+  for (let i = 0; i < 4; i++) {
+    ctx.fillRect((i * size) / 4, 0, Math.max(1, size / 200), size);
+    ctx.fillRect(0, (i * size) / 4, size, Math.max(1, size / 200));
+  }
+}
+
 export function paintFacadeDay(ctx: Ctx, kind: FacadeKind, size = TEX_PX): void {
+  if (INK) return paintInkFacade(ctx, kind, size);
   const u = size / 64; // 64 px = 3 m de pared
   if (kind === "terminal") {
     // Muro cortina: bandas de vidrio por piso (3 m) con antepecho
@@ -143,6 +183,23 @@ export function paintFacadeNight(ctx: Ctx, kind: FacadeKind, size = TEX_PX): voi
   const u = size / 64;
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, size, size);
+  if (INK) {
+    // Mismas ventanas que paintInkFacade, encendidas en tonos calidos.
+    if (kind === "hangar") return;
+    const m = size / FACADE_TILE_M;
+    const rnd = rng(313);
+    const step = kind === "terminal" ? 1.5 : kind === "office" ? 2 : 3;
+    for (let y = 0; y < 12; y += 3) {
+      for (let x = 0; x < 12; x += step) {
+        if (kind !== "terminal" && rnd() > 0.45) continue;
+        const a = kind === "terminal" ? 0.5 + rnd() * 0.3 : 0.8;
+        ctx.fillStyle = `rgba(255,196,112,${a.toFixed(2)})`;
+        if (kind === "terminal") ctx.fillRect((x + 0.1) * m, (y + 0.5) * m, 1.4 * m, 1.9 * m);
+        else ctx.fillRect((x + 0.5) * m, (y + 0.8) * m, (kind === "office" ? 1.2 : 1) * m, 1.2 * m);
+      }
+    }
+    return;
+  }
   const warm = "rgba(255,205,130,0.95)";
   const cool = "rgba(185,215,255,0.9)";
   if (kind === "terminal") {
@@ -186,6 +243,7 @@ export function paintFacadeNight(ctx: Ctx, kind: FacadeKind, size = TEX_PX): voi
 // panel y manchas suaves de suciedad. Tono claro: el color final lo
 // dan el color del material (dia/noche) y el tono por edificio.
 export function paintRoof(ctx: Ctx, size = TEX_PX): void {
+  if (INK) return paintInkRoof(ctx, size);
   const u = size / 96; // 96 px = 6 m
   ctx.fillStyle = "#eae3d0";
   ctx.fillRect(0, 0, size, size);
@@ -216,6 +274,7 @@ export function paintRoof(ctx: Ctx, size = TEX_PX): void {
 // material es el mismo y las mallas no crecen.
 export function paintRoofTerminal(ctx: Ctx, size = TEX_PX): void {
   paintRoof(ctx, size);
+  if (INK) return;
   const u = size / 96; // 96 px = 6 m, como paintRoof
   for (const fy of [0.3, 0.62]) {
     const y = size * fy;

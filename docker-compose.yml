@@ -8,8 +8,14 @@ services:
     restart: unless-stopped
     environment:
       - PORT=8080
+      - DATA_DIR=/data
       # Opcional: clave de FlightAware AeroAPI para info de vuelo extra.
       # Sin esto la app anda igual, con los datos de ADS-B.
       # - AEROAPI_KEY=
     ports:
       - "8080:8080"
+    volumes:
+      - aeropuertitos-data:/data
+
+volumes:
+  aeropuertitos-data:

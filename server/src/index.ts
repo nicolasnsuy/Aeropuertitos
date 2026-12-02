@@ -11,6 +11,7 @@ import { routeBetweenPoints } from "./lib/taxigraph.js";
 import { project } from "./lib/projection.js";
 import { createSatCache, satTilePath } from "./lib/sat.js";
 import { createFlightInfoProvider } from "./providers/flightInfo.js";
+import { loadParked, remembered, saveParked, standKey, updateParked, type ParkedState } from "./lib/parkedMemory.js";
 import { healthSnapshot } from "./lib/health.js";
 import { registerStaticWeb } from "./lib/staticServing.js";
 
@@ -24,9 +25,31 @@ const app = Fastify({ logger: true });
 const flightInfo = createFlightInfoProvider();
 app.log.info(`Proveedor de info de vuelo: ${flightInfo.name}`);
 
+// Memoria de estacionados: se alimenta desde el poll y persiste en DATA_DIR.
+const dataDir = process.env.DATA_DIR || path.join(repoRoot, ".data");
+const parkedByIcao = new Map<string, ParkedState>();
+
 const pollers = new Map<string, AirportPoller>();
 for (const cfg of AIRPORTS) {
   const p = new AirportPoller(cfg);
+  const parkedFile = path.join(dataDir, "parked", `${cfg.icao}.json`);
+  const statikLoaded = await loadAirportStatic(geometryDir, cfg.icao);
+  parkedByIcao.set(cfg.icao, await loadParked(parkedFile));
+  let saving: Promise<void> = Promise.resolve();
+  p.onAdsb = (list) => {
+    const prev = parkedByIcao.get(cfg.icao)!;
+    const pts = list.map((a) => {
+      const [x, y] = project(a.lat, a.lon, cfg.lat, cfg.lon);
+      return { ...a, x, y };
+    });
+    const next = updateParked(prev, pts, statikLoaded.stands, Date.now());
+    if (next === prev) return;
+    parkedByIcao.set(cfg.icao, next);
+    // Escrituras en serie: dos polls seguidos no pisan el temporal.
+    saving = saving
+      .then(() => saveParked(parkedFile, next))
+      .catch((err) => app.log.warn({ err }, "No se pudo guardar la memoria de estacionados"));
+  };
   p.start();
   pollers.set(cfg.icao, p);
 }
@@ -66,6 +89,20 @@ app.get("/api/live/:icao", async (req, reply) => {
       return { hex: a.hex, x, y };
     });
   const occ = computeOccupancy(statik.stands, groundPts);
+  // Ocupacion por memoria: los recordados (con hex) y los escuchados que
+  // matchean por linea. A estos no se les pone hex: el cliente ancla la
+  // nariz al punto medio del stand y los dibujaria corridos.
+  const parkedState = parkedByIcao.get(cfg.icao)!;
+  const heard = new Set(rawAircraft.map((a) => a.hex));
+  const parked = remembered(parkedState, heard, now);
+  const rememberedHex = new Map(parked.map((r) => [r.standKey, r.hex]));
+  const heardKeys = new Set([...parkedState.values()].filter((r) => heard.has(r.hex)).map((r) => r.standKey));
+  const standList = occ.list.map((s) => {
+    const key = standKey(s);
+    const memHex = rememberedHex.get(key) ?? null;
+    const occupied = s.occupied || memHex !== null || heardKeys.has(key);
+    return { ref: s.ref, x: s.x, y: s.y, occupied, hex: s.hex ?? memHex };
+  });
   const aircraft = rawAircraft.map((a) => ({
     ...a,
     stand: a.ground ? occ.byHex.get(a.hex) ?? null : null,
@@ -76,15 +113,10 @@ app.get("/api/live/:icao", async (req, reply) => {
     aircraft,
     stands: {
       total: statik.stands.length,
-      occupied: occ.occupied,
-      list: occ.list.map((s) => ({
-        ref: s.ref,
-        x: s.x,
-        y: s.y,
-        occupied: s.occupied,
-        hex: s.hex,
-      })),
+      occupied: standList.filter((s) => s.occupied).length,
+      list: standList,
     },
+    parked: parked.map(({ standKey: _k, stoppedSince: _s, ...r }) => r),
     atis: p.atis.data
       ? {
           code: p.atis.data.code,

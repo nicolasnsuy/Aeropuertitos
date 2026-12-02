@@ -4,6 +4,8 @@
 // alimenta las texturas WebGL (base y tiles) y el harness de snapshots
 // de la Fase 12, que la renderiza en Node para puntuar el detalle.
 import type { AirportConfig, GeoFeature } from "./types";
+import { INK } from "./mode";
+import { INK_DAY, INK_LINE, INK_NIGHT } from "./palette";
 import { ZOOM, effScaleOf, screenToWorld, worldToScreen, type ViewState } from "./view";
 import {
   DETAIL_GATES,
@@ -19,6 +21,11 @@ import {
   standStain,
   valueNoise,
 } from "./groundDetail";
+import {
+  drawInkCrossings, drawInkHolds, drawInkIslands, drawInkParkingBays, drawInkRail,
+  drawInkRunwayMarks, drawInkServiceRoads, drawInkStandBoxes, drawInkTaxiways,
+  paintedIslands, standBoxes, taxiRuns, type InkGround,
+} from "./inkGround";
 import { offsetPolyline, parkingStripeLines, roadMarkings } from "./roads";
 import {
   SERVICE_ROAD_WIDTH_M,
@@ -36,6 +43,31 @@ export interface SceneAirport {
   cfg: AirportConfig | null;
   features: GeoFeature[];
   offset: [number, number];
+  // Lista completa cuando features viene recortada a un tile.
+  allFeatures?: GeoFeature[];
+}
+
+// Frente de terminal (marquesina y calle de servicio) por lista completa de
+// features: es caro, y derivarlo del recorte de cada tile lo repetia entero
+// (tirones) y daba trazas distintas segun el tile.
+const frontCache = new WeakMap<GeoFeature[], {
+  canopy: ReturnType<typeof terminalLoopCanopy>;
+  runs: ReturnType<typeof serviceRoadSegments>;
+}>();
+function terminalFrontOf(ap: SceneAirport) {
+  const features = ap.allFeatures ?? ap.features;
+  let hit = frontCache.get(features);
+  if (!hit) {
+    const standPts: Pt[] = features
+      .filter((f) => f.kind === "parking_position" && f.path.length)
+      .map((f) => f.path[Math.floor(f.path.length / 2)] as Pt);
+    hit = {
+      canopy: terminalLoopCanopy(features, standPts),
+      runs: serviceRoadSegments(features, standPts),
+    };
+    frontCache.set(features, hit);
+  }
+  return hit;
 }
 
 export const PALETTES = {
@@ -149,6 +181,9 @@ export function runwayAxis(path: [number, number][]): [[number, number], [number
   return [a, b];
 }
 
+// Borde de linea del suelo en la vista de tinta.
+const INK_EDGE = `${INK_LINE}99`;
+
 export type ToScreen = (x: number, y: number) => [number, number];
 
 export function tracePath(ctx: CanvasRenderingContext2D, path: [number, number][], toScreen: ToScreen) {
@@ -257,6 +292,11 @@ export function drawRunwayDetail(
 const bgPatterns: Partial<Record<"day" | "night", CanvasPattern | null>> = {};
 export function fillBackground(ctx: CanvasRenderingContext2D, W: number, H: number, night: boolean) {
   const key = night ? "night" : "day";
+  if (INK) {
+    ctx.fillStyle = night ? INK_NIGHT.grass : INK_DAY.grass;
+    ctx.fillRect(0, 0, W, H);
+    return;
+  }
   let pattern = bgPatterns[key];
   if (pattern === undefined) {
     try {
@@ -287,7 +327,7 @@ export function drawGroundLayer(
   night: boolean,
   flatBuildings: boolean
 ) {
-  const pal = night ? PALETTES.night : PALETTES.day;
+  const pal = INK ? (night ? INK_NIGHT : INK_DAY) : night ? PALETTES.night : PALETTES.day;
   const toScreen: ToScreen = (x, y) => worldToScreen(x, y, view, W, H);
   const s = view.scale;
   const zs = effScaleOf(view);
@@ -349,6 +389,11 @@ export function drawGroundLayer(
     ctx.fill();
   };
 
+  const inkG: InkGround = {
+    ctx, toScreen, s, ink: night ? INK_NIGHT : INK_DAY, hits: (path) => hitsVis(bboxOf(path)),
+  };
+  const allOf = (ap: SceneAirport) => ap.allFeatures ?? ap.features;
+
   // Agua con borde propio (Fase 12): la costa se lee como linea clara
   // sobre el pasto, de dia y de noche, en vez de un corte seco.
   for (const f of byKind(["water"])) {
@@ -365,7 +410,7 @@ export function drawGroundLayer(
   // Variacion de pasto (Fase 12): parches secos y manchones mas verdes
   // por ruido de valor, recortados a cada poligono. Sin esto el pasto es
   // un relleno plano y es lo primero que delata al render procedural.
-  if (zs >= DETAIL_GATES.GRASS_PATCH) {
+  if (!INK && zs >= DETAIL_GATES.GRASS_PATCH) {
     const CELL = 150;
     for (const f of byKind(["grass", "forest"])) {
       if (!f.polygon || f.path.length < 3) continue;
@@ -461,6 +506,11 @@ export function drawGroundLayer(
       tracePath(ctx, f.path, toScreen);
       ctx.closePath();
       ctx.clip();
+      if (INK) {
+        drawInkParkingBays(inkG, lines);
+        ctx.restore();
+        continue;
+      }
       ctx.beginPath();
       for (const ln of lines) {
         const [ax, ay] = toScreen(ln.a[0], ln.a[1]);
@@ -535,8 +585,8 @@ export function drawGroundLayer(
   // Raya central, graduada por ancho.
   if (zs >= 0.05) {
     ctx.strokeStyle = pal.roadDash;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([8, 9]);
+    ctx.lineWidth = INK ? Math.max(0.8, 0.25 * s) : 1;
+    ctx.setLineDash(INK ? [Math.max(4, 3 * s), Math.max(5, 6 * s)] : [8, 9]);
     for (const f of byKind(["road"])) {
       if (!roadMarkings(roadW(f)).dash) continue;
       tracePath(ctx, f.path, toScreen);
@@ -545,14 +595,16 @@ export function drawGroundLayer(
     ctx.setLineDash([]);
   }
 
+  if (INK) {
+    for (const ap of airports) drawInkIslands(inkG, paintedIslands(allOf(ap)));
+    drawInkRail(inkG, byKind(["rail"]).filter((f) => !f.bridge));
+  }
+
   // Marquesina del loop (Fase 18, banda 2D): la traza derivada de
   // terminalFront se pinta como banda clara sobre la calle, con sus
   // dos bordes. En WebGL la misma traza se levanta como losa.
   for (const ap of airports) {
-    const standPts: Pt[] = ap.features
-      .filter((f) => f.kind === "parking_position" && f.path.length)
-      .map((f) => f.path[Math.floor(f.path.length / 2)] as Pt);
-    const canopy = terminalLoopCanopy(ap.features, standPts);
+    const { canopy } = terminalFrontOf(ap);
     if (!canopy) continue;
     tracePath(ctx, canopy.path, toScreen);
     ctx.strokeStyle = pal.canopy;
@@ -585,7 +637,7 @@ export function drawGroundLayer(
   // son miles de losas; el tile solo necesita las suyas).
   const apronPolys = byKind(["apron"]).filter((f) => f.polygon && f.path.length >= 3);
   if (zs >= DETAIL_GATES.DIRT_EDGE) {
-    ctx.strokeStyle = night ? "rgba(0,0,0,0.32)" : "rgba(58,52,38,0.30)";
+    ctx.strokeStyle = INK ? INK_EDGE : night ? "rgba(0,0,0,0.32)" : "rgba(58,52,38,0.30)";
     ctx.lineWidth = Math.max(0.8, 1.7 * s);
     for (const f of apronPolys) {
       if (!hitsVis(bboxOf(f.path))) continue;
@@ -610,7 +662,7 @@ export function drawGroundLayer(
       ctx.clip();
       for (let i = i0; i <= i1; i++) {
         for (let j = j0; j <= j1; j++) {
-          const tone = slabTone(i, j, seed);
+          const tone = slabTone(i, j, seed) * (INK ? 0.4 : 1);
           if (Math.abs(tone) < 0.3) continue;
           const [sx0, sy0] = toScreen(i * SLAB_STEP_M, (j + 1) * SLAB_STEP_M);
           const [sx1, sy1] = toScreen((i + 1) * SLAB_STEP_M, j * SLAB_STEP_M);
@@ -620,7 +672,7 @@ export function drawGroundLayer(
           ctx.fillRect(sx0, sy0, sx1 - sx0, sy1 - sy0);
         }
       }
-      ctx.strokeStyle = night ? "rgba(0,0,0,0.4)" : "rgba(43,39,29,0.38)";
+      ctx.strokeStyle = INK ? "rgba(120,84,60,0.2)" : night ? "rgba(0,0,0,0.4)" : "rgba(43,39,29,0.38)";
       ctx.lineWidth = Math.max(0.7, 0.13 * s);
       ctx.beginPath();
       for (let i = i0; i <= i1 + 1; i++) {
@@ -647,10 +699,7 @@ export function drawGroundLayer(
   // bordes tenues; en WebGL es parte de la textura de suelo igual
   // que aca.
   for (const ap of airports) {
-    const standPts: Pt[] = ap.features
-      .filter((f) => f.kind === "parking_position" && f.path.length)
-      .map((f) => f.path[Math.floor(f.path.length / 2)] as Pt);
-    const runs = serviceRoadSegments(ap.features, standPts);
+    const { runs } = terminalFrontOf(ap);
     if (!runs.length) continue;
     ctx.lineCap = "round";
     ctx.strokeStyle = pal.serviceRoad;
@@ -680,8 +729,42 @@ export function drawGroundLayer(
     }
   }
 
+  if (INK) {
+    drawInkServiceRoads(inkG, byKind(["service"]));
+    drawInkCrossings(inkG, byKind(["crossing"]));
+  }
+
+  // Tinta: borde de linea bajo las cintas (la banda de arriba lo recorta).
+  if (INK) {
+    ctx.strokeStyle = INK_EDGE;
+    ctx.lineJoin = "round";
+    for (const f of byKind(["taxiway", "runway"])) {
+      if (f.kind === "taxiway" && !f.polygon) continue;
+      tracePath(ctx, f.path, toScreen);
+      if (f.polygon) ctx.closePath();
+      const band = f.polygon ? 0 : f.width && f.width > 0 ? f.width : f.kind === "runway" ? 45 : 18;
+      ctx.lineCap = f.kind === "runway" ? "butt" : "round";
+      ctx.lineWidth = band * s + Math.max(1.2, 1.2 * s);
+      ctx.stroke();
+    }
+  }
+  if (INK) {
+    const runs = airports.flatMap((ap) => {
+      const m = taxiRuns(allOf(ap));
+      return ap.features.flatMap((f) => m.get(f) ?? []);
+    });
+    ctx.strokeStyle = INK_EDGE;
+    ctx.lineCap = "round";
+    for (const r of runs) {
+      if (r.concrete) continue;
+      tracePath(ctx, r.path, toScreen);
+      ctx.lineWidth = r.w * s + Math.max(1.2, 1.2 * s);
+      ctx.stroke();
+    }
+    drawInkTaxiways(inkG, runs, byKind(["taxiway"]).filter((f) => f.polygon), zs >= ZOOM.TAXI_CENTERLINE);
+  }
   // Taxiways: banda y centerline amarilla
-  for (const f of byKind(["taxiway"])) {
+  for (const f of INK ? [] : byKind(["taxiway"])) {
     if (f.polygon) {
       tracePath(ctx, f.path, toScreen);
       ctx.closePath();
@@ -707,7 +790,7 @@ export function drawGroundLayer(
   // Parches de taxiway (Fase 12): reparaciones mas oscuras sobre la
   // banda, deterministicas por feature. En poligonos van recortados; en
   // lineas van centrados sobre el trazo, siguiendo su direccion.
-  if (zs >= DETAIL_GATES.PATCH) {
+  if (!INK && zs >= DETAIL_GATES.PATCH) {
     for (const f of byKind(["taxiway"])) {
       if (!hitsVis(bboxOf(f.path))) continue;
       const [ccx, ccy] = polyCentroid(f.path);
@@ -810,12 +893,14 @@ export function drawGroundLayer(
     }
   }
   for (const f of byKind(["runway"])) {
-    drawRunwayDetail(ctx, f, toScreen, view, pal, W, H);
+    if (INK) drawInkRunwayMarks(inkG, f, ...runwayAxis(f.path));
+    else drawRunwayDetail(ctx, f, toScreen, view, pal, W, H);
   }
+  if (INK) drawInkHolds(inkG, byKind(["hold"]));
 
   // Letras de taxiway solo con zoom cercano (escala efectiva)
   if (zs >= ZOOM.TAXI_LABELS) {
-    ctx.font = "600 9px system-ui, sans-serif";
+    ctx.font = INK ? `700 ${5.5 * s}px Arial, sans-serif` : "600 9px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const f of byKind(["taxiway"])) {
@@ -823,10 +908,11 @@ export function drawGroundLayer(
       const mid = f.path[Math.floor(f.path.length / 2)];
       const [sx, sy] = toScreen(mid[0], mid[1]);
       if (sx < -20 || sy < -20 || sx > W + 20 || sy > H + 20) continue;
-      ctx.strokeStyle = night ? "rgba(20,26,20,0.8)" : "rgba(240,240,230,0.8)";
-      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = INK ? pal.taxiway : night ? "rgba(20,26,20,0.8)" : "rgba(240,240,230,0.8)";
+      ctx.lineWidth = INK ? 1.6 * s : 2.5;
+      ctx.lineJoin = "round";
       ctx.strokeText(f.ref, sx, sy);
-      ctx.fillStyle = pal.taxiLabel;
+      ctx.fillStyle = INK ? pal.taxiCenter : pal.taxiLabel;
       ctx.fillText(f.ref, sx, sy);
     }
   }
@@ -836,7 +922,7 @@ export function drawGroundLayer(
   // es la lead-in real), su barra de parada y el numero de puerta sobre
   // el pavimento, en amarillo/blanco gastados.
   const standFeats = byKind(["parking_position"]).filter((f) => f.path.length >= 1);
-  if (zs >= DETAIL_GATES.STAIN) {
+  if (!INK && zs >= DETAIL_GATES.STAIN) {
     for (const f of standFeats) {
       const pt = f.path[Math.floor(f.path.length / 2)];
       if (pt[0] < visRect.minX || pt[0] > visRect.maxX || pt[1] < visRect.minY || pt[1] > visRect.maxY) continue;
@@ -847,6 +933,7 @@ export function drawGroundLayer(
         `rgba(18,17,15,${((st.alpha + 0.05) * (night ? 1.25 : 1)).toFixed(3)})`);
     }
   }
+  if (INK && zs >= 2) for (const ap of airports) drawInkStandBoxes(inkG, standBoxes(allOf(ap)));
   if (zs >= DETAIL_GATES.LEADIN) {
     for (const f of standFeats) {
       if (f.path.length < 2) continue;
@@ -856,11 +943,16 @@ export function drawGroundLayer(
       const dirx = pt[0] - prev[0], diry = pt[1] - prev[1];
       const dl = Math.hypot(dirx, diry) || 1;
       const ux = dirx / dl, uy = diry / dl;
-      ctx.strokeStyle = night ? "rgba(216,186,60,0.42)" : "rgba(203,166,54,0.78)";
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      ctx.lineWidth = Math.max(0.8, 0.35 * s);
       tracePath(ctx, f.path, toScreen);
+      if (INK) {
+        ctx.strokeStyle = INK_LINE;
+        ctx.lineWidth = Math.max(1.2, 0.85 * s);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = INK ? pal.taxiCenter : night ? "rgba(216,186,60,0.42)" : "rgba(203,166,54,0.78)";
+      ctx.lineWidth = Math.max(0.8, (INK ? 0.5 : 0.35) * s);
       ctx.stroke();
       // Barra de parada perpendicular en el punto del stand
       ctx.lineWidth = Math.max(0.8, 0.5 * s);
@@ -881,12 +973,19 @@ export function drawGroundLayer(
         ctx.font = `700 ${Math.max(6, 4.1 * s)}px system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillStyle = night ? "rgba(232,230,218,0.5)" : "rgba(240,238,226,0.85)";
+        if (INK) {
+          ctx.strokeStyle = INK_LINE;
+          ctx.lineWidth = 0.9 * s;
+          ctx.strokeText(f.ref, 0, 0);
+        }
+        ctx.fillStyle = INK ? pal.runwayMark : night ? "rgba(232,230,218,0.5)" : "rgba(240,238,226,0.85)";
         ctx.fillText(f.ref, 0, 0);
         ctx.restore();
       }
     }
   }
+
+  if (INK) drawInkRail(inkG, byKind(["rail"]).filter((f) => f.bridge));
 
   // Iluminacion de plataforma (Fase 12, solo de noche): charcos de luz
   // calida de los mastiles de floodlight, horneados sobre el pavimento
