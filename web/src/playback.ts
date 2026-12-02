@@ -50,6 +50,18 @@ export const PLAYBACK = {
   // margen; despues expira, con la misma regla de desaparicion del
   // vivo corrida por el retraso.
   HOLD_MS: 10_000,
+  // Fase 19: en tramos de TIERRA la Hermite se constriñe a la
+  // polilinea de fixes: la curva libre cortaba las esquinas de las
+  // calles de rodaje (la velocidad de extremo sale de los vecinos y
+  // apunta en diagonal al giro) y dos aviones en fila podian
+  // terminar superpuestos. La posicion renderizada en tierra nunca
+  // se aparta mas de esto de la recta entre los dos fixes que la
+  // encuadran, y su proyeccion no pasa de largo de ningun extremo:
+  // en los tramos rectos la desviacion es ~0 y la precision de la
+  // Fase 15 queda intacta; en los giros el avion pasa por el fix de
+  // la esquina en vez de recortarla. En el aire manda la Hermite
+  // libre (el arco real no es la cuerda entre fixes).
+  POLY_TOL_M: 3,
 } as const;
 
 export interface BufferedFix extends MotionFix {
@@ -129,6 +141,16 @@ export class PlaybackBuffer {
       this.total--;
       if (!worst.length) this.byHex.delete(worstHex);
     }
+  }
+
+  // Fase 19: olvida un avion (su serie era la sombra TIS-B/MLAT de
+  // otro: ver dedupe.ts). Lo usa la capa de tracks al detectar el
+  // duplicado en un poll.
+  forget(hex: string): void {
+    const arr = this.byHex.get(hex);
+    if (!arr) return;
+    this.total -= arr.length;
+    this.byHex.delete(hex);
   }
 
   fixesFor(hex: string): readonly BufferedFix[] | undefined {
@@ -350,7 +372,40 @@ export function sampleDelayed(
   out.speedMs = speed;
   out.stopped = false;
   out.ground = u < 0.5 ? a.ground : b.ground;
-  if (speed > MOTION.HEADING_MIN_SPEED_MS) {
+  // Fase 19: en tierra la posicion se constriñe a la polilinea (ver
+  // PLAYBACK.POLY_TOL_M): la proyeccion sobre el tramo queda dentro
+  // de [a, b] y el desvio lateral se acota; si el constreñimiento
+  // actuo, el rumbo es el del tramo (la derivada de la Hermite
+  // apuntaba a traves de la esquina).
+  let constrained = false;
+  if (a.ground && b.ground) {
+    const sx = b.x - a.x;
+    const sy = b.y - a.y;
+    const len2 = sx * sx + sy * sy;
+    if (len2 > 1e-9) {
+      let up = ((out.x - a.x) * sx + (out.y - a.y) * sy) / len2;
+      const upClamped = Math.min(1, Math.max(0, up));
+      if (upClamped !== up) constrained = true;
+      up = upClamped;
+      const px = a.x + sx * up;
+      const py = a.y + sy * up;
+      const lx = out.x - px;
+      const ly = out.y - py;
+      const ld = Math.hypot(lx, ly);
+      if (ld > PLAYBACK.POLY_TOL_M) {
+        const k = PLAYBACK.POLY_TOL_M / ld;
+        out.x = px + lx * k;
+        out.y = py + ly * k;
+        constrained = true;
+      } else {
+        out.x = px + lx;
+        out.y = py + ly;
+      }
+    }
+  }
+  if (constrained) {
+    out.headingDeg = headingFromVel(b.x - a.x, b.y - a.y);
+  } else if (speed > MOTION.HEADING_MIN_SPEED_MS) {
     out.headingDeg = headingFromVel(dvx, dvy);
   } else if (a.trackDeg != null && b.trackDeg != null) {
     // Casi quieto en el tramo: el rumbo interpola entre los tracks

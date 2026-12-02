@@ -13,6 +13,7 @@
 
 import type { GeoFeature } from "./types";
 import { nearestPointOnPolygon, type Pt } from "./gl/jetBridge";
+import { buildLoungeRouter, type LoungeRouter } from "./loungeRoute";
 
 export type { Pt };
 
@@ -254,6 +255,11 @@ export class LoungeUnit {
   private headingDeg = 0;
   private cabinM = LOUNGE_DOCK_FLOOR_M;
   private runways: RunwaySeg[];
+  // Fase 19: router con grilla A* que evita edificios (loungeRoute
+  // .ts) y su cache por par de puntos, compartida por la flota. Sin
+  // router (o sin ruta en la grilla) manda planRoute, como antes.
+  private router: LoungeRouter | null;
+  private routeCache: Map<string, Pt[]> | null;
 
   constructor(
     id: number,
@@ -261,12 +267,16 @@ export class LoungeUnit {
     tour: number[],
     startDockIdx: number,
     runways: RunwaySeg[],
-    initialDwellSec: number
+    initialDwellSec: number,
+    router: LoungeRouter | null = null,
+    routeCache: Map<string, Pt[]> | null = null
   ) {
     this.id = id;
     this.docks = docks;
     this.tour = tour.length ? tour : docks.map((_, i) => i);
     this.runways = runways;
+    this.router = router;
+    this.routeCache = routeCache;
     const start = docks[startDockIdx] ?? docks[0];
     this.x = start.point[0];
     this.y = start.point[1];
@@ -297,7 +307,7 @@ export class LoungeUnit {
       this.dwell = dwellSeconds(this.id, ++this.stopIndex);
       return;
     }
-    this.path = planRoute([this.x, this.y], next.point, this.runways);
+    this.path = this.routeTo(next.point);
     this.cum = [0];
     for (let i = 1; i < this.path.length; i++) {
       this.cum.push(
@@ -312,6 +322,29 @@ export class LoungeUnit {
     this.dist = 0;
     this.state = "travel";
     this.stateT = 0;
+  }
+
+  // Fase 19: la ruta sale del router A* (nunca cruza un edificio ni
+  // una pista), con cache por par origen-destino de la flota; si la
+  // grilla no tiene ruta para el par, se cae a la ruta historica.
+  private routeTo(dest: Pt): Pt[] {
+    const from: Pt = [this.x, this.y];
+    if (this.router) {
+      const key = `${Math.round(from[0])},${Math.round(from[1])}->${Math.round(dest[0])},${Math.round(dest[1])}`;
+      const hit = this.routeCache?.get(key);
+      if (hit) return hit;
+      let routed: Pt[] | null = null;
+      try {
+        routed = this.router.route(from, dest);
+      } catch {
+        routed = null; // un fallo del router no tumba la flota
+      }
+      if (routed && routed.length >= 2) {
+        this.routeCache?.set(key, routed);
+        return routed;
+      }
+    }
+    return planRoute(from, dest, this.runways);
   }
 
   private posAt(dist: number): { x: number; y: number; headingDeg: number } {
@@ -405,9 +438,22 @@ export class LoungeUnit {
 export class LoungeFleet {
   readonly docks: LoungeDock[];
   private units: LoungeUnit[];
+  // Fase 19: router de grilla de la flota (una sola construccion por
+  // geometria) y la cache de rutas por par que comparten las
+  // unidades. routeCacheSize queda visible para tests/diagnostico.
+  readonly router: LoungeRouter | null;
+  private routeCache = new Map<string, Pt[]>();
 
   constructor(features: GeoFeature[], stands: { x: number; y: number }[]) {
     this.docks = deriveLoungeDocks(features, stands);
+    let router: LoungeRouter | null = null;
+    try {
+      const r = buildLoungeRouter(features);
+      router = r.passableCells > 0 ? r : null;
+    } catch {
+      router = null; // sin router la flota usa las rutas historicas
+    }
+    this.router = router;
     const runways = runwaySegs(features);
     const n = this.docks.length;
     const idx = (i: number) => ((i % n) + n) % n;
@@ -422,8 +468,15 @@ export class LoungeFleet {
     const initialDwells = [8, 22, 34];
     this.units = tours.map(
       (tour, i) =>
-        new LoungeUnit(i, this.docks, tour, starts[i], runways, initialDwells[i])
+        new LoungeUnit(
+          i, this.docks, tour, starts[i], runways, initialDwells[i],
+          router, this.routeCache
+        )
     );
+  }
+
+  get routeCacheSize(): number {
+    return this.routeCache.size;
   }
 
   update(dtSec: number): void {

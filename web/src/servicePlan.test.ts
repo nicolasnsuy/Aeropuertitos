@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { modelParams } from "./gl/modelParams";
 import {
   PUSHBACK_SEC,
   PushbackTracker,
   SERVICE_BASE_SEC,
   SERVICE_STAGGER_MAX_SEC,
+  pathCrossesAnyBuilding,
   placementsFor,
   roadPosition,
+  segmentCrossesPolygon,
   selectServiceRoads,
   selectServiceSets,
   serviceKindVisible,
@@ -15,7 +19,7 @@ import {
   staggerSec,
   vehiclePlacement,
 } from "./servicePlan";
-import type { GeoFeature } from "./types";
+import type { GeoFeature, Geometry } from "./types";
 
 const wide = modelParams("B789", "A5", "UAL");
 const narrow = modelParams("B738", "A3", "AAL");
@@ -179,5 +183,54 @@ describe("selectServiceRoads", () => {
     expect(pos.x).toBeCloseTo(0, 5);
     expect(pos.y).toBeCloseTo(150, 5);
     expect(pos.headingDeg).toBeCloseTo(0, 5); // hacia el norte
+  });
+});
+
+describe("selectServiceRoads: geometria real (Fase 19)", () => {
+  // Las camionetas comparten el defecto de los lounges si su calle
+  // cruza un edificio: en la geometria real de ambos aeropuertos
+  // habia calles asi (KIAD 2 tramos, KDCA 3). La seleccion ahora
+  // descarta toda calle que cruce un poligono de edificio.
+  function load(icao: string): Geometry {
+    return JSON.parse(
+      readFileSync(join(process.cwd(), "public", "geometry", `${icao}.json`), "utf8")
+    ) as Geometry;
+  }
+
+  for (const icao of ["KIAD", "KDCA"]) {
+    it(`${icao}: ninguna calle de servicio elegida cruza un edificio`, () => {
+      const geo = load(icao);
+      const stands: { x: number; y: number }[] = [];
+      for (const f of geo.features) {
+        if (f.kind !== "parking_position" || f.path.length === 0) continue;
+        const mid = f.path[Math.floor(f.path.length / 2)];
+        stands.push({ x: mid[0], y: mid[1] });
+      }
+      const roads = selectServiceRoads(geo.features, stands);
+      expect(roads.length).toBeGreaterThan(0);
+      const buildings = geo.features
+        .filter(
+          (f) =>
+            (f.kind === "building" || f.kind === "terminal" || f.kind === "hangar") &&
+            f.path.length >= 3
+        )
+        .map((f) => f.path);
+      for (const r of roads) {
+        expect(pathCrossesAnyBuilding(r.path, buildings)).toBe(false);
+      }
+    });
+  }
+
+  it("segmentCrossesPolygon: cruzar, tocar por fuera y contener", () => {
+    const poly: [number, number][] = [
+      [0, 0],
+      [10, 0],
+      [10, 10],
+      [0, 10],
+    ];
+    expect(segmentCrossesPolygon([-5, 5], [15, 5], poly)).toBe(true);
+    expect(segmentCrossesPolygon([-5, -5], [-1, -1], poly)).toBe(false);
+    expect(segmentCrossesPolygon([2, 2], [3, 3], poly)).toBe(true); // dentro
+    expect(segmentCrossesPolygon([20, 2], [30, 3], poly)).toBe(false);
   });
 });

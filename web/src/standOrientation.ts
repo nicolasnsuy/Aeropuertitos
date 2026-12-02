@@ -39,6 +39,13 @@ export type StandOrientationSource = "taxiway" | "taxiway-flip" | "building";
 export interface StandOrientation {
   headingDeg: number;
   source: StandOrientationSource;
+  // Fase 19: el punto del stand y el punto de taxilane del que salio
+  // el rumbo (el punto de centerline mas cercano): la maniobra de
+  // pushback (departure.ts) retrocede desde standPt hasta taxiPt.
+  // taxiPt es null cuando no hay taxiway a menos del radio (fuente
+  // "building" sin centerline cercana).
+  standPt: [number, number];
+  taxiPt: [number, number] | null;
 }
 
 // Clave de punto de stand compartida por los dos motores (los
@@ -156,7 +163,12 @@ export function deriveStandOrientations(features: GeoFeature[]): StandOrientatio
           source = "taxiway-flip";
         }
       }
-      byPoint.set(key, { headingDeg: heading, source });
+      byPoint.set(key, {
+        headingDeg: heading,
+        source,
+        standPt: [px, py],
+        taxiPt: [near.x, near.y],
+      });
       if (source === "taxiway") res.taxiway++;
       else res.flipped++;
       continue;
@@ -165,6 +177,9 @@ export function deriveStandOrientations(features: GeoFeature[]): StandOrientatio
       byPoint.set(key, {
         headingDeg: headingFromVector(bNear.b.cx - px, bNear.b.cy - py),
         source: "building",
+        standPt: [px, py],
+        taxiPt:
+          near && near.dist <= STAND_TAXIWAY_RADIUS_M ? [near.x, near.y] : null,
       });
       res.building++;
       continue;

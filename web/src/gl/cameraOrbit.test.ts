@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CENITAL_ORBIT,
   DEFAULT_ORBIT,
   ORBIT_STEP_DEG,
   ORBIT_TILT_MAX,
@@ -7,6 +8,7 @@ import {
   angleDeltaDeg,
   applyAzimuthDelta,
   applyTiltDelta,
+  effectiveOrbit,
   groundFootprintCorners,
   groundFootprintRect,
   isDefaultOrbit,
@@ -201,5 +203,65 @@ describe("huella de suelo (tiles)", () => {
     expect(b.maxX).toBeCloseTo(a.maxX, 6);
     expect(b.minY).toBeCloseTo(a.minY, 6);
     expect(b.maxY).toBeCloseTo(a.maxY, 6);
+  });
+});
+
+describe("orbita cenital (Fase 20)", () => {
+  it("CENITAL_ORBIT es la vertical norte arriba: factor 1 (elevacion 90) y acimut 0", () => {
+    expect(CENITAL_ORBIT.tiltFactor).toBe(1);
+    expect(CENITAL_ORBIT.azimuthDeg).toBe(0);
+    // Fuera del clamp de la orbita del usuario A PROPOSITO: es un
+    // valor sintetico del renderer, no un estado editable.
+    expect(CENITAL_ORBIT.tiltFactor).toBeGreaterThan(ORBIT_TILT_MAX);
+  });
+
+  it("effectiveOrbit: cenital ignora la orbita del usuario; inclinada la devuelve tal cual", () => {
+    const user = orbit({ azimuthDeg: 120, tiltFactor: 0.4 });
+    expect(effectiveOrbit(user, true)).toBe(CENITAL_ORBIT);
+    expect(effectiveOrbit(user, false)).toBe(user);
+    // La del usuario no se muta al pasar por la cenital.
+    expect(user.azimuthDeg).toBe(120);
+    expect(user.tiltFactor).toBe(0.4);
+  });
+
+  it("la proyeccion cenital coincide EXACTO con worldToScreen del motor 2D (cenital)", () => {
+    const v2d: ViewState = { ...view, tilt: false };
+    for (const [x, y] of [[1200, -800], [0, 0], [2500, -300], [-400, -1600], [35998, -11331]] as const) {
+      const [sx1, sy1] = worldToScreenOrbit(x, y, view, CENITAL_ORBIT, W, H);
+      const [sx2, sy2] = worldToScreen(x, y, v2d, W, H);
+      expect(sx1).toBeCloseTo(sx2, 9);
+      expect(sy1).toBeCloseTo(sy2, 9);
+      const [wx, wy] = screenToWorldOrbit(sx1, sy1, view, CENITAL_ORBIT, W, H);
+      expect(wx).toBeCloseTo(x, 6);
+      expect(wy).toBeCloseTo(y, 6);
+    }
+  });
+
+  it("cenital es norte arriba: el norte sube en pantalla y el este va a la derecha, sin compresion", () => {
+    const [sxN, syN] = worldToScreenOrbit(view.cx, view.cy + 100, view, CENITAL_ORBIT, W, H);
+    expect(sxN).toBeCloseTo(W / 2, 9);
+    expect(syN).toBeCloseTo(H / 2 - 100 * view.scale, 6);
+    const [sxE, syE] = worldToScreenOrbit(view.cx + 100, view.cy, view, CENITAL_ORBIT, W, H);
+    expect(sxE).toBeCloseTo(W / 2 + 100 * view.scale, 6);
+    expect(syE).toBeCloseTo(H / 2, 9);
+  });
+
+  it("la huella cenital es el rectangulo alineado sin compresion vertical", () => {
+    const r = groundFootprintRect(view, CENITAL_ORBIT, W, H);
+    expect(r.maxX - r.minX).toBeCloseTo(W / view.scale, 6);
+    expect(r.maxY - r.minY).toBeCloseTo(H / view.scale, 6);
+    expect((r.minX + r.maxX) / 2).toBeCloseTo(view.cx, 6);
+    expect((r.minY + r.maxY) / 2).toBeCloseTo(view.cy, 6);
+  });
+
+  it("pan y zoom cenitales son la cuenta clasica: el punto anclado no se mueve", () => {
+    const d = panDeltaOrbit(40, -25, view, CENITAL_ORBIT);
+    expect(d.dx).toBeCloseTo(40 / view.scale, 6);
+    expect(d.dy).toBeCloseTo(25 / view.scale, 6);
+    const z = zoomAtPointOrbit(view, CENITAL_ORBIT, 300, 200, 1.6, W, H);
+    const [wx, wy] = screenToWorldOrbit(300, 200, view, CENITAL_ORBIT, W, H);
+    const [bx, by] = screenToWorldOrbit(300, 200, z, CENITAL_ORBIT, W, H);
+    expect(bx).toBeCloseTo(wx, 6);
+    expect(by).toBeCloseTo(wy, 6);
   });
 });

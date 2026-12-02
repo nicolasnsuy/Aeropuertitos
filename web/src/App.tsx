@@ -18,6 +18,15 @@ import {
 } from "./motion";
 import { PlaybackBuffer, sampleDelayed } from "./playback";
 import {
+  applyDeparture,
+  createDepartureState,
+  departureStandFromOrientation,
+  type DepartureStand,
+  type DepartureState,
+} from "./departure";
+import { enforceGroundSeparation, type SeparationItem } from "./traffic";
+import { findShadowHexes, type DedupeEntry } from "./dedupe";
+import {
   TILT_FACTOR,
   airportOffset,
   fitRectForFeatures,
@@ -145,6 +154,7 @@ import {
   ORBIT_TILT_STEP,
   applyAzimuthDelta,
   applyTiltDelta,
+  effectiveOrbit,
   isDefaultOrbit,
   orbitFromDrag,
   panDeltaOrbit,
@@ -174,6 +184,12 @@ interface Track {
   // aceleracion y giro estimados, correccion que decae, detenido
   // anclado). Todos los consumidores muestrean con sampleTrack.
   motion: MotionState;
+  // Fase 19: muestra renderizada PROPIA del track (sampleTrack
+  // escribe aca: muestreo + maniobra de pushback de departure.ts) y
+  // el estado de esa maniobra. La separacion en tierra (traffic.ts)
+  // ajusta render.x/y en los pases visuales antes de dibujar.
+  render: MotionSample;
+  departure: DepartureState;
   data: SourcedAircraft;
   // Copia scratch de data con el rumbo y la altitud SUAVIZADOS del
   // frame ya escritos: los pases de dibujo leen de aca sin asignar
@@ -440,25 +456,97 @@ export default function App() {
   // mapa ni cancele el seguimiento.
   const panPendingRef = useRef({ dx: 0, dy: 0, moved: false });
   const tracksRef = useRef<Map<string, Track>>(new Map());
-  // Fase 13: muestra del modelo de movimiento, objeto unico reutilizado
-  // por todos los consumidores (snapshot GL, pase 2D, seguir, picking):
-  // se lee y se copia en el acto, nunca se guarda entre aviones.
-  const motionScratchRef = useRef<MotionSample>(createMotionSample());
   // Fase 15: fuente unica de estado renderizado. En tiempo real,
   // el predictor de motion.ts; con retraso, la interpolacion del
-  // buffer en el reloj corrido (playback.ts). Los dos devuelven la
-  // misma MotionSample scratch: ningun consumidor cambia.
+  // buffer en el reloj corrido (playback.ts).
+  // Fase 19: la muestra vive EN el track (t.render): sobre el
+  // muestreo corre el post-proceso de salida de puerta
+  // (departure.ts: pushback sintetizado si el feed no lo trae), y
+  // los pases visuales ajustan t.render con la separacion minima en
+  // tierra (traffic.ts) antes de dibujar. Cada consumidor lee la
+  // muestra de un track por vez, como antes con el scratch unico.
   const sampleTrack = (t: Track, now: number): MotionSample => {
+    const out = t.render;
     if (timeModeRef.current === "retraso") {
       const pb = playbackRef.current!;
       const fixes = pb.fixesFor(t.data.hex);
       if (!fixes) {
-        motionScratchRef.current.valid = false;
-        return motionScratchRef.current;
+        out.valid = false;
+        out.pushback = false;
+        return out;
       }
-      return sampleDelayed(fixes, pb.renderTimeMs(now), motionScratchRef.current);
+      sampleDelayed(fixes, pb.renderTimeMs(now), out);
+    } else {
+      motionSample(t.motion, now, out);
     }
-    return motionSample(t.motion, now, motionScratchRef.current);
+    // Contexto de stand solo cuando la muestra esta detenida y la
+    // maniobra no esta ya armada (el armado persiste en el estado).
+    let ctx: DepartureStand | null = null;
+    if (out.valid && out.stopped && t.departure.phase !== "armed") {
+      ctx = standContextNear(out.x, out.y);
+    }
+    applyDeparture(t.departure, out, ctx, now);
+    return out;
+  };
+  // Fase 19: el stand (punto + orientacion derivada + punto de
+  // taxilane) mas cercano a una posicion de la escena, a menos de
+  // 30 m: es el contexto con el que se arma la maniobra de pushback.
+  // Vale para los dos modos: en tiempo real coincide con la
+  // ocupacion del vivo y con retraso sale de la posicion corrida
+  // (la ocupacion del vivo es de AHORA, no del instante corrido).
+  const standContextNear = (x: number, y: number): DepartureStand | null => {
+    let bestD = 30;
+    let best: DepartureStand | null = null;
+    for (const ap of sceneAirportsRef.current) {
+      const list = liveMapRef.current[ap.icao]?.stands?.list ?? [];
+      if (!list.length) continue;
+      const orientations = orientationTableFor(ap);
+      for (const s of list) {
+        const sx = s.x + ap.offset[0];
+        const sy = s.y + ap.offset[1];
+        const d = Math.hypot(sx - x, sy - y);
+        if (d > bestD) continue;
+        const o = orientations.get(standPointKey(sx, sy));
+        if (!o) continue;
+        bestD = d;
+        best = departureStandFromOrientation(o);
+      }
+    }
+    return best;
+  };
+  // Fase 19: pasada de separacion minima en tierra (traffic.ts)
+  // sobre las muestras ya calculadas de todos los tracks: retiene a
+  // los seguidores en las colas para que los modelos dibujados
+  // (escalados) no se superpongan. Los items y su orden se reusan
+  // entre pasadas (pool), sin asignaciones por frame.
+  const sepItemsRef = useRef<SeparationItem[]>([]);
+  const sepTracksRef = useRef<Track[]>([]);
+  const applySeparationPass = (): void => {
+    const items = sepItemsRef.current;
+    const owners = sepTracksRef.current;
+    items.length = 0;
+    owners.length = 0;
+    for (const t of tracksRef.current.values()) {
+      const smp = t.render;
+      if (!smp.valid || !smp.ground) continue;
+      items.push({
+        x: smp.x,
+        y: smp.y,
+        headingDeg: smp.headingDeg,
+        speedMs: smp.speedMs,
+        ground: true,
+        parked: t.departure.phase === "armed",
+        pushback: smp.pushback,
+        lengthM: aircraftSize(t.data.type, t.data.category).length,
+      });
+      owners.push(t);
+    }
+    if (items.length < 2) return;
+    enforceGroundSeparation(items, aircraftSizeFactorRef.current);
+    for (let i = 0; i < items.length; i++) {
+      owners[i].render.x = items[i].x;
+      owners[i].render.y = items[i].y;
+    }
   };
   const selectedRef = useRef<string | null>(null);
   const followRef = useRef(false);
@@ -574,8 +662,10 @@ export default function App() {
   }, [menuHidden]);
 
   // Fase 5 (WebGL): la vista inclinada la dibuja el renderer 3D
-  // (GlView) cuando esta disponible; cenital y TV siguen en el motor
-  // 2D. Fase 11: la Regional inclinada tambien es WebGL (dos placas).
+  // (GlView) cuando esta disponible; la TV sigue en el motor 2D.
+  // Fase 11: la Regional inclinada tambien es WebGL (dos placas).
+  // Fase 20: la cenital tambien es WebGL (misma escena desde arriba);
+  // el 2D queda para Motor clasico, TV y fallback.
   // glActiveRef decide por frame quien dibuja y que anclas se usan
   // para picking y coleccion.
   // Fase 6: el selector Motor manda: "2d" ni monta GlView; "auto"/"gl"
@@ -615,9 +705,11 @@ export default function App() {
   // via el bridge) y una copia en estado React solo para pintar la
   // brujula, sincronizada con throttle durante los gestos y al instante
   // en acciones discretas (botones, teclas, reset). NO se persiste:
-  // cambiar de escena o de vista (inclinada/cenital) vuelve al default
-  // (norte arriba, factor 0,55), que es la vista clasica de siempre. El
-  // motor 2D ignora la orbita por completo.
+  // cambiar de ESCENA vuelve al default (norte arriba, factor 0,55),
+  // que es la vista clasica de siempre. El motor 2D ignora la orbita
+  // por completo. Fase 20: la cenital WebGL tambien la ignora (usa la
+  // sintetica), pero no la resetea: sobrevive al viaje de ida y vuelta
+  // entre vistas (ver onTiltChange).
   const orbitRef = useRef<OrbitState>({ ...DEFAULT_ORBIT });
   const [orbitUi, setOrbitUi] = useState<OrbitState>({ ...DEFAULT_ORBIT });
   const orbitSyncRef = useRef(0);
@@ -680,12 +772,18 @@ export default function App() {
     const delayed = timeModeRef.current === "retraso";
     const snapDt = Math.min(0.5, (now - snapRef.current.at) / 1000);
     snapRef.current.at = now;
+    // Fase 19: primero se muestrean TODOS los tracks (la muestra
+    // queda en t.render, con la maniobra de pushback aplicada) y se
+    // corre la pasada de separacion en tierra; el llenado del pool
+    // lee esas muestras ya ajustadas.
+    for (const t of tracksRef.current.values()) sampleTrack(t, now);
+    applySeparationPass();
     for (const t of tracksRef.current.values()) {
       const a = t.data;
       // Fase 13: posicion, rumbo y altitud del modelo predictivo
       // (el renderer GL sigue aplicando su suavizado de rumbo y el
       // anclaje de estacionados sobre esta salida).
-      const smp = sampleTrack(t, now);
+      const smp = t.render;
       // Fase 15: con retraso un avion puede todavia no haber
       // aparecido en el reloj corrido (o ya haber expirado): no
       // entra al snapshot.
@@ -695,7 +793,7 @@ export default function App() {
         s = {
           hex: a.hex, callsign: null, reg: null, type: null, category: null,
           x: 0, y: 0, headingDeg: null, altFt: null, ground: true,
-          vertRate: null, speedKt: null,
+          vertRate: null, speedKt: null, pushback: false,
         };
         pool.byHex.set(a.hex, s);
       }
@@ -714,7 +812,10 @@ export default function App() {
       s.vertRate = delayed ? smp.vertRateFpm : a.vertRate;
       s.remembered = !!a.remembered;
       s.speedKt = delayed ? Math.round(smp.speedMs / KT_TO_MS) : a.speedKt;
-      if (INK) snapToTaxi(s, snapDt);
+      // Fase 19: en pushback el renderer no ancla al stand y el
+      // remolcador queda enganchado (vehicles.ts).
+      s.pushback = smp.pushback;
+      if (INK && !s.pushback) snapToTaxi(s, snapDt);
       out.push(s);
       seenHex.add(a.hex);
     }
@@ -827,6 +928,10 @@ export default function App() {
       // Fase 9: la orbita vive en App (ref de sesion); el renderer la
       // sanea al leerla, asi que aca alcanza con entregarla tal cual.
       getOrbit: () => orbitRef.current,
+      // Fase 20: la cenital en WebGL se entera por aca (vista cenital
+      // = tilt en false): el renderer pasa su camara a la vertical
+      // norte-arriba y apaga el shadow map.
+      getTopDown: () => !tiltRef.current,
       onFrame: (frameMs: number) => frameTickRef.current(frameMs),
       pick: null,
       getPerfStats: null,
@@ -1300,7 +1405,42 @@ export default function App() {
         } else {
           const motion = createMotionState();
           motionOnFix(motion, fix, now);
-          map.set(a.hex, { motion, data: a, drawData: { ...a } });
+          map.set(a.hex, {
+            motion,
+            render: createMotionSample(),
+            departure: createDepartureState(),
+            data: a,
+            drawData: { ...a },
+          });
+        }
+      }
+      // Fase 19: supresion de duplicados del feed (dedupe.ts): el
+      // mismo avion puede venir con su hex real y una sombra
+      // TIS-B/MLAT con otro codigo; si sus fixes coinciden en los
+      // ultimos snapshots, la sombra se descarta (track y buffer)
+      // y no se dibuja dos veces, en ninguno de los dos modos.
+      {
+        const entries: DedupeEntry[] = [];
+        for (const t of map.values()) {
+          // Un recordado quieto junto a su vecino no es una sombra.
+          if (t.data.remembered) continue;
+          const fixes = pb.fixesFor(t.data.hex);
+          if (!fixes || fixes.length < 2) continue;
+          entries.push({
+            hex: t.data.hex,
+            srcType: t.data.srcType ?? null,
+            callsign: t.data.callsign,
+            reg: t.data.reg,
+            fixes,
+          });
+        }
+        if (entries.length > 1) {
+          const shadows = findShadowHexes(entries);
+          for (const hex of shadows) {
+            map.delete(hex);
+            pb.forget(hex);
+            seen.delete(hex);
+          }
         }
       }
       if (timeModeRef.current === "retraso") {
@@ -1930,13 +2070,18 @@ export default function App() {
         }
       }
       const delayed2d = timeModeRef.current === "retraso";
+      // Fase 19: muestreo completo de los tracks y pasada de
+      // separacion en tierra ANTES de dibujar: el loop de abajo lee
+      // t.render ya ajustado (con pushback y retenciones aplicadas).
+      for (const t of tracksRef.current.values()) sampleTrack(t, now);
+      applySeparationPass();
       for (const t of tracksRef.current.values()) {
         const a = t.data;
         if (q && !(a.callsign || "").toUpperCase().includes(q) && !(a.reg || "").toUpperCase().includes(q) && !(a.type || "").toUpperCase().includes(q)) continue;
         // Fase 13: posicion, rumbo y altitud salen del modelo
         // predictivo (motion.ts). drawData es la copia scratch del
         // track con esos dos campos ya suavizados para este frame.
-        const smp = sampleTrack(t, now);
+        const smp = t.render;
         // Fase 15: con retraso, fuera del reloj corrido no se dibuja.
         if (!smp.valid) continue;
         let x = smp.x;
@@ -1953,7 +2098,14 @@ export default function App() {
         // rumbo de la puerta (suavizado frame a frame hacia el
         // objetivo), no con el rumbo ADS-B: ver standOrientation.ts.
         if (aGround) {
-          const target = standHeadingSceneByHex.get(a.hex) ?? null;
+          // Fase 19: en pushback no hay rumbo de puerta ni anclaje
+          // al stand: la muestra ya retrocede sobre su eje con el
+          // rumbo del stand, y el punto reportado manda como tren de
+          // morro (la rama sin stand de parkedAnchorTransform).
+          const target = smp.pushback
+            ? null
+            : standHeadingSceneByHex.get(a.hex) ?? null;
+          if (smp.pushback) dd.track = smp.headingDeg ?? dd.track;
           if (target != null) {
             const prevH = parkedHeadingRef.current.get(a.hex);
             const rendered =
@@ -1981,7 +2133,7 @@ export default function App() {
               ground: true,
               lengthM: aircraftSize(a.type, a.category).length,
               sizeF: aircraftSizeFactorRef.current,
-              stand: standSceneByHex.get(a.hex) ?? null,
+              stand: smp.pushback ? null : standSceneByHex.get(a.hex) ?? null,
             });
             x = pt.x;
             y = pt.y;
@@ -2149,7 +2301,9 @@ export default function App() {
       }
       // Arranque de orbita: solo con el renderer WebGL activo (en 2D
       // estos mismos gestos conservan su significado: pan y click).
-      if (tracker.activeCount === 1 && glActiveRef.current && (e.altKey || e.button === 2)) {
+      // Fase 20: y solo en la INCLINADA: la cenital es norte arriba
+      // fija, la orbita libre no existe ahi (el arrastre panea).
+      if (tracker.activeCount === 1 && glActiveRef.current && tiltRef.current && (e.altKey || e.button === 2)) {
         orbitPointerId = e.pointerId;
       }
       canvas.classList.add("dragging");
@@ -2182,7 +2336,10 @@ export default function App() {
             // Con WebGL el pan sigue la proyeccion real de la camara:
             // con la orbita en default es la misma cuenta de siempre;
             // girada, el mapa acompana al dedo en la direccion vista.
-            const d = panDeltaOrbit(p.dx, p.dy, v, orbitRef.current);
+            // Fase 20: en cenital la camara es la sintetica (factor 1,
+            // norte arriba): la cuenta usa la orbita EFECTIVA, no la
+            // del usuario, o el pan saldria con la velocidad inclinada.
+            const d = panDeltaOrbit(p.dx, p.dy, v, effectiveOrbit(orbitRef.current, !tiltRef.current));
             v.cx -= d.dx;
             v.cy -= d.dy;
           } else {
@@ -2204,11 +2361,15 @@ export default function App() {
           // pinza es la de siempre y el twist se ignora.
           const W = window.innerWidth, H = window.innerHeight;
           const factor = g.prevDist > 0 ? g.nextDist / g.prevDist : 1;
-          const zoomed = zoomAtPointOrbit(v, orbitRef.current, g.prevMid.x, g.prevMid.y, factor, W, H);
-          const d = panDeltaOrbit(g.nextMid.x - g.prevMid.x, g.nextMid.y - g.prevMid.y, zoomed, orbitRef.current);
+          // Fase 20: zoom y pan de la pinza con la orbita efectiva
+          // (cenital = sintetica); el twist sigue siendo solo de la
+          // inclinada (en cenital no hay acimut que girar).
+          const camOrbit = effectiveOrbit(orbitRef.current, !tiltRef.current);
+          const zoomed = zoomAtPointOrbit(v, camOrbit, g.prevMid.x, g.prevMid.y, factor, W, H);
+          const d = panDeltaOrbit(g.nextMid.x - g.prevMid.x, g.nextMid.y - g.prevMid.y, zoomed, camOrbit);
           applyView({ cx: zoomed.cx - d.dx, cy: zoomed.cy - d.dy, scale: zoomed.scale });
           const twist = twistDeltaDeg(g.prevAngleDeg, g.nextAngleDeg);
-          if (twist !== 0) applyOrbit(applyAzimuthDelta(orbitRef.current, twist));
+          if (twist !== 0 && tiltRef.current) applyOrbit(applyAzimuthDelta(orbitRef.current, twist));
         } else {
           applyView(
             pinchView(v, g.prevMid, g.prevDist, g.nextMid, g.nextDist, window.innerWidth, window.innerHeight)
@@ -2233,7 +2394,7 @@ export default function App() {
       if (tap.doubleTap) {
         if (glActiveRef.current) {
           applyView(
-            zoomAtPointOrbit(viewRef.current, orbitRef.current, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
+            zoomAtPointOrbit(viewRef.current, effectiveOrbit(orbitRef.current, !tiltRef.current), tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
           );
         } else {
           applyView(
@@ -2316,7 +2477,8 @@ export default function App() {
       if (glActiveRef.current) {
         // Zoom anclado con la proyeccion de la camara libre (con la
         // orbita en default coincide con la cuenta clasica de abajo).
-        const nv = zoomAtPointOrbit(v, orbitRef.current, e.clientX, e.clientY, factor, W, H);
+        // Fase 20: en cenital, con la orbita efectiva (sintetica).
+        const nv = zoomAtPointOrbit(v, effectiveOrbit(orbitRef.current, !tiltRef.current), e.clientX, e.clientY, factor, W, H);
         v.cx = nv.cx;
         v.cy = nv.cy;
         v.scale = nv.scale;
@@ -2384,14 +2546,15 @@ export default function App() {
         }
       } else if (e.key === "m" || e.key === "M") {
         setMenuHidden((h) => toggleMenuHidden(h));
-      } else if (glActiveRef.current && (e.key === "r" || e.key === "R")) {
+      } else if (glActiveRef.current && tiltRef.current && (e.key === "r" || e.key === "R")) {
         // Fase 9: R restablece la orientacion de la camara libre
         // (acimut 0, inclinacion clasica). Solo con WebGL activo: en
         // 2D la orbita no existe y la tecla no hace nada.
+        // Fase 20: en cenital tampoco (no hay orbita que restablecer).
         resetOrbitView();
-      } else if (glActiveRef.current && (e.key === "q" || e.key === "Q")) {
+      } else if (glActiveRef.current && tiltRef.current && (e.key === "q" || e.key === "Q")) {
         applyOrbit(rotateOrbitStep(orbitRef.current, -1), true);
-      } else if (glActiveRef.current && (e.key === "e" || e.key === "E")) {
+      } else if (glActiveRef.current && tiltRef.current && (e.key === "e" || e.key === "E")) {
         applyOrbit(rotateOrbitStep(orbitRef.current, 1), true);
       }
     };
@@ -2416,12 +2579,14 @@ export default function App() {
     if (v !== REGIONAL) setFocus(v);
   };
 
-  // Fase 9: alternar inclinada/cenital tambien restablece la orbita
-  // (la cenital es 2D norte arriba; al volver a la inclinada se arranca
-  // de la vista clasica y se gira de nuevo si se quiere).
+  // Fase 9: alternar inclinada/cenital restablecia la orbita (la
+  // cenital era 2D norte arriba y al volver se arrancaba de la vista
+  // clasica). Fase 20: la cenital WebGL IGNORA la orbita (camara
+  // sintetica norte arriba) pero no la borra: la orbita del usuario
+  // queda en su ref y vuelve a mandar, intacta, al regresar a la
+  // inclinada. Cambiar de ESCENA si sigue restableciendo (onSceneChange).
   const onTiltChange = (t: boolean) => {
     setTilt(t);
-    resetOrbitView();
   };
 
   // Fase 7: botones flotantes + / - (visibles en pantallas tactiles,
@@ -2430,7 +2595,7 @@ export default function App() {
   const zoomStep = (factor: number) => {
     const W = window.innerWidth, H = window.innerHeight;
     const nv = glActiveRef.current
-      ? zoomAtPointOrbit(viewRef.current, orbitRef.current, W / 2, H / 2, factor, W, H)
+      ? zoomAtPointOrbit(viewRef.current, effectiveOrbit(orbitRef.current, !tiltRef.current), W / 2, H / 2, factor, W, H)
       : zoomAtPoint(viewRef.current, W / 2, H / 2, factor, W, H);
     const v = viewRef.current;
     v.cx = nv.cx;
@@ -2490,7 +2655,7 @@ export default function App() {
           <button onClick={() => zoomStep(1 / 1.35)} aria-label="Alejar">−</button>
         </div>
       )}
-      {!INK && !tvMode && glEnabled && glStatus === "ready" && (
+      {!INK && !tvMode && tilt && glEnabled && glStatus === "ready" && (
         <div className="orbit-tools" role="group" aria-label="Cámara 3D">
           <div className="orbit-col">
             <button onClick={() => applyOrbit(applyTiltDelta(orbitRef.current, ORBIT_TILT_STEP), true)} aria-label="Cámara más cenital" title="Cámara más cenital">▲</button>
@@ -2564,7 +2729,7 @@ export default function App() {
             <div className="row"><span>Triángulos</span><b>{perfStats?.triangles ?? "-"}</b></div>
             <div className="row"><span>Texturas en GPU</span><b>{perfStats?.textures ?? "-"}</b></div>
             <div className="row"><span>Geometrías en GPU</span><b>{perfStats?.geometries ?? "-"}</b></div>
-            <div className="row"><span>Puntos de luz dibujados</span><b>{perfStats?.lightPointsDrawn != null ? perfStats.lightPointsDrawn.toLocaleString() : "-"}</b></div>
+            <div className="row"><span>Luces dibujadas (puntos + luminarias)</span><b>{perfStats?.lightPointsDrawn != null ? perfStats.lightPointsDrawn.toLocaleString() : "-"}</b></div>
             <div className="row"><span>Aviones actualizados</span><b>{perfStats?.aircraftUpdated != null ? `${perfStats.aircraftUpdated} de ${perfStats.aircraftTotal}` : "-"}</b></div>
             {formatServerHealth(serverHealth) && (
               <div className="row"><span>Servidor</span><b>{formatServerHealth(serverHealth)}</b></div>
@@ -2590,6 +2755,12 @@ export default function App() {
           )}
           {tilt && glStatus === "failed" && (
             <p className="sub" style={{ margin: "0 0 6px" }}>WebGL no disponible en este navegador: inclinada en 2D clásico.</p>
+          )}
+          {!tilt && glStatus === "ready" && motor !== "2d" && (
+            <p className="sub" style={{ margin: "0 0 6px" }}>Cenital en 3D (WebGL): la misma escena desde arriba, norte arriba y sin sombras; los techos, los modelos y las luminarias son los de la inclinada{scene === REGIONAL ? ", en los dos aeropuertos a la vez" : ""}. La cámara libre es solo de la inclinada: tu órbita queda guardada y vuelve al regresar.</p>
+          )}
+          {!tilt && glStatus === "failed" && (
+            <p className="sub" style={{ margin: "0 0 6px" }}>WebGL no disponible en este navegador: cenital en 2D clásico.</p>
           )}
           <select value={mode} onChange={(e) => setMode(e.target.value as "auto" | "dia" | "noche")} aria-label="Modo dia/noche">
             <option value="auto">Automático ({night ? "noche" : "día"} en {focusCfg?.iata ?? ""})</option>

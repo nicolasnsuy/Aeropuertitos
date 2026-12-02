@@ -18,6 +18,12 @@ export interface LiveAircraft {
   vertRate: number | null;
   squawk: string | null;
   seenSec: number | null;
+  // Fase 19: tipo de fuente del registro en el feed (campo "type"
+  // de readsb: adsb_icao, mlat, tisb_icao, tisb_trackfile...). Lo
+  // usa la supresion de duplicados del cliente (dedupe.ts): el
+  // mismo avion puede venir dos veces, su hex real y una sombra
+  // TIS-B/MLAT (a veces con el hex prefijado con "~").
+  srcType: string | null;
 }
 
 export interface AtisState extends ParsedAtis {
@@ -116,6 +122,7 @@ export class AirportPoller {
                 vertRate: typeof a.baro_rate === "number" ? a.baro_rate : null,
                 squawk: a.squawk ?? null,
                 seenSec: typeof a.seen === "number" ? a.seen : null,
+                srcType: typeof a.type === "string" ? a.type : null,
               };
             });
           this.adsb.at = Date.now();

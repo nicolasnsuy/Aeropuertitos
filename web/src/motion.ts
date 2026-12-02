@@ -158,6 +158,12 @@ export interface MotionSample {
   // servicio, logica de estacionados, ficha) con la misma forma.
   ground: boolean;
   vertRateFpm: number | null;
+  // Fase 19: la maniobra de pushback (departure.ts, post-proceso de
+  // la muestra en la capa de tracks) marca la muestra mientras el
+  // avion sale marcha atras de la puerta: los consumidores no
+  // anclan al stand y el remolcador queda enganchado. Los
+  // muestreadores (motion/playback) no la tocan: nace en false.
+  pushback: boolean;
 }
 
 export function createMotionState(): MotionState {
@@ -181,6 +187,7 @@ export function createMotionSample(): MotionSample {
   return {
     valid: false, x: 0, y: 0, headingDeg: null, altFt: null,
     speedMs: 0, stopped: false, ground: true, vertRateFpm: null,
+    pushback: false,
   };
 }
 

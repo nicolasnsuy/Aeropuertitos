@@ -50,6 +50,10 @@ export interface LiveAircraft {
   stand?: string | null;
   // Recordado por el server: ya no transmite (Fase 22).
   remembered?: boolean;
+  // Fase 19: tipo de fuente del feed (adsb_icao, mlat, tisb_*...),
+  // para la supresion de duplicados (dedupe.ts). Opcional: feeds o
+  // respuestas viejas sin el campo siguen cargando.
+  srcType?: string | null;
 }
 
 export interface ParkedAircraft {

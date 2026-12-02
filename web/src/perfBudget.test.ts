@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyRelief,
+  effectiveShadowMapSize,
   effectiveTierParams,
   initialAutoPerf,
   initialAutoTier,
@@ -241,5 +242,19 @@ describe("perfOverlayEnabled", () => {
     expect(perfOverlayEnabled("?perf=0")).toBe(false);
     expect(perfOverlayEnabled("")).toBe(false);
     expect(perfOverlayEnabled("?otra=1")).toBe(false);
+  });
+});
+
+describe("effectiveShadowMapSize (Fase 20: sin sombras en cenital)", () => {
+  it("en cenital el shadow map es 0 sea cual sea el escalon", () => {
+    for (const size of [512, 1024, 2048, 4096]) {
+      expect(effectiveShadowMapSize(size, true)).toBe(0);
+    }
+  });
+
+  it("en inclinada manda el escalon, incluido el 0 de Baja", () => {
+    expect(effectiveShadowMapSize(4096, false)).toBe(4096);
+    expect(effectiveShadowMapSize(2048, false)).toBe(2048);
+    expect(effectiveShadowMapSize(0, false)).toBe(0);
   });
 });
