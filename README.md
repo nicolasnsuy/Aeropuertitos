@@ -552,6 +552,51 @@ El panel muestra "Detalle de rendimiento" (desplegable junto a la fila Rendimien
 
 Los fps y tiempos de frame reales en la Pi y en el iPad: no hay navegador ni acceso a la red cerrada de Nico en este entorno. Todo lo de arriba son presupuestos en código, auditoría y tests; la medición en hardware real la hace Nico con el readout nuevo tras redesplegar en Coolify.
 
+## Fase 13 (hecha): movimiento suave con predicción
+
+Idea de Nico (2026-12-01): "tenemos dos puntos y el avión está acelerando o frenando: podemos predecir el siguiente y ajustar". Hasta la 12.2 el cliente no interpolaba de verdad: la fórmula entre el fix previo y el actual usaba los tiempos de llegada del poll, así que el avión quedaba clavado en el último fix y saltaba al siguiente cada 5 s (velocidad a escalones, tirones en la carrera de despegue y en la frenada, rumbos que saltaban por update). La Fase 13 lo reemplaza por un modelo de movimiento por avión en `web/src/motion.ts`, puro y testeado, que consumen los dos motores a través de la capa compartida de tracks en `App.tsx` (posiciones 2D y GL, anclas, cámara seguidora, etiquetas, tarjeta al click y la lógica de estacionado de las Fases 10.1/12.1 leen el mismo estado suavizado; el snap a stand y la orientación derivada siguen mandando cuando el avión está detenido y matcheado).
+
+### El modelo
+
+- **Estado por avión**: último fix (posición, altitud, flags) más estimaciones filtradas: velocidad (vector), aceleración a lo largo de la trayectoria y velocidad de giro. Sin asignaciones por frame: el estado y la muestra de salida son objetos reusados.
+- **Velocidad medida**: manda la reportada por ADS-B (gs + track) cuando es sana; se contrasta con la velocidad del segmento entre fixes y, si discrepan salvajemente, manda la posición. Los conflictos quieto/movimiento se resuelven con umbrales inequívocos (un segmento > 12 m/s le gana a un gs en 0; un gs disparado con posiciones quietas pierde contra la posición). El servidor ya pasaba gs, track y vertical rate (verificado en `pollers.ts` y en vivo): no hubo cambio de servidor ni de la cadencia de poll (5 s).
+- **Predicción**: desde el último fix se integra en subpasos de ≤ 0,5 s: la velocidad rota con la velocidad de giro estimada y crece/decrece con la aceleración a lo largo (estimada del cambio de módulo de la velocidad entre fixes, pasabajos 0,5 por fix). Aceleración y giro decaen al extrapolar (tau 8 s y 20 s, por encima del intervalo de poll para no recortar dentro del propio intervalo) y la extrapolación se congela a los **14 s** del último fix (horizonte); después sostiene el estado y el manejo de datos viejos existente toma el relevo. La velocidad nunca es negativa: al frenar en tierra la integración se detiene en cero.
+- **Corrección sin saltos**: al llegar un fix, la simulación se reinicia en el fix y la diferencia con lo que el usuario estaba viendo queda como offset (posición, altitud y rumbo) que decae exponencial: tau 1,25 s en posición/altitud y 0,6 s en rumbo (un error de rumbo se absorbe sin salto visible y el rumbo no queda atrasado un intervalo entero en giros sostenidos). Si el fix nuevo está a más de **1.200 m** de lo predicho (teletransporte o fix fantasma), se reinicia sin fundido.
+- **Detenido**: con velocidad medida < 0,9 m/s en tierra (y reporte confiable o dos lecturas lentas seguidas) el avión queda anclado y se dibuja perfectamente quieto: el jitter GPS de ±15 m no se traslada. Reanuda si pasa a aire, si la velocidad reportada supera 1,6 m/s o si sale del radio del ancla (22 m) moviéndose de verdad; un desplazamiento fuera del radio solo re-ancla si persiste dos fixes seguidos en dirección consistente (el jitter no lo logra; un remolque sin gs sí, deslizando).
+- **Vertical**: la altitud se predice con la vertical rate reportada (filtrada, pasabajos 0,35), con banda muerta de ±1,4 ft/s (el ruido barométrico en vuelo nivelado no hace cabecear el modelo 3D) y tope de ±55 ft/s.
+
+### Constantes (en `MOTION`, `web/src/motion.ts`)
+
+| Constante | Valor | Sentido |
+|---|---|---|
+| ACCEL_MAX_GROUND_MS2 | 3,6 m/s² | tope de aceleración/frenada en tierra (despegue y frenada rondan 3-3,5) |
+| ACCEL_MAX_AIR_MS2 | 1,5 m/s² | en crucero el empuje apenas cambia la velocidad |
+| TURN_MAX_GROUND_DEG_S | 2,5 °/s | giro en rodaje |
+| TURN_MAX_AIR_DEG_S | 3,2 °/s | ~giro estándar (3 °/s) |
+| ACCEL_TAU_S / TURN_TAU_S | 8 s / 20 s | decaimiento de aceleración y giro al extrapolar |
+| HORIZON_S | 14 s | la predicción se congela pasado este tiempo sin fixes |
+| CORRECT_TAU_S / HEADING_TAU_S | 1,25 s / 0,6 s | decaimiento de la corrección de posición/altitud y de rumbo |
+| STOP_SPEED_MS / RESUME_SPEED_MS | 0,9 / 1,6 m/s | banda de detenido y de reanudación (~1,75 kt / ~3,1 kt) |
+| RESUME_DIST_M | 22 m | radio del ancla de detenido |
+| REINIT_DIST_M | 1.200 m | sobre esto, un fix nuevo reinicia sin fundido |
+| VERT_DEADBAND_FPS / VERT_MAX_FPS | 1,4 / 55 ft/s | banda muerta y tope verticales |
+
+### Tests: modelo nuevo vs interpolación vieja
+
+20 tests nuevos en `web/src/motion.test.ts` (457 en total: 35 de servidor + 422 de web; antes 437) con trayectorias sintéticas de verdad conocida y fixes cada 5 s, incluyendo la comparación contra la fórmula vieja replicada tal cual sobre las mismas entradas (error RMS de posición):
+
+| Caso | Modelo nuevo | Algoritmo viejo |
+|---|---|---|
+| Carrera de despegue (a = 3 m/s² desde reposo) | RMS 9,8 m, máx 34,6 m | RMS 156,3 m, máx 403,5 m |
+| Giro sostenido (120 m/s, 3 °/s) | RMS 14,2 m, máx 72,4 m; error de rumbo < 8° | RMS 341,2 m, máx 586,4 m |
+| Recto y nivelado (130 m/s) | ~0 m (exacto) | RMS 377,7 m |
+
+Además: frenada de 70 m/s a 0 termina detenida dentro de la banda sin arrastrarse (rango < 1,5 m tras parar), jitter de ±15 m en puerta se dibuja quieto (desviación < 0,5 m), un desacuerdo de 100 m entre predicción y fix se absorbe sin ningún salto de frame > 4 m a 60 fps, y entradas adversarias (fix teletransportado a 5 km, gs alternando 0/999 kt, gs clavada en 0 con movimiento real, tracks que saltan 180°) respetan topes y horizonte sin NaN. Sin cambios visuales ni de servidor en esta fase.
+
+### No verificable desde el entorno de desarrollo
+
+La sensación real del movimiento en la Pi y el iPad (suavidad percibida en despegues, frenadas y rodajes): no hay navegador ni acceso a la red cerrada de Nico en este entorno. El modelo está verificado contra trayectorias sintéticas con verdad conocida y contra el algoritmo anterior; la confirmación visual es de Nico tras redesplegar en Coolify.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

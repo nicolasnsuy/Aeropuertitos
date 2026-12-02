@@ -4,6 +4,14 @@ import { airlineForCallsign } from "./airlines";
 import { buildAirfieldLights, lightDotOpacity, type AirfieldLight } from "./airfieldLights";
 import { parkedAnchorTransform } from "./parkedAnchor";
 import {
+  createMotionSample,
+  createMotionState,
+  motionOnFix,
+  motionSample,
+  type MotionSample,
+  type MotionState,
+} from "./motion";
+import {
   TILT_FACTOR,
   airportOffset,
   fitRectForFeatures,
@@ -141,11 +149,16 @@ const EMPTY_STANDS: StandInfo[] = [];
 
 
 interface Track {
-  prev: [number, number];
-  curr: [number, number];
-  prevAt: number;
-  currAt: number;
+  // Fase 13: el movimiento ya no es prev/curr interpolado lineal:
+  // es el estado del modelo predictivo de motion.ts (velocidad,
+  // aceleracion y giro estimados, correccion que decae, detenido
+  // anclado). Todos los consumidores muestrean con sampleTrack.
+  motion: MotionState;
   data: SourcedAircraft;
+  // Copia scratch de data con el rumbo y la altitud SUAVIZADOS del
+  // frame ya escritos: los pases de dibujo leen de aca sin asignar
+  // objetos por frame (se sincroniza con data en cada poll).
+  drawData: SourcedAircraft;
 }
 
 // Salida y puesta del sol (algoritmo NOAA simplificado), en minutos UTC.
@@ -369,6 +382,12 @@ export default function App() {
   // mapa ni cancele el seguimiento.
   const panPendingRef = useRef({ dx: 0, dy: 0, moved: false });
   const tracksRef = useRef<Map<string, Track>>(new Map());
+  // Fase 13: muestra del modelo de movimiento, objeto unico reutilizado
+  // por todos los consumidores (snapshot GL, pase 2D, seguir, picking):
+  // se lee y se copia en el acto, nunca se guarda entre aviones.
+  const motionScratchRef = useRef<MotionSample>(createMotionSample());
+  const sampleTrack = (t: Track, now: number): MotionSample =>
+    motionSample(t.motion, now, motionScratchRef.current);
   const selectedRef = useRef<string | null>(null);
   const followRef = useRef(false);
   const tvRef = useRef<{ hex: string | null; since: number }>({ hex: null, since: 0 });
@@ -558,7 +577,10 @@ export default function App() {
     const seenHex = new Set<string>();
     for (const t of tracksRef.current.values()) {
       const a = t.data;
-      const k = Math.min(1, Math.max(0, (now - t.prevAt) / Math.max(1, t.currAt - t.prevAt)));
+      // Fase 13: posicion, rumbo y altitud del modelo predictivo
+      // (el renderer GL sigue aplicando su suavizado de rumbo y el
+      // anclaje de estacionados sobre esta salida).
+      const smp = sampleTrack(t, now);
       let s = pool.byHex.get(a.hex);
       if (!s) {
         s = {
@@ -572,10 +594,10 @@ export default function App() {
       s.reg = a.reg;
       s.type = a.type;
       s.category = a.category;
-      s.x = t.prev[0] + (t.curr[0] - t.prev[0]) * k;
-      s.y = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
-      s.headingDeg = a.track;
-      s.altFt = a.altFt;
+      s.x = smp.x;
+      s.y = smp.y;
+      s.headingDeg = smp.headingDeg ?? a.track;
+      s.altFt = smp.altFt ?? a.altFt;
       s.ground = a.ground;
       s.vertRate = a.vertRate;
       s.speedKt = a.speedKt;
@@ -1048,8 +1070,9 @@ export default function App() {
       } else {
         for (const t of tracksRef.current.values()) {
           const a = t.data;
-          const [gx, gy] = worldToScreen(t.curr[0], t.curr[1], view, W, H);
-          const raise = view.tilt ? altitudeRaisePx(a.altFt, a.ground) : 0;
+          const smp = sampleTrack(t, nowMs);
+          const [gx, gy] = worldToScreen(smp.x, smp.y, view, W, H);
+          const raise = view.tilt ? altitudeRaisePx(smp.altFt ?? a.altFt, a.ground) : 0;
           consider(a, gx, gy - raise);
         }
       }
@@ -1091,15 +1114,23 @@ export default function App() {
       for (const a of merged) {
         seen.add(a.hex);
         const pos = projectLatLon(a.lat, a.lon, origin.lat, origin.lon);
+        // Fase 13: el fix alimenta el modelo predictivo (motion.ts);
+        // la posicion renderizada sale de muestrear ese estado, no
+        // de interpolar entre los dos ultimos fixes.
+        const fix = {
+          x: pos[0], y: pos[1],
+          altFt: a.altFt, ground: a.ground,
+          gsKt: a.speedKt, trackDeg: a.track, vrFpm: a.vertRate,
+        };
         const t = map.get(a.hex);
         if (t) {
-          t.prev = t.curr;
-          t.prevAt = t.currAt;
-          t.curr = pos;
-          t.currAt = now;
+          motionOnFix(t.motion, fix, now);
           t.data = a;
+          Object.assign(t.drawData, a);
         } else {
-          map.set(a.hex, { prev: pos, curr: pos, prevAt: now, currAt: now, data: a });
+          const motion = createMotionState();
+          motionOnFix(motion, fix, now);
+          map.set(a.hex, { motion, data: a, drawData: { ...a } });
         }
       }
       for (const hex of [...map.keys()]) if (!seen.has(hex)) map.delete(hex);
@@ -1342,9 +1373,9 @@ export default function App() {
       if (followHex) {
         const t = tracksRef.current.get(followHex);
         if (t) {
-          const k = Math.min(1, Math.max(0, (now - t.prevAt) / Math.max(1, t.currAt - t.prevAt)));
-          view.cx = t.prev[0] + (t.curr[0] - t.prev[0]) * k;
-          view.cy = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
+          const smp = sampleTrack(t, now);
+          view.cx = smp.x;
+          view.cy = smp.y;
         }
       }
 
@@ -1630,7 +1661,7 @@ export default function App() {
       const q = searchRef.current.trim().toUpperCase();
       type DrawItem =
         | { kind: "building"; key: number; b: PrecompBuilding }
-        | { kind: "aircraft"; key: number; t: Track; x: number; y: number };
+        | { kind: "aircraft"; key: number; data: SourcedAircraft; x: number; y: number };
       const items: DrawItem[] = [];
       // Fase 6: el mapa de anclas se reutiliza entre frames (clear en
       // vez de asignar uno nuevo por frame).
@@ -1659,14 +1690,19 @@ export default function App() {
       for (const t of tracksRef.current.values()) {
         const a = t.data;
         if (q && !(a.callsign || "").toUpperCase().includes(q) && !(a.reg || "").toUpperCase().includes(q) && !(a.type || "").toUpperCase().includes(q)) continue;
-        const k = Math.min(1, Math.max(0, (now - t.prevAt) / Math.max(1, t.currAt - t.prevAt)));
-        let x = t.prev[0] + (t.curr[0] - t.prev[0]) * k;
-        let y = t.prev[1] + (t.curr[1] - t.prev[1]) * k;
+        // Fase 13: posicion, rumbo y altitud salen del modelo
+        // predictivo (motion.ts). drawData es la copia scratch del
+        // track con esos dos campos ya suavizados para este frame.
+        const smp = sampleTrack(t, now);
+        let x = smp.x;
+        let y = smp.y;
+        const dd = t.drawData;
+        dd.track = smp.headingDeg ?? a.track;
+        dd.altFt = smp.altFt ?? a.altFt;
         // Fase 12.1: rumbo DIBUJADO de los estacionados. Si el avion
         // ocupa un stand con orientacion derivada, se dibuja con el
         // rumbo de la puerta (suavizado frame a frame hacia el
         // objetivo), no con el rumbo ADS-B: ver standOrientation.ts.
-        let drawT = t;
         if (a.ground) {
           const target = standHeadingSceneByHex.get(a.hex) ?? null;
           if (target != null) {
@@ -1674,9 +1710,7 @@ export default function App() {
             const rendered =
               prevH == null ? target : prevH + angleDeltaDeg(prevH, target) * 0.18;
             parkedHeadingRef.current.set(a.hex, rendered);
-            if (a.track == null || Math.abs(angleDeltaDeg(a.track, rendered)) > 0.01) {
-              drawT = { ...t, data: { ...a, track: rendered } };
-            }
+            dd.track = rendered;
             // Anclaje por tren de morro (parkedAnchor.ts): la silueta
             // deja de centrarse en el punto reportado y el morro ya no
             // se mete en la terminal.
@@ -1694,7 +1728,7 @@ export default function App() {
             if (parkedHeadingRef.current.has(a.hex)) parkedHeadingRef.current.delete(a.hex);
             const pt = parkedAnchorTransform({
               x, y,
-              headingDeg: a.track,
+              headingDeg: dd.track,
               ground: true,
               lengthM: aircraftSize(a.type, a.category).length,
               sizeF: aircraftSizeFactorRef.current,
@@ -1705,10 +1739,10 @@ export default function App() {
           }
         }
         const [gx, gy] = toScreen(x, y);
-        const raise = view.tilt ? altitudeRaisePx(a.altFt, a.ground) : 0;
+        const raise = view.tilt ? altitudeRaisePx(dd.altFt, a.ground) : 0;
         if (gx < -90 || gy - raise < -90 || gx > W + 90 || gy - raise > H + 90) continue;
         anchors.set(a.hex, [gx, gy - raise]);
-        items.push({ kind: "aircraft", key: aircraftSortKey(gy, raise), t: drawT, x, y });
+        items.push({ kind: "aircraft", key: aircraftSortKey(gy, raise), data: dd, x, y });
       }
       anchorsRef.current = anchors;
 
@@ -1740,7 +1774,7 @@ export default function App() {
           try { drawBuildingExtruded(ctx, item.b, toScreen, view, pal, isNight); } catch { /* idem */ }
           continue;
         }
-        const a = item.t.data;
+        const a = item.data;
         const isSel = selectedRef.current === a.hex;
         let anchor: [number, number] | null = null;
         // Fase 12: de noche, charco de luz de plataforma bajo cada
@@ -1976,8 +2010,10 @@ export default function App() {
         }
       }
       if (!best) {
+        const nowTap = performance.now();
         for (const t of tracksRef.current.values()) {
-          const [sx, sy] = worldToScreen(t.curr[0], t.curr[1], v, W, H);
+          const smp = sampleTrack(t, nowTap);
+          const [sx, sy] = worldToScreen(smp.x, smp.y, v, W, H);
           const dist = Math.hypot(sx - tap.x, sy - tap.y);
           if (dist < bestDist) { bestDist = dist; best = t.data.hex; }
         }
@@ -1997,9 +2033,10 @@ export default function App() {
         if (best) {
           const t = tracksRef.current.get(best);
           if (t) {
+            const smp = sampleTrack(t, performance.now());
             let bd = Infinity;
             for (const ap of sceneAirportsRef.current) {
-              const dd = Math.hypot(t.curr[0] - ap.offset[0], t.curr[1] - ap.offset[1]);
+              const dd = Math.hypot(smp.x - ap.offset[0], smp.y - ap.offset[1]);
               if (dd < bd) { bd = dd; bestAp = ap.icao; }
             }
           }
