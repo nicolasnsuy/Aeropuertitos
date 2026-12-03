@@ -13,6 +13,9 @@ export const BACKOFF_MAX_MS = 600_000;
 // Si el turno queda mas lejos que esto, el host se saltea (se prueba
 // el otro) en vez de esperar.
 export const GATE_SKIP_MS = 4_000;
+// Retry-After se respeta entero hasta un dia: adsb.lol corta por cupo
+// diario y pide esperar horas (Fase 30).
+export const RETRY_AFTER_MAX_MS = 24 * 3_600_000;
 
 export class HostGate {
   private next = new Map<string, number>();
@@ -37,7 +40,7 @@ export class HostGate {
     const prev = this.backoff.get(host);
     const b = prev ? Math.min(BACKOFF_MAX_MS, prev * 2) : BACKOFF_MIN_MS;
     this.backoff.set(host, b);
-    const wait = retryAfterSec && retryAfterSec > 0 ? Math.min(BACKOFF_MAX_MS, retryAfterSec * 1000) : b;
+    const wait = retryAfterSec && retryAfterSec > 0 ? Math.min(RETRY_AFTER_MAX_MS, retryAfterSec * 1000) : b;
     this.next.set(host, Math.max(this.next.get(host) ?? 0, this.now() + wait));
     return wait;
   }
@@ -48,6 +51,41 @@ export class HostGate {
 }
 
 export const adsbGate = new HostGate();
+
+// Cupo de pedidos en 24 h moviles (Fase 30). adsb.lol permite ~500 por dia
+// y por IP sin clave; pasado eso contesta 429 hasta el dia siguiente. Con
+// un pedido cada 10 s el cupo se iba en una hora. adsb.lol queda como
+// respaldo de adsb.fi y nunca pasa de su presupuesto.
+export class DailyBudget {
+  private times: number[] = [];
+  constructor(readonly limit: number, private now: () => number = Date.now) {}
+
+  private prune(): void {
+    const cut = this.now() - 24 * 3_600_000;
+    while (this.times.length && this.times[0] <= cut) this.times.shift();
+  }
+
+  left(): number {
+    this.prune();
+    return Math.max(0, this.limit - this.times.length);
+  }
+
+  // Gasta un pedido si queda cupo.
+  take(): boolean {
+    if (this.left() <= 0) return false;
+    this.times.push(this.now());
+    return true;
+  }
+}
+
+// ADSBLOL_DAILY: presupuesto diario (450 sin clave; con clave ad hoc ~950,
+// de feeder ~7000). ADSBLOL_KEY va en el header x-api-key.
+export function adsbLolDaily(raw: string | undefined): number {
+  const n = Math.floor(Number(raw));
+  return Number.isFinite(n) && n > 0 ? n : 450;
+}
+export const adsbLolBudget = new DailyBudget(adsbLolDaily(process.env.ADSBLOL_DAILY));
+export const ADSBLOL_KEY = process.env.ADSBLOL_KEY?.trim() || null;
 
 export class HttpError extends Error {
   constructor(public status: number, public retryAfterSec: number | null) {

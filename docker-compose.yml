@@ -10,6 +10,10 @@ services:
       - PORT=8080
       - DATA_DIR=/data
       - ADSB_POLL_SEC=10
+      # adsb.lol es el respaldo de adsb.fi: sin clave, ~500 pedidos por dia
+      # e IP. Con una clave gratis (https://www.adsb.lol/mmb) subi el cupo.
+      # - ADSBLOL_KEY=
+      # - ADSBLOL_DAILY=450
       # Opcional: clave de FlightAware AeroAPI para info de vuelo extra.
       # Sin esto la app anda igual, con los datos de ADS-B.
       # - AEROAPI_KEY=

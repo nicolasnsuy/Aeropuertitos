@@ -21,6 +21,9 @@ export interface GeoFeature {
   // Fase 20: base de una parte de edificio (m) y via de tren elevada.
   minHeight?: number;
   bridge?: boolean;
+  // Fase 30: feature inventada por los scripts ("house": casas de barrio
+  // donde OSM no las tiene; ver scripts/derive-houses.mjs).
+  derived?: string;
 }
 
 export interface Geometry {

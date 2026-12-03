@@ -30,7 +30,10 @@ const parkedByIcao = new Map<string, ParkedState>();
 // se pide a nadie. Asi no pasamos el limite de adsb.fi / adsb.lol.
 const ADSB_IDLE_MS = 120_000;
 let focus: { icao: string; at: number } | null = null;
-const isFocus = (icao: string) => !!focus && focus.icao === icao && Date.now() - focus.at < ADSB_IDLE_MS;
+// ADSB_OFF=1: no pide ADS-B nunca (desarrollo en la misma red que el deploy,
+// que comparte la IP y el limite de las APIs).
+const ADSB_OFF = process.env.ADSB_OFF === "1";
+const isFocus = (icao: string) => !ADSB_OFF && !!focus && focus.icao === icao && Date.now() - focus.at < ADSB_IDLE_MS;
 
 const pollers = new Map<string, AirportPoller>();
 for (const cfg of AIRPORTS) {

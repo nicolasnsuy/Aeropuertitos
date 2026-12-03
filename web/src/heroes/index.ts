@@ -2,7 +2,7 @@
 import type { GeoFeature } from "../types";
 import { ccw, Frame, HeroKit, inside, signedArea, type P2 } from "./kit";
 import {
-  archTerminal, concourse, curvedTerminal, elevatedRoad, roadViaduct, garage, hangar, mainTerminal, metroStation, railViaduct, simpleTower, terminalDomes, towerFromParts,
+  archTerminal, concourse, curvedTerminal, elevatedRoad, houses, isHouse, roadViaduct, garage, hangar, mainTerminal, metroStation, railViaduct, simpleTower, terminalDomes, towerFromParts,
 } from "./models";
 
 const CONCOURSE_H = 13;
@@ -86,6 +86,18 @@ export function buildHeroes(features: GeoFeature[]): { kit: HeroKit; replaced: S
     } catch {
       kit.solid.length = before[0];
       kit.glass.length = before[1];
+    }
+  }
+
+  // Casas de barrio (Fase 30): todas juntas, una malla.
+  const homes = features.filter(isHouse);
+  if (homes.length) {
+    const before = kit.solid.length;
+    try {
+      houses(kit, homes);
+      for (const f of homes) replaced.add(f);
+    } catch {
+      kit.solid.length = before;
     }
   }
 

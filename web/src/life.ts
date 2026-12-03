@@ -22,6 +22,8 @@ export interface LifePlan { trees: Tree[]; cars: ParkedCar[]; masts: Mast[]; lan
 const CELL = 3;
 const FOREST_STEP = 13;
 const ROADSIDE_STEP = 18;
+// Fase 30: paso de los arboles de calle de barrio.
+const MINOR_STREET_STEP = 16;
 const RUNWAY_CLEAR_M = 250;
 const CAR_PITCH = 2.6;
 const CAR_FILL = 0.62;
@@ -157,6 +159,10 @@ export function planLife(features: GeoFeature[]): LifePlan {
     if (f.kind === "road" && (f.width ?? 0) >= 10) {
       const off = (f.width ?? 10) / 2 + 7;
       edge(f.path, [off, -off], ROADSIDE_STEP, 0.5);
+    } else if (f.kind === "road" && (f.width ?? 0) < 8) {
+      // Calle de barrio (Fase 30): arboles de vereda y de jardin, ralos.
+      const off = (f.width ?? 6) / 2 + 3.5;
+      edge(f.path, [off, -off, off + 14, -off - 14], MINOR_STREET_STEP, 0.45);
     } else if (f.kind === "parking" && f.polygon) {
       edge([...f.path, f.path[0]], [6, -6], 13, 0.7);
     }
@@ -200,6 +206,8 @@ export function planLife(features: GeoFeature[]): LifePlan {
   for (const f of features) {
     const service = f.kind === "service";
     if ((!service && f.kind !== "road") || f.path.length < 2 || !f.path.some(inExt)) continue;
+    // Las calles de barrio (Fase 30) no llevan transito: serian cientos de carriles.
+    if (!service && (f.width ?? 8) < 8) continue;
     const cum = cumOf(f.path), len = cum[cum.length - 1];
     if (len < 120) continue;
     if (service && !stands.some((s) => f.path.some((p) => Math.hypot(p[0] - s[0], p[1] - s[1]) < SERVICE_NEAR_STAND_M))) continue;

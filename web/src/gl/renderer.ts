@@ -175,6 +175,7 @@ import {
 } from "./facadeTexture";
 import { collectBuildingGeos, mergeBuildingGeos } from "./buildingGeos";
 import { buildHeroes, heroKind } from "../heroes";
+import { isHouse } from "../heroes/models";
 import { HeroKit } from "../heroes/kit";
 import { inkRoof } from "../heroes/roofs";
 import { JetBridgeLayer } from "./jetBridgeLayer";
@@ -1041,7 +1042,8 @@ export class GlRenderer {
     this.disposePlates(sceneChanged);
     // Edificios: modo por escena segun el combinado (ver plates.ts).
     const flat =
-      buildingsMode(data.reduce((n, p) => n + p.buildings.length, 0)) === "flat";
+      // Fase 30: las casas de barrio van en su propia malla barata y no cuentan.
+      buildingsMode(data.reduce((n, p) => n + p.buildings.filter((b) => !isHouse(b.feature)).length, 0)) === "flat";
     this.plates = data.map((d) => {
       const plate = this.buildPlate(d, night, texMax, data.length, flat);
       const c = carry.get(d.icao);

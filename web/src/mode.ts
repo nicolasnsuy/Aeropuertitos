@@ -9,6 +9,14 @@ export const INK = params !== null;
 // Vista reproducible: ?demo=1&view=<preset>&t=day|night.
 export const DEMO = params?.get("demo") === "1";
 export const DEMO_TIME: "dia" | "noche" = params?.get("t") === "night" ? "noche" : "dia";
+// Fase 30: ?t=day|night fija dia o noche tambien fuera del demo.
+export const TIME_FORCE: "dia" | "noche" | null = params?.get("t") === "night" ? "noche" : params?.get("t") === "day" ? "dia" : null;
+// ?a=ICAO abre ese aeropuerto (Fase 30).
+export const AIRPORT_FORCE: string | null = params?.get("a")?.toUpperCase() ?? null;
+// ?v=x,y,escala abre esa vista exacta (metros locales del aeropuerto, px/m).
+const vParts = params?.get("v")?.split(",").map(Number) ?? [];
+export const VIEW_FORCE: { cx: number; cy: number; scale: number } | null =
+  vParts.length === 3 && vParts.every(Number.isFinite) && vParts[2] > 0 ? { cx: vParts[0], cy: vParts[1], scale: vParts[2] } : null;
 
 // Sorpresas de IAD forzadas para mirarlas (Fase 26): ?huevo=transbordador|zorro.
 export const EGG_FORCE = params?.get("huevo") ?? null;
