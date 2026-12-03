@@ -182,6 +182,8 @@ function emit(kind, tags, nodeIds, opts = {}) {
     polygon: opts.polygon ?? closed,
   };
   if (opts.height !== undefined) f.height = opts.height;
+  // Fase 28: vias elevadas (el viaducto de salidas de Dulles).
+  if (opts.bridge) f.bridge = true;
   features.push(f);
 }
 
@@ -326,7 +328,7 @@ for (const w of ways) {
     if (!pts.some((p) => Math.abs(p[0]) <= NEAR_X && Math.abs(p[1]) <= NEAR_Y)) continue;
   }
   emittedWays.add(w.id);
-  emit("road", w.tags, w.nodes, { polygon: false, width: ROAD_WIDTH[hw] });
+  emit("road", w.tags, w.nodes, { polygon: false, width: ROAD_WIDTH[hw], bridge: !!w.tags.bridge && w.tags.bridge !== "no" });
 }
 
 // 6) Agua

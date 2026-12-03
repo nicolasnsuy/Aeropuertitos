@@ -71,6 +71,46 @@ export function mainTerminal(k: HeroKit, path: P2[]) {
   }
 }
 
+// ---------- terminal de Carrasco (Montevideo) ----------
+// Un solo techo largo que se arquea a lo largo del edificio, mas alto en el
+// medio, con voladizos en las puntas y a los costados; abajo, vidrio de
+// piso a techo sobre una base baja (Fase 28).
+export const ARCH_LOW_M = 11;
+export const ARCH_HIGH_M = 23;
+
+export function archTerminal(k: HeroKit, path: P2[]): void {
+  const ring = ccw(path);
+  const { f, len, wid } = frameOf(ring);
+  const over = 10, side = 7, T = 1.2;
+  const s0 = -over, s1 = len + over;
+  const z = (s: number) => ARCH_LOW_M + (ARCH_HIGH_M - ARCH_LOW_M) * Math.sin(Math.PI * Math.min(1, Math.max(0, (s - s0) / (s1 - s0))));
+  const p = (s: number, t: number, h: number): P3 => [...f.at(s, t), h];
+
+  k.prism(ring, 0, 4.5, C.base);
+  // Vidrio de la base al techo: cada lado sube hasta la curva en sus puntas.
+  ring.forEach((a, i) => {
+    const b = ring[(i + 1) % ring.length];
+    k.glassEdge(a, b, 4.5, z(f.to(a)[0]) - T, z(f.to(b)[0]) - T);
+  });
+
+  const N = 36;
+  const t0 = -side, t1 = wid + side;
+  for (let i = 0; i < N; i++) {
+    const sa = s0 + ((s1 - s0) * i) / N, sb = s0 + ((s1 - s0) * (i + 1)) / N;
+    const za = z(sa), zb = z(sb);
+    k.quad(p(sa, t0, za), p(sb, t0, zb), p(sb, t1, zb), p(sa, t1, za), C.roof);
+    k.quad(p(sa, t1, za - T), p(sb, t1, zb - T), p(sb, t0, zb - T), p(sa, t0, za - T), C.concrete);
+    k.quad(p(sa, t0, za - T), p(sb, t0, zb - T), p(sb, t0, zb), p(sa, t0, za), C.fascia);
+    k.quad(p(sb, t1, zb - T), p(sa, t1, za - T), p(sa, t1, za), p(sb, t1, zb), C.fascia);
+    // Nervio claro cada tres paños, como las juntas del techo real.
+    if (i % 3 === 0) k.quad(p(sa - 0.4, t0, za + 0.06), p(sa + 0.4, t0, za + 0.06), p(sa + 0.4, t1, za + 0.06), p(sa - 0.4, t1, za + 0.06), C.white);
+  }
+  k.quad(p(s0, t1, z(s0) - T), p(s0, t0, z(s0) - T), p(s0, t0, z(s0)), p(s0, t1, z(s0)), C.fascia);
+  k.quad(p(s1, t0, z(s1) - T), p(s1, t1, z(s1) - T), p(s1, t1, z(s1)), p(s1, t0, z(s1)), C.fascia);
+  // Columnas finas bajo los voladizos de las puntas.
+  for (const s of [s0 + 3, s1 - 3]) for (const t of [wid * 0.2, wid * 0.5, wid * 0.8]) k.cyl(...f.at(s, t), 0, z(s) - T, 0.5, 0.4, C.white, 8);
+}
+
 // ---------- concourses ----------
 // Planta baja de servicio, piso de salas vidriado, cornisa y lucernario
 // corrido sobre el eje.
@@ -304,6 +344,63 @@ export function simpleTower(k: HeroKit, path: P2[], h: number) {
   k.cyl(cx, cy, h - 5, 3.6, r * 0.9, r * 1.02, C.deepGlass, 8);
   k.cyl(cx, cy, h - 1.4, 1.2, r * 1.1, r * 1.1, C.white, 8);
   k.cyl(cx, cy, h - 0.2, 6, 0.15, 0.08, C.dark, 6);
+}
+
+// ---------- viaductos de calle (Fase 28) ----------
+// Tramos de calle con bridge=yes en OSM: el de salidas frente a la terminal
+// de Dulles y los pasos sobre la autopista. El tablero sube por rampas en las
+// puntas; los autos de life.ts usan la misma altura.
+export const ROAD_DECK_M = 6.5;
+const ROAD_TOP = "#9a9ea8";
+const RAMP_M = 45;
+export const MIN_BRIDGE_M = 20;
+
+export function roadDeckZ(d: number, len: number): number {
+  const r = Math.min(RAMP_M, len / 3);
+  const q = Math.min(1, Math.max(0, Math.min(d, len - d) / r));
+  return 1.2 + (ROAD_DECK_M - 1.2) * q * q * (3 - 2 * q);
+}
+
+// La llegada va a nivel aunque OSM la marque como puente: corre debajo de
+// la de salidas, como en Dulles.
+export const elevatedRoad = (f: GeoFeature) =>
+  !!f.bridge && (f.kind === "road" || f.kind === "service") && !/arrivals|llegadas|arribos/i.test(f.name ?? "");
+
+export function roadViaduct(k: HeroKit, path: P2[], width: number): void {
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]));
+  const len = cum[cum.length - 1];
+  if (len < MIN_BRIDGE_M) return;
+  const half = width / 2 + 0.6, T = 0.9;
+  let col = 14;
+  for (let i = 0; i + 1 < path.length; i++) {
+    const [a, b] = [path[i], path[i + 1]];
+    const l = cum[i + 1] - cum[i];
+    if (l < 0.3) continue;
+    const ux = (b[0] - a[0]) / l, uy = (b[1] - a[1]) / l, nx = -uy, ny = ux;
+    const n = Math.max(1, Math.ceil(l / 10));
+    for (let j = 0; j < n; j++) {
+      const d0 = cum[i] + (l * j) / n, d1 = cum[i] + (l * (j + 1)) / n;
+      const p0: P2 = [a[0] + ux * (d0 - cum[i]), a[1] + uy * (d0 - cum[i])];
+      const p1: P2 = [a[0] + ux * (d1 - cum[i]), a[1] + uy * (d1 - cum[i])];
+      const z0 = roadDeckZ(d0, len), z1 = roadDeckZ(d1, len);
+      const at = (p: P2, s: number, z: number): P3 => [p[0] + nx * s, p[1] + ny * s, z];
+      k.quad(at(p0, -half, z0), at(p1, -half, z1), at(p1, half, z1), at(p0, half, z0), ROAD_TOP);
+      k.quad(at(p0, half, z0 - T), at(p1, half, z1 - T), at(p1, -half, z1 - T), at(p0, -half, z0 - T), C.base);
+      for (const s of [-half, half]) {
+        const out = s > 0 ? 1 : -1;
+        const lo0 = at(p0, s, z0 - T), lo1 = at(p1, s, z1 - T), hi0 = at(p0, s, z0 + 0.9), hi1 = at(p1, s, z1 + 0.9);
+        if (out > 0) k.quad(lo1, lo0, hi0, hi1, C.fascia);
+        else k.quad(lo0, lo1, hi1, hi0, C.fascia);
+      }
+    }
+    for (; col < l; col += 24) {
+      const d = cum[i] + col;
+      const z = roadDeckZ(d, len);
+      if (z > 3) k.box(a[0] + ux * col, a[1] + uy * col, 0, 1.6, width * 0.6, z - T, Math.atan2(uy, ux), C.concrete);
+    }
+    col -= l;
+  }
 }
 
 // ---------- tren ----------

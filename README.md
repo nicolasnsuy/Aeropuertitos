@@ -1177,6 +1177,22 @@ Argentinas (ARG), GOL (GLO), Azul (AZU), Air Europa (AEA) y Paranair
 - BOG y MVD de día y de cerca: se vieron de noche y con el aeropuerto entero.
 - 56 carriles de camiones de servicio de IAD cruzan calles de rodaje (es lo que hay en OSM); no se tocaron.
 
+## Fase 28: puestos, edificios y rendimiento
+
+- **Aviones en su marca:** cada puesto mide cuánto lugar libre hay delante de la marca de parada hasta el primer edificio (`room`, hasta 40 m; ahora cuentan también los hangares). Si el morro de un avión grande no entra, se corre hacia atrás lo que falte, con 1,5 m de luz (`parkedAnchor.ts`). En IAD eran 8 puestos y en BOG 1 donde un widebody metía la trompa en el edificio.
+- **Puestos remotos:** sin edificio a menos de 60 m, la trompa va a la punta de la línea de guía más lejos del rodaje (por donde entra el avión), en vez de "hacia el edificio más cercano".
+- **Carrasco (MVD):** la terminal tiene su propio modelo: un techo largo que se arquea a lo largo (11 a 23 m), con voladizos y vidrio de piso a techo (`archTerminal`). Las terminales de carga ("carga"/"cargo") pasan a ser galpones comunes en vez de salas vidriadas. BOG sigue con el modelo de concourse: el polígono de El Dorado es muy irregular para un modelo propio. MVD no tiene torre en OSM.
+- **Concourse E de IAD:** OSM lo trae como edificio sin plataforma alrededor, así que quedaba sobre el pasto. `derivedAprons.ts` agrega una plataforma derivada a toda sala de embarque sin plataforma a ningún lado (solo le pasa al E).
+- **Envergadura:** la punta raked se ubicaba por fuera del ala; el B787-9 se dibujaba con 70,5 m en vez de 60. Hay un test que arma B789, B78X, A320 y B738 y mide la envergadura dibujada contra la real.
+- **Viaductos de calle:** `fetch-geometry.mjs` ahora guarda `bridge` en calles y caminos de servicio. Se volvió a bajar la geometría de KIAD (67 tramos de puente; rodajes 290 → 282). Los tramos elevados se dibujan con tablero, baranda y columnas, y los autos suben por las rampas (`roadDeckZ`). La calle de llegadas queda a nivel aunque OSM la marque como puente. Por los rodajes nuevos, la auditoría de luminarias de IAD bajó a 7.093.
+- **Rendimiento:** en la vista de campo de día se dibujaban 2.461 draws por cuadro. Un tercio eran sprites de luces apagados (opacidad 0); ahora no se dibujan. Y de muy lejos (largo en pantalla menor a 40 px, sale sobre 50 px) cada avión es una sola malla con color por vértice en vez de 9 a 13 mallas. Quedan 935 draws en la misma vista.
+
+### No verificado
+
+- Cuadros por segundo reales: el panel del navegador donde se probó está oculto y no da números confiables. Se midieron draws, no fps.
+- El viaducto de salidas de IAD queda bajo el voladizo del techo de la terminal y casi no se ve.
+- iPad.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

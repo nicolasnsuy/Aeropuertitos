@@ -70,6 +70,7 @@ import {
   toggleMenuHidden,
   MOBILE_BREAKPOINT_PX,
 } from "./prefs";
+import { deriveMissingAprons } from "./derivedAprons";
 import { DOUBLE_TAP_ZOOM_FACTOR, GestureTracker, clampScale } from "./gestures";
 import { DEFAULT_ORBIT, panDeltaOrbit, zoomAtPointOrbit } from "./gl/cameraOrbit";
 import {
@@ -816,7 +817,8 @@ export default function App() {
       if (!geoMap[icao]) {
         fetch(`/api/geometry/${icao}`)
           .then((r) => (r.ok ? r.json() : null))
-          .then((g) => { if (g) setGeoMap((m) => ({ ...m, [icao]: g })); })
+          // Fase 28: plataformas que OSM no trae (Concourse E de IAD).
+          .then((g) => { if (g) setGeoMap((m) => ({ ...m, [icao]: { ...g, features: deriveMissingAprons(g.features) } })); })
           .catch(() => {});
       }
       // La FAA solo publica EEUU (prefijo K): afuera ni se pide, sin 404.

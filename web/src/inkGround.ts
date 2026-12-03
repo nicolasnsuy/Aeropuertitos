@@ -310,8 +310,21 @@ export function drawInkHolds(g: InkGround, features: GeoFeature[]) {
 
 // ---------- puestos ----------
 
-export interface StandBox { corners: [Pt, Pt, Pt, Pt]; mid: Pt; nose: Pt; ux: number; uy: number; half: number }
+// room: metros libres delante de la marca hasta el primer edificio (tope
+// ROOM_MAX_M). El renderer lo usa para que el morro de un avion grande no
+// entre al edificio (Fase 28).
+export interface StandBox { corners: [Pt, Pt, Pt, Pt]; mid: Pt; nose: Pt; ux: number; uy: number; half: number; room: number }
 const boxCache = new WeakMap<GeoFeature[], StandBox[]>();
+export const ROOM_MAX_M = 40;
+// Sin edificio a esta distancia el puesto es remoto: la trompa mira lejos
+// del rodaje, por donde entra el avion (Fase 28).
+const REMOTE_GAP_M = 60;
+
+const segDist = (p: Pt, a: Pt, b: Pt) => {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+};
 
 // Caja del puesto: a lo largo de la linea de guia, con la trompa del lado
 // del edificio mas cercano y el ancho que dejan libre los vecinos.
@@ -319,13 +332,26 @@ export function standBoxes(all: GeoFeature[]): StandBox[] {
   const hit = boxCache.get(all);
   if (hit) return hit;
   const stands = all.filter((f) => f.kind === "parking_position" && f.path.length >= 2);
-  const walls = all.filter((f) => f.polygon && f.path.length >= 3 && (f.kind === "terminal" || f.kind === "building"));
+  const walls = all.filter((f) => f.polygon && f.path.length >= 3 && (f.kind === "terminal" || f.kind === "building" || f.kind === "hangar"))
+    .map((w) => {
+      const xs = w.path.map((p) => p[0]), ys = w.path.map((p) => p[1]);
+      return { path: w.path, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
+    });
+  const taxi = all.filter((f) => f.kind === "taxiway" && !f.polygon && f.path.length >= 2);
   const mids = stands.map((f) => f.path[Math.floor(f.path.length / 2)]);
   const out: StandBox[] = [];
+  const nearWalls = (p: Pt, r: number) => walls.filter((w) =>
+    p[0] > w.box[0] - r && p[0] < w.box[2] + r && p[1] > w.box[1] - r && p[1] < w.box[3] + r);
+  const taxiGap = (p: Pt) => taxi.reduce((d, f) =>
+    Math.min(d, f.path.reduce((e, q, i) => (i ? Math.min(e, segDist(p, f.path[i - 1], q)) : e), Infinity)), Infinity);
   stands.forEach((f, n) => {
-    const gap = (p: Pt) => walls.reduce((d, w) => Math.min(d, distToPolygon(p, w.path)), Infinity);
+    const gap = (p: Pt) => nearWalls(p, 400).reduce((d, w) => Math.min(d, distToPolygon(p, w.path)), Infinity);
     let path = f.path;
-    if (gap(path[0]) < gap(path[path.length - 1])) path = [...path].reverse();
+    const g0 = gap(path[0]), g1 = gap(path[path.length - 1]);
+    if (Math.min(g0, g1) > REMOTE_GAP_M) {
+      // Remoto: la trompa es la punta mas lejos del rodaje.
+      if (taxiGap(path[0]) > taxiGap(path[path.length - 1])) path = [...path].reverse();
+    } else if (g0 < g1) path = [...path].reverse();
     const nose = path[path.length - 1], prev = path[path.length - 2];
     const l = Math.hypot(nose[0] - prev[0], nose[1] - prev[1]);
     if (l < 1) return;
@@ -339,7 +365,13 @@ export function standBoxes(all: GeoFeature[]): StandBox[] {
     const at = (along: number, side: number): Pt =>
       [nose[0] + ux * along - uy * side, nose[1] + uy * along + ux * side];
     const back = -Math.max(26, Math.min(52, half * 2.2));
-    out.push({ corners: [at(4, half), at(4, -half), at(back, -half), at(back, half)], mid: mids[n], nose, ux, uy, half });
+    const ahead = nearWalls(nose, ROOM_MAX_M);
+    let room = ROOM_MAX_M;
+    for (let d = 0; d < ROOM_MAX_M && ahead.length; d += 0.5) {
+      const p = at(d, 0);
+      if (ahead.some((w) => pointInPolygon(p[0], p[1], w.path))) { room = d; break; }
+    }
+    out.push({ corners: [at(4, half), at(4, -half), at(back, -half), at(back, half)], mid: mids[n], nose, ux, uy, half, room });
   });
   boxCache.set(all, out);
   return out;
