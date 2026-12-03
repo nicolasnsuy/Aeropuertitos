@@ -3,6 +3,7 @@ import { DEMO, DEMO_TIME, DEMO_VIEW, demoLive } from "./mode";
 import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData } from "./types";
 import { airlineForCallsign } from "./airlines";
 import { buildAirfieldLights } from "./airfieldLights";
+import { lightingProfileFor } from "./lightingProfiles";
 import { rememberedAircraft } from "./parked";
 import LabelOverlay from "./LabelOverlay";
 import Panel from "./ui/Panel";
@@ -821,8 +822,10 @@ export default function App() {
       if (!(icao in nasrMap)) {
         fetch(`/geometry/${icao}-nasr.json`)
           .then((r) => (r.ok ? r.json() : null))
-          .then((n) => setNasrMap((m) => ({ ...m, [icao]: n })))
-          .catch(() => setNasrMap((m) => ({ ...m, [icao]: null })));
+          // Sin archivo NASR (la FAA solo publica EEUU): el perfil de
+          // iluminacion declarado en lightingProfiles.ts, si lo hay.
+          .then((n) => setNasrMap((m) => ({ ...m, [icao]: n ?? lightingProfileFor(icao) })))
+          .catch(() => setNasrMap((m) => ({ ...m, [icao]: lightingProfileFor(icao) })));
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

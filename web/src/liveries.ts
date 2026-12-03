@@ -150,6 +150,21 @@ const SPECS: Record<string, { name?: string; type: string; spec: LiverySpec }> =
   WIF: { type: "AT76", spec: spec({ tailPrimary: "#00685e", tailSecondary: "#ffffff", tailMotif: "two-tone", cheatline: "#00685e", titles: "#00685e", titlesText: "Widerøe" }) },
   AVA: { type: "B788", spec: spec({ tailPrimary: "#e4002b", tailSecondary: "#ffffff", tailMotif: "two-tone", engine: "#dfe5ea", winglet: "#e4002b", titles: "#e4002b", titlesText: "avianca" }) },
   CMP: { type: "B38M", spec: spec({ tailPrimary: "#0057a8", tailSecondary: "#9fc3e8", tailMotif: "globe", engine: "#dfe5ea", titles: "#0057a8", titlesText: "Copa Airlines" }) },
+  // Aerolineas de los hubs SKBO/SUMU (rama aeropuertos-bog-mvd),
+  // estilizadas con la misma vara que las de IAD/DCA.
+  LAN: { type: "A320", spec: spec({ tailPrimary: "#1b0088", tailSecondary: "#ffffff", tailAccent: "#ed1650", tailMotif: "ribbon", engine: "#dfe5ea", titles: "#1b0088", titlesText: "LATAM" }) },
+  ARE: { type: "A320", spec: spec({ tailPrimary: "#1b0088", tailSecondary: "#ffffff", tailAccent: "#ed1650", tailMotif: "ribbon", engine: "#dfe5ea", titles: "#1b0088", titlesText: "LATAM" }) },
+  RPB: { type: "B738", spec: spec({ tailPrimary: "#5f259f", tailSecondary: "#f9b612", tailMotif: "mosaic", engine: "#dfe5ea", titles: "#5f259f", titlesText: "Wingo", titlesSize: "billboard" }) },
+  EFY: { type: "AT76", spec: spec({ tailPrimary: "#00a19a", tailSecondary: "#ffffff", tailMotif: "two-tone", engine: "#dfe5ea", titles: "#00726c", titlesText: "clic" }) },
+  NSE: { type: "AT76", spec: spec({ tailPrimary: "#f59c00", tailSecondary: "#003893", tailAccent: "#fcd116", tailMotif: "tri-band", engine: "#dfe5ea", titles: "#003893", titlesText: "SATENA" }) },
+  JEC: { type: "A20N", spec: spec({ tailPrimary: "#002856", tailSecondary: "#9fc3e8", tailMotif: "animal-field", engine: "#dfe5ea", titles: "#002856", titlesText: "JetSmart" }) },
+  JAT: { type: "A20N", spec: spec({ tailPrimary: "#002856", tailSecondary: "#9fc3e8", tailMotif: "animal-field", engine: "#dfe5ea", titles: "#002856", titlesText: "JetSmart" }) },
+  JES: { type: "A20N", spec: spec({ tailPrimary: "#002856", tailSecondary: "#9fc3e8", tailMotif: "animal-field", engine: "#dfe5ea", titles: "#002856", titlesText: "JetSmart" }) },
+  ARG: { type: "B738", spec: spec({ tailPrimary: "#75aadb", tailSecondary: "#ffffff", tailMotif: "waves", engine: "#dfe5ea", titles: "#4a7fb5", titlesText: "Aerolíneas Argentinas" }) },
+  GLO: { type: "B738", spec: spec({ tailPrimary: "#ff6600", tailSecondary: "#ffffff", tailMotif: "plain", engine: "#dfe5ea", winglet: "#ff6600", titles: "#ff6600", titlesText: "GOL", titlesSize: "billboard" }) },
+  AZU: { type: "A20N", spec: spec({ tailPrimary: "#00205b", tailSecondary: "#7ec3ea", tailAccent: "#f2c500", tailMotif: "mosaic", engine: "#dfe5ea", titles: "#00205b", titlesText: "Azul" }) },
+  AEA: { type: "B789", spec: spec({ tailPrimary: "#0067ac", tailSecondary: "#9fc3e8", tailMotif: "waves", engine: "#dfe5ea", titles: "#0067ac", titlesText: "AirEuropa" }) },
+  AZP: { type: "CRJ2", spec: spec({ belly: "#0a1e46", tailPrimary: "#0a1e46", tailSecondary: "#d22630", tailMotif: "two-tone", engine: "#dfe5ea", titles: "#0a1e46", titlesText: "Paranair" }) },
   AMX: { type: "B789", spec: spec({ tailPrimary: "#0b1e3a", tailSecondary: "#c8102e", tailMotif: "two-tone", engine: "#dfe5ea", titles: "#0b1e3a", titlesText: "Aeroméxico" }) },
   ACA: { type: "B789", spec: spec({ fuselageTop: "#eef0f2", tailPrimary: "#101418", tailSecondary: "#d22630", tailMotif: "maple", engine: "#d7dce1", titles: "#101418", titlesText: "AIR CANADA" }) },
   SAS: { type: "A21N", spec: spec({ fuselageTop: "#e8ebf0", tailPrimary: "#000f9f", tailSecondary: "#ffffff", tailMotif: "plain", engine: "#d7dce1", titles: "#000f9f", titlesText: "SAS" }) },
@@ -215,6 +230,8 @@ export const OPERATOR_BRANDS: Record<string, { brand: string; label: string }> =
   GJS: { brand: "UAL", label: "United Express · GoJet" },
   ASH: { brand: "UAL", label: "United Express · Mesa" },
   UCA: { brand: "UAL", label: "United Express · CommutAir" },
+  // Avianca Express: la regional de Avianca, pintada de Avianca.
+  AVR: { brand: "AVA", label: "Avianca Express" },
 };
 
 // La generica (Fase 10.1): ya no es blanca pelada. Cola pizarra y

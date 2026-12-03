@@ -14,4 +14,5 @@ Notas:
 
 - La app necesita salida a internet desde la Pi para consultar adsb.fi, atis.info y aviationweather.gov. El mapa en sí es geometría local (OpenStreetMap ya procesada y commiteada), así que el dibujo anda aunque un feed se caiga.
 - Para sumar un aeropuerto: agregar la entrada en `server/src/config/airports.ts`, correr `node scripts/fetch-geometry.mjs <ICAO>` y redeploy.
+- **Bogotá (SKBO) y Montevideo (SUMU)** viven por ahora en la rama `aeropuertos-bog-mvd`: para probarlos en la Pi hay que desplegar esa rama (en Coolify, cambiar la rama de la aplicación o crear una segunda aplicación apuntando a la rama), no main. No necesitan variables nuevas ni pasos extra: la geometría va commiteada en la rama y la iluminación sale de los perfiles declarados en `web/src/lightingProfiles.ts` (no hay NASR fuera de EEUU). El ATIS de ambos queda apagado por config (`atis: false`, atis.info no los cubre).
 - Sin base de datos. El único estado es la memoria de aviones estacionados: montá un volumen persistente en `/data` y definí `DATA_DIR=/data` (con `docker-compose.yml` ya viene hecho). Sin volumen la app anda igual, pero cada redeploy olvida los aviones recordados.

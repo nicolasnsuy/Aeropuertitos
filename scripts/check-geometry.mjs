@@ -81,7 +81,7 @@ export function taxiGaps(geo, graph) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   let failed = false;
-  for (const icao of ["KIAD", "KDCA"]) {
+  for (const icao of ["KIAD", "KDCA", "SKBO", "SUMU"]) {
     const dir = path.join(__dirname, "..", "web", "public", "geometry");
     const geo = JSON.parse(await readFile(path.join(dir, `${icao}.json`), "utf8"));
     const graph = JSON.parse(await readFile(path.join(dir, `${icao}-taxi.json`), "utf8"));

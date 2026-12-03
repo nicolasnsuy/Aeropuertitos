@@ -27,6 +27,8 @@ const AIRPORTS = {
   KIAD: { lat: 38.9531, lon: -77.4565 },
   KSFO: { lat: 37.6213, lon: -122.379 },
   KDCA: { lat: 38.8512, lon: -77.0402 },
+  SKBO: { lat: 4.7016, lon: -74.1469 },
+  SUMU: { lat: -34.8384, lon: -56.0308 },
 };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -142,6 +144,18 @@ function capPoints(pts) {
   return out;
 }
 
+// Recorte de seguridad para agua/landuse (los kinds con cap): las
+// relaciones de OSM traen miembros que se van a cientos de km (en SUMU,
+// la relacion del Rio de la Plata llega a 225 km del centro) y rompen
+// el control de datos (+-15 km) y la escala del suelo. Se descartan los
+// puntos fuera de +-14,5 km: la geometria cercana queda exacta y el
+// borde lejano se cierra con una cuerda fuera de cualquier vista util.
+// En KIAD/KDCA/SKBO es un no-op (maximo real: 11,5 km en SKBO).
+const CLIP_M = 14500;
+function clipToBox(pts) {
+  return pts.filter(([x, y]) => Math.abs(x) <= CLIP_M && Math.abs(y) <= CLIP_M);
+}
+
 const features = [];
 const emittedWays = new Set(); // una via se emite una sola vez (prioridad por orden de proceso)
 
@@ -155,7 +169,8 @@ function ptsOf(nodeIds) {
 }
 
 function emit(kind, tags, nodeIds, opts = {}) {
-  const pts = ptsOf(nodeIds);
+  let pts = ptsOf(nodeIds);
+  if (opts.cap) pts = clipToBox(pts);
   if (pts.length < 2) return;
   const closed = nodeIds.length > 2 && nodeIds[0] === nodeIds[nodeIds.length - 1];
   const f = {
@@ -201,6 +216,15 @@ for (const w of ways) {
 for (const rel of relations) {
   if (!rel.tags?.aeroway || !AERO_KINDS.includes(rel.tags.aeroway)) continue;
   const kind = rel.tags.aeroway;
+  // Relaciones de AREA de pista sin ref (SUMU: multipoligonos area:aeroway
+  // que dibujan el pavimento): sus miembros son el borde del area, no
+  // centerlines; emitirlos crea "pistas" fantasma sin ref y de cualquier
+  // largo. La pista real ya viene como way con ref. Una relacion de pista
+  // CON ref no se toca (puede ser la unica fuente de su centerline).
+  if (
+    kind === "runway" && !rel.tags.ref &&
+    (rel.tags.type === "multipolygon" || rel.tags["area:aeroway"] || rel.tags.area === "yes")
+  ) continue;
   emitRelation(rel.tags, rel, (tags, w) => {
     emittedWays.add(w.id);
     const closed = (w.nodes || []).length > 2 && w.nodes[0] === w.nodes[w.nodes.length - 1];
