@@ -34,21 +34,33 @@ export function buildTaxiIndex(features: GeoFeature[]): TaxiIndex {
   return index;
 }
 
-// Corrimiento (m) a sumar a la posicion reportada. Cero si no esta claro.
-export function taxiOffset(index: TaxiIndex, x: number, y: number, headingDeg: number): [number, number] {
+// Ajuste hacia el eje: corrimiento (m) a sumar a la posicion reportada,
+// rumbo del eje en el sentido de la marcha (Fase 31) y peso del ajuste
+// (1 completo, 0 nada). null si no esta claro.
+export interface TaxiSnap { dx: number; dy: number; headingDeg: number; k: number }
+
+export function taxiSnap(index: TaxiIndex, x: number, y: number, headingDeg: number): TaxiSnap | null {
   const h = (headingDeg * Math.PI) / 180;
   const hx = Math.sin(h), hy = Math.cos(h);
   const minCos = Math.cos((MAX_ANGLE_DEG * Math.PI) / 180);
-  let best = NONE_M, out: [number, number] = [0, 0];
+  let best = NONE_M, out: TaxiSnap | null = null;
   for (const s of index.get(`${Math.floor(x / CELL)},${Math.floor(y / CELL)}`) ?? []) {
-    if (Math.abs(s.ux * hx + s.uy * hy) < minCos) continue;
+    const dot = s.ux * hx + s.uy * hy;
+    if (Math.abs(dot) < minCos) continue;
     const t = Math.max(0, Math.min(s.len, (x - s.ax) * s.ux + (y - s.ay) * s.uy));
     const dx = s.ax + s.ux * t - x, dy = s.ay + s.uy * t - y;
     const d = Math.hypot(dx, dy);
     if (d >= best) continue;
     best = d;
     const k = Math.min(1, (NONE_M - d) / (NONE_M - FULL_M));
-    out = [dx * k, dy * k];
+    const ux = dot >= 0 ? s.ux : -s.ux, uy = dot >= 0 ? s.uy : -s.uy;
+    out = { dx: dx * k, dy: dy * k, headingDeg: ((Math.atan2(ux, uy) * 180) / Math.PI + 360) % 360, k };
   }
   return out;
+}
+
+// Corrimiento (m) a sumar a la posicion reportada. Cero si no esta claro.
+export function taxiOffset(index: TaxiIndex, x: number, y: number, headingDeg: number): [number, number] {
+  const s = taxiSnap(index, x, y, headingDeg);
+  return s ? [s.dx, s.dy] : [0, 0];
 }
