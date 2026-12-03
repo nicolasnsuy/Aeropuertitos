@@ -95,3 +95,15 @@ export class HttpError extends Error {
 
 // Codigos con los que un host nos pide que bajemos el ritmo.
 export const isThrottle = (status: number) => status === 429 || status === 403 || status === 503;
+
+// Segundos a esperar segun los headers de un rechazo. adsb.lol sin cupo no
+// manda Retry-After sino x-ratelimit-remaining: 0 y x-ratelimit-reset (s
+// hasta que vuelve el cupo); sin esto se reintentaba cada 10 min todo el dia.
+export function retryAfterSec(get: (name: string) => string | null): number | null {
+  const ra = Number(get("retry-after"));
+  if (Number.isFinite(ra) && ra > 0) return ra;
+  const left = get("x-ratelimit-remaining");
+  const reset = Number(get("x-ratelimit-reset"));
+  if (left != null && Number(left.split(",")[0]) === 0 && Number.isFinite(reset) && reset > 0) return reset;
+  return null;
+}

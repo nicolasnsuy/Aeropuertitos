@@ -1233,6 +1233,26 @@ Argentinas (ARG), GOL (GLO), Azul (AZU), Air Europa (AEA) y Paranair
 
 - El ajuste de rumbo en movimiento no se pudo ver en pantalla: el modo demo tiene a todos los aviones quietos y el ADS-B sigue bloqueado. La espera sí se verificó con un avión de prueba puesto a 15 m de una barra, corrido 4 m y torcido 15°.
 
+## Fase 32: rendimiento del zoom, menos tránsito y lounges fuera de las puertas
+
+- **Rendimiento (medido en el panel del navegador, 1440x900, IAD demo):**
+  - `VansLayer.ensure` recalculaba las calles de servicio en cada frame para descubrir que nada había cambiado: ~50 ms por frame. Ahora se calcula una vez. En la vista de terminal el frame bajó de ~60 ms a ~10 ms.
+  - Cada cambio de calidad (la calidad automática cambia sola según los fps) rearmaba la escena entera: ~1 s congelado. Ese segundo bajaba los fps, que volvían a cambiar la calidad: un rearmado cada ~8 s, con zoom o sin él. Ya no rearma: sombras, densidad de píxel y topes se aplican en el lugar, y el tope de textura del escalón dejó de estar en la firma de la escena.
+  - Los tiles de suelo ya no se borran cuando cambia algo que no dibujan (escalón de calidad, luces NASR): antes el detalle desaparecía y se volvía a generar.
+  - Generación de tiles: con el frame lento, los baratos (≤ 8 ms; los finos miden ~5) siguen saliendo de a uno por frame, en vez de uno cada 1,5 s. La guarda anti-inanición (ahora 0,6 s) vale también con tiles caros y frames normales: antes esa cola no avanzaba nunca.
+  - Piso de 40 tiles finos: con el 60 % del tope (12 en Media) solo el centro de la pantalla tenía detalle de cerca.
+  - Los sets de servicio (~45 mallas cada uno, hasta 24) no se dibujan por debajo de 1,2 px/m: eran ~2.000 draw calls de camiones de 2 px. La vista del campo entero quedó en ~4 ms de render.
+  - Zoom del campo entero a la terminal: mediana de 6 ms por frame y el suelo listo antes de terminar el gesto (antes ~25 ms con picos de 1 s y medio minuto para llenar el detalle).
+- **Tránsito:** autos solo en avenidas y autopistas (11 m o más); las terciarias y calles de barrio quedan quietas. Un auto cada 320 m de carril, un vehículo de rampa por calle de servicio y uno cada 1,2 km, con tope de 160 autos y 28 de rampa. IAD pasa de ~620 vehículos a ~130 y Carrasco de más de mil a ~140.
+- **Mobile lounges de IAD:** los docks del mismo concourse quedaban unidos por una recta a 16 m de la fachada, por encima de mangas y aviones. Ahora la zona de puertas (55 m alrededor de cada stand) cuesta 8 veces más y el atajo en línea recta no la cruza salvo cerca de su origen o destino: salen al carril abierto entre concourses y vuelven a entrar. Edificios inflados 7 m (antes 4,5) para cubrir las salientes de los modelos.
+- **ADS-B:** adsb.lol sin cupo no manda `Retry-After` sino `x-ratelimit-reset`; ahora se respeta y no se reintenta cada 10 min todo el día.
+
+### No verificado
+
+- Aviones reales: adsb.fi y airplanes.live bloquean la IP de esta red (403 de Cloudflare) y adsb.lol agotó su cupo de 500 por día. Hace falta una clave de adsb.lol (`ADSBLOL_KEY`) o salir por otra IP.
+- Los lounges no se vieron moverse en pantalla; la ruta se verificó con tests sobre la geometría de IAD.
+- Rendimiento en iPad: lo medís vos.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

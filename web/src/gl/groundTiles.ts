@@ -58,6 +58,10 @@ export const FINE_EXIT_SCALE = 2.6;
 export const FINE_PREFIX = "f";
 // Parte del tope del escalon que puede ocupar el nivel fino.
 export const FINE_CAP_SHARE = 0.6;
+// Fase 32: piso de tiles finos. Con 1440x900 a 3,2 px/m y el mapa girado
+// 28 grados la huella pide ~36; con el 60 % del tope (12 en Media, 24 en
+// Alta) solo el centro de la pantalla tenia detalle.
+export const FINE_MIN_CAP = 40;
 
 export function nextFineActive(wasActive: boolean, scale: number): boolean {
   return wasActive ? scale >= FINE_EXIT_SCALE : scale > FINE_ENTER_SCALE;
@@ -249,8 +253,15 @@ export function tileUvTransform(
 //    lento (un tiron aislado es preferible a un hueco eterno).
 export const TILE_GEN_BUDGET_MS = 6;
 export const TILE_GEN_SLOW_FRAME_MS = 34;
-export const TILE_GEN_STARVATION_MS = 1500;
+// Fase 32: 600 ms (antes 1,5 s) y vale tambien con frames normales: con
+// tiles caros la cola no avanzaba nunca.
+export const TILE_GEN_STARVATION_MS = 600;
 export const TILE_GEN_MAX_PER_FRAME = 3;
+// Fase 32: un tile que cuesta hasta esto se genera igual con el frame
+// lento (1 por frame). Los finos miden ~5 ms; con el frame en 40-60 ms
+// (zoom, escena cargada) la regla vieja daba 1 tile cada 1,5 s y el
+// detalle tardaba medio minuto en llenar la pantalla.
+export const TILE_GEN_CHEAP_MS = 8;
 
 export class TileGenBudget {
   private emaGenMs = 0;
@@ -274,11 +285,12 @@ export class TileGenBudget {
   // encolada).
   allowance(queueWaitMs: number): number {
     if (this.emaGenMs === 0) return 1;
+    const starving = queueWaitMs >= TILE_GEN_STARVATION_MS ? 1 : 0;
     if (this.lastFrameMs > TILE_GEN_SLOW_FRAME_MS) {
-      return queueWaitMs >= TILE_GEN_STARVATION_MS ? 1 : 0;
+      return this.emaGenMs <= TILE_GEN_CHEAP_MS ? 1 : starving;
     }
-    const n = Math.floor(TILE_GEN_BUDGET_MS / this.emaGenMs);
-    return Math.max(0, Math.min(TILE_GEN_MAX_PER_FRAME, n));
+    const n = Math.min(TILE_GEN_MAX_PER_FRAME, Math.floor(TILE_GEN_BUDGET_MS / this.emaGenMs));
+    return n > 0 ? n : starving;
   }
 }
 

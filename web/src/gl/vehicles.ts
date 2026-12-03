@@ -700,6 +700,12 @@ function standKey(s: StandInfo): string {
   return `${s.ref}|${Math.round(s.x)}|${Math.round(s.y)}`;
 }
 
+// Fase 32: debajo de esta escala (px por metro) los sets de servicio no
+// se dibujan. Con 24 sets de ~45 mallas eran ~1.000 mallas y, con la
+// pasada de tinta y la de sombras, ~2.000 draw calls de camiones de 2 px:
+// la vista del campo entero pasaba de 4 a 53 ms por frame.
+export const SERVICE_MIN_SCALE = 1.2;
+
 export class ServiceLayer {
   private scene: THREE.Scene;
   private sets = new Map<string, SetNode>();
@@ -708,6 +714,15 @@ export class ServiceLayer {
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+  }
+
+  // Muestra u oculta sets, tractores y operarios (los tiempos siguen).
+  setVisible(v: boolean): void {
+    for (const s of this.sets.values()) s.group.visible = v;
+    for (const t of this.tugs.values()) {
+      if (t.mesh) t.mesh.visible = v;
+      for (const w of t.walkers) w.visible = v;
+    }
   }
 
   update(args: {
@@ -889,6 +904,12 @@ export class VansLayer {
   private scene: THREE.Scene;
   private vans: VanNode[] = [];
   private key = "";
+  // Fase 32: entradas de la ultima seleccion. selectServiceRoads cruza
+  // todas las calles de servicio con todos los stands y se llamaba en
+  // CADA frame para descubrir que nada habia cambiado: ~50 ms por frame
+  // en IAD (era casi todo el costo del frame en la vista de terminal).
+  private lastFeatures: unknown = null;
+  private lastStandsKey = "";
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -898,6 +919,15 @@ export class VansLayer {
   // por aeropuerto): 5 camionetas repartidas en las rutas de servicio
   // mas largas junto a las terminales, en ida y vuelta (ping-pong).
   ensure(features: Parameters<typeof selectServiceRoads>[0], stands: { x: number; y: number }[]): void {
+    // Solo importan las posiciones de los stands, no su ocupacion.
+    let standsKey = String(stands.length);
+    if (stands.length) {
+      const a = stands[0], b = stands[stands.length - 1];
+      standsKey += `:${Math.round(a.x)},${Math.round(a.y)}:${Math.round(b.x)},${Math.round(b.y)}`;
+    }
+    if (features === this.lastFeatures && standsKey === this.lastStandsKey) return;
+    this.lastFeatures = features;
+    this.lastStandsKey = standsKey;
     const roads = selectServiceRoads(features, stands, 6);
     const key = roads.map((r) => `${Math.round(r.len)}`).join(",");
     if (key === this.key) return;
@@ -940,6 +970,8 @@ export class VansLayer {
 
   clear(): void {
     this.key = "";
+    this.lastFeatures = null;
+    this.lastStandsKey = "";
     for (const v of this.vans) this.scene.remove(v.mesh);
     this.vans = [];
   }

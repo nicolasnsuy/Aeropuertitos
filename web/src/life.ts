@@ -26,6 +26,7 @@ const ROADSIDE_STEP = 18;
 const MINOR_STREET_STEP = 16;
 const RUNWAY_CLEAR_M = 250;
 const CAR_PITCH = 2.6;
+const CAR_MIN_WIDTH_M = 11;
 const CAR_FILL = 0.62;
 const MAST_STEP = 110;
 const SERVICE_NEAR_STAND_M = 350;
@@ -206,8 +207,10 @@ export function planLife(features: GeoFeature[]): LifePlan {
   for (const f of features) {
     const service = f.kind === "service";
     if ((!service && f.kind !== "road") || f.path.length < 2 || !f.path.some(inExt)) continue;
-    // Las calles de barrio (Fase 30) no llevan transito: serian cientos de carriles.
-    if (!service && (f.width ?? 8) < 8) continue;
+    // Fase 32: solo avenidas y autopistas llevan autos (secundaria y mas,
+    // 11 m o mas). Las terciarias y calles de barrio quedan quietas: con
+    // ellas Carrasco tenia 470 carriles y el aeropuerto parecia un atasco.
+    if (!service && (f.width ?? 8) < CAR_MIN_WIDTH_M) continue;
     const cum = cumOf(f.path), len = cum[cum.length - 1];
     if (len < 120) continue;
     if (service && !stands.some((s) => f.path.some((p) => Math.hypot(p[0] - s[0], p[1] - s[1]) < SERVICE_NEAR_STAND_M))) continue;
@@ -218,7 +221,9 @@ export function planLife(features: GeoFeature[]): LifePlan {
     });
     // Autopista y avenida: carriles en el sentido de la via de OSM. El resto,
     // doble mano por la derecha (off positivo = izquierda del sentido).
-    if (w >= 20) for (const k of [-1, 0, 1]) add((k * w) / 4, 1);
+    // Las de servicio, un solo vehiculo de rampa por sentido alternado.
+    if (service) add(0, plan.lanes.length % 2 ? 1 : -1);
+    else if (w >= 20) for (const k of [-1, 1]) add((k * w) / 6, 1);
     else { add(-w / 4, 1); add(w / 4, -1); }
   }
 

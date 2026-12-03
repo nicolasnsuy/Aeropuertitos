@@ -146,3 +146,19 @@ describe("ruta punteada", () => {
     expect(routeDashes([[0, 0], [46, 0]], 3).length).toBe(2 * 18);
   });
 });
+
+describe("transito (Fase 32)", () => {
+  it("Carrasco: las calles de barrio y terciarias no llevan autos", () => {
+    const feats = geo("SUMU");
+    const lanes = planLife(feats).lanes.filter((l) => !l.truck);
+    const narrow = new Set(feats.filter((f) => f.kind === "road" && (f.width ?? 8) < 11).map((f) => f.path));
+    expect(lanes.length).toBeGreaterThan(0);
+    expect(lanes.some((l) => narrow.has(l.path))).toBe(false);
+  });
+
+  it("IAD: un solo carril por calle de servicio", () => {
+    const trucks = planLife(geo("KIAD")).lanes.filter((l) => l.truck);
+    expect(trucks.length).toBeGreaterThan(0);
+    expect(new Set(trucks.map((l) => l.path)).size).toBe(trucks.length);
+  });
+});

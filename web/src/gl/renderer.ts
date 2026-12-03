@@ -84,6 +84,7 @@ import {
   TILE_SIZE_M,
   TILE_Y_OFFSET_M,
   FINE_CAP_SHARE,
+  FINE_MIN_CAP,
   FINE_PREFIX,
   FINE_TILE_BLEED_M,
   FINE_TILE_PPM,
@@ -142,7 +143,7 @@ import {
 } from "./jetBridge";
 import { parkedAnchorTransform } from "../parkedAnchor";
 import { createLoungeFleet, type LoungeFleet } from "../lounges";
-import { LoungeLayer, ServiceLayer, VansLayer } from "./vehicles";
+import { LoungeLayer, SERVICE_MIN_SCALE, ServiceLayer, VansLayer } from "./vehicles";
 import { PUSHBACK_MAX_KT } from "../servicePlan";
 import { vehicleScaleForAircraft } from "../vehicleModels";
 import {
@@ -931,7 +932,12 @@ export class GlRenderer {
       this.renderer.shadowMap.needsUpdate = true;
       this.shadowKey = "";
     }
-    this.sceneSig = "";
+    // Fase 32: aca se vaciaba sceneSig y cada cambio de calidad rearmaba
+    // la escena entera (~1 s). La calidad automatica cambia sola cada
+    // pocos segundos (alivio por fps), y ese segundo congelado bajaba los
+    // fps, que volvian a cambiar la calidad: un rearmado cada ~8 s, con
+    // zoom o sin el. Nada de lo de arriba necesita rearmar: sombras,
+    // densidad de pixel, reflejos y topes se aplican en el lugar.
   }
 
   // Fase 12.2: estadisticas del renderer vivo para el detalle de
@@ -1001,9 +1007,15 @@ export class GlRenderer {
       const d = data.find((p) => p.icao === ps.icao);
       if (d) ps.data = d;
     }
+    // Fase 32: el tope de textura del escalon de calidad ya no esta en la
+    // firma. Al cambiar de escalon (la calidad automatica sube o baja
+    // segun los fps) se rearmaba la escena entera: ~1 s congelado (960 ms
+    // de rearmado mas ~470 ms del primer render) justo en medio del zoom.
+    // La base conserva la resolucion con que se armo hasta el proximo
+    // cambio real de escena; de cerca mandan los tiles.
     const sig = [
       data.map((p) => `${p.icao}:${p.features.length}:${p.lights.length}`).join("/"),
-      night, texMax,
+      night,
     ].join("|");
     if (sig === this.sceneSig) return;
     this.sceneSig = sig;
@@ -1034,10 +1046,18 @@ export class GlRenderer {
         });
       }
     }
-    // Fase 8.2: cualquier cambio de escena (placas, paleta, tope de
-    // textura) invalida TODOS los tiles: se descartan y se regeneran
-    // perezosamente con la paleta y las bases nuevas.
-    this.clearTiles();
+    // Fase 8.2: un cambio de escena invalida los tiles. Fase 32: solo si
+    // cambia lo que dibujan (geometria o dia/noche). Antes los borraba
+    // tambien el escalon de calidad (tope de textura) o la llegada de las
+    // luces NASR: al subir de Media a Alta el detalle del suelo
+    // desaparecia y se volvia a generar entero.
+    const tileSig = [data.map((p) => `${p.icao}:${p.features.length}`).join("/"), night].join("|");
+    if (tileSig !== this.tileSig) {
+      this.tileSig = tileSig;
+      this.clearTiles();
+    } else {
+      this.tileTargetMemo = "";
+    }
     this.tileError = false;
     this.disposePlates(sceneChanged);
     // Edificios: modo por escena segun el combinado (ver plates.ts).
@@ -1236,6 +1256,8 @@ export class GlRenderer {
 
   // ---------- tiles de suelo de alta resolucion (Fase 8.2) ----------
 
+  private tileSig = "";
+
   private clearTiles(): void {
     for (const { mesh, mat, tex } of this.tileMeshes.values()) {
       this.tileGroup.remove(mesh);
@@ -1380,7 +1402,7 @@ export class GlRenderer {
       if (!memoHit) {
         const coarse = allocateTiles(footprint, ranges, cap);
         this.fineActive = INK && nextFineActive(this.fineActive, view.scale);
-        const fineCap = this.fineActive ? Math.floor(cap * FINE_CAP_SHARE) : 0;
+        const fineCap = this.fineActive ? Math.max(FINE_MIN_CAP, Math.floor(cap * FINE_CAP_SHARE)) : 0;
         // El memo cuantiza la huella a 50 m: 30 m de aire evitan franjas.
         // Los finos van primero: el anillo grueso puede esperar.
         const target = allocateTiles(expandRect(footprint, 30), ranges.map(fineRange), fineCap, FINE_TILE_SIZE_M, 0)
@@ -2487,6 +2509,7 @@ export class GlRenderer {
           nowMs,
           vehicleScale: vehF,
         });
+        this.serviceLayer.setVisible(view.scale >= SERVICE_MIN_SCALE);
       } else {
         // Baja: sin sets ni camionetas (los lounges siguen, sin subir).
         this.serviceLayer?.clear();

@@ -13,8 +13,13 @@ const CAR_MIN_SCALE = 0.6;
 const TRAFFIC_MIN_SCALE = 0.25;
 // Mas lejos el trazo tapa el auto entero y el lote se vuelve negro.
 const CAR_OUTLINE_SCALE = 1.8;
-const CAR_SPACING_M = 170;
-const TRUCK_SPACING_M = 420;
+// Fase 32: menos transito. Un auto cada 320 m de carril y un vehiculo de
+// rampa cada 1,2 km, con un tope por aeropuerto (antes IAD movia ~430
+// autos y ~190 camionetas a la vez).
+const CAR_SPACING_M = 320;
+const TRUCK_SPACING_M = 1200;
+const MAX_CARS = 160;
+const MAX_TRUCKS = 28;
 const TRAIN_CARS = 6;
 
 function tint(g: THREE.BufferGeometry, color: string): THREE.BufferGeometry {
@@ -188,9 +193,13 @@ export class LifeLayer {
 
   private buildTraffic(truck: boolean, mat: THREE.Material, lampMat: THREE.Material): void {
     const items: { lane: Lane; at: number }[] = [];
-    const step = truck ? TRUCK_SPACING_M : CAR_SPACING_M;
-    this.plan.lanes.filter((l) => l.truck === truck).forEach((lane, k) => {
-      const n = Math.max(k % 2, Math.round(lane.len / step));
+    const lanes = this.plan.lanes.filter((l) => l.truck === truck);
+    const cap = truck ? MAX_TRUCKS : MAX_CARS;
+    const total = lanes.reduce((s, l) => s + l.len, 0);
+    // Si el tope corta, se reparte en proporcion al largo de cada carril.
+    const step = Math.max(truck ? TRUCK_SPACING_M : CAR_SPACING_M, total / cap);
+    lanes.forEach((lane, k) => {
+      const n = Math.max(lane.len >= step / 2 ? k % 2 : 0, Math.round(lane.len / step));
       for (let i = 0; i < n; i++) items.push({ lane, at: ((i + ((k * 0.37) % 1)) * lane.len) / n });
     });
     if (!items.length) return;

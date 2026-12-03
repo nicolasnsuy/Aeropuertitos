@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BACKOFF_MAX_MS, BACKOFF_MIN_MS, HostGate, isThrottle } from "../src/lib/hostGate.js";
+import { BACKOFF_MAX_MS, BACKOFF_MIN_MS, HostGate, isThrottle, retryAfterSec } from "../src/lib/hostGate.js";
 
 describe("HostGate (Fase 29)", () => {
   it("separa los pedidos al mismo host y no a hosts distintos", () => {
@@ -63,5 +63,16 @@ describe("adsbPollSec (Fase 29)", () => {
   it("acepta 5, 10 o 30 y si no, 10", async () => {
     const { adsbPollSec } = await import("../src/lib/pollers.js");
     expect(["5", "10", "30", undefined, "1", "abc"].map(adsbPollSec)).toEqual([5, 10, 30, 10, 10, 10]);
+  });
+});
+
+describe("retryAfterSec (Fase 32)", () => {
+  const h = (o: Record<string, string>) => (n: string) => o[n] ?? null;
+  it("usa Retry-After si viene", () => expect(retryAfterSec(h({ "retry-after": "120" }))).toBe(120));
+  it("sin cupo de adsb.lol espera al reset", () =>
+    expect(retryAfterSec(h({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": "29208" }))).toBe(29208));
+  it("con cupo o sin headers no inventa nada", () => {
+    expect(retryAfterSec(h({ "x-ratelimit-remaining": "12", "x-ratelimit-reset": "500" }))).toBeNull();
+    expect(retryAfterSec(h({}))).toBeNull();
   });
 });
