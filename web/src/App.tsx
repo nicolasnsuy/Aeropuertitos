@@ -195,6 +195,8 @@ export default function App() {
   const [delaySec, setDelaySec] = useState(0);
   const playbackRef = useRef<PlaybackBuffer | null>(null);
   if (!playbackRef.current) playbackRef.current = new PlaybackBuffer();
+  // Fase 29: ultima hora de dato ADS-B vista por aeropuerto.
+  const adsbAtRef = useRef(new Map<string, number>());
   // Fase 7: en movil sin preferencia guardada el menu arranca oculto
   // (el panel fijo se comia la pantalla del celular). La preferencia
   // guardada manda siempre; el default movil no se persiste hasta que
@@ -988,7 +990,7 @@ export default function App() {
         sceneIcaos.map((icao) =>
           DEMO && icao === "KIAD"
             ? demoLive()
-            : (fetch(`/api/live/${icao}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error("live")))) as Promise<LiveData>)
+            : (fetch(`/api/live/${icao}${icao === (focusCfg ?? frameCfg)?.icao ? "?focus=1" : ""}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error("live")))) as Promise<LiveData>)
         )
       );
       if (!alive) return;
@@ -1003,8 +1005,27 @@ export default function App() {
       });
       if (!lists.length) return;
       setLiveMap(newMap);
+      // Fase 29: el server renueva el ADS-B cada 5-30 s y solo del
+      // aeropuerto elegido. Si ningun aeropuerto de la escena trae un
+      // dato nuevo, no se empuja nada (antes se repetia el fix viejo con
+      // hora nueva y el avion quedaba quieto y despues saltaba). El fix
+      // se fecha con la edad del dato, no con la hora de llegada.
+      let fresh = false;
+      let ageMs = 0;
+      results.forEach((res, i) => {
+        if (res.status !== "fulfilled") return;
+        const a = res.value.feeds?.adsb;
+        const at = a?.at ?? null;
+        const k = sceneIcaos[i];
+        if (DEMO || at == null || adsbAtRef.current.get(k) !== at) {
+          fresh = true;
+          if (at != null) adsbAtRef.current.set(k, at);
+          ageMs = Math.max(ageMs, Math.min(30_000, a?.ageMs ?? 0));
+        }
+      });
+      if (!fresh) return;
       const merged = mergeAircraft(lists);
-      const now = performance.now();
+      const now = performance.now() - ageMs;
       const map = tracksRef.current;
       const seen = new Set<string>();
       const pb = playbackRef.current!;
@@ -1071,7 +1092,7 @@ export default function App() {
         // Con retraso la desaparicion corre por el reloj corrido: un
         // avion que salio del feed sigue existiendo hasta que el
         // instante de render pasa su ultimo fix + la gracia.
-        const renderMs = pb.renderTimeMs(now);
+        const renderMs = pb.renderTimeMs(performance.now());
         for (const hex of [...map.keys()]) {
           if (!seen.has(hex) && !pb.delayedAlive(hex, renderMs)) map.delete(hex);
         }

@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AIRPORTS, getAirport } from "./config/airports.js";
-import { AirportPoller } from "./lib/pollers.js";
+import { ADSB_POLL_SEC, AirportPoller } from "./lib/pollers.js";
 import { loadAirportStatic, runwayThreshold } from "./lib/airportData.js";
 import { computeOccupancy } from "./lib/stands.js";
 import { routeBetweenPoints } from "./lib/taxigraph.js";
@@ -25,9 +25,16 @@ const app = Fastify({ logger: true });
 const dataDir = process.env.DATA_DIR || path.join(repoRoot, ".data");
 const parkedByIcao = new Map<string, ParkedState>();
 
+// Fase 29: un solo aeropuerto pide ADS-B a la vez, el elegido en el
+// cliente (el que llega con ?focus=1). Sin pedidos por ADSB_IDLE_MS no
+// se pide a nadie. Asi no pasamos el limite de adsb.fi / adsb.lol.
+const ADSB_IDLE_MS = 120_000;
+let focus: { icao: string; at: number } | null = null;
+const isFocus = (icao: string) => !!focus && focus.icao === icao && Date.now() - focus.at < ADSB_IDLE_MS;
+
 const pollers = new Map<string, AirportPoller>();
 for (const cfg of AIRPORTS) {
-  const p = new AirportPoller(cfg);
+  const p = new AirportPoller(cfg, () => isFocus(cfg.icao));
   const parkedFile = path.join(dataDir, "parked", `${cfg.icao}.json`);
   const statikLoaded = await loadAirportStatic(geometryDir, cfg.icao);
   parkedByIcao.set(cfg.icao, await loadParked(parkedFile));
@@ -72,6 +79,15 @@ app.get("/api/live/:icao", async (req, reply) => {
   const cfg = getAirport(icao);
   if (!cfg) return reply.code(404).send({ error: "Aeropuerto no configurado" });
   const p = pollers.get(cfg.icao)!;
+  const q = req.query as { focus?: string };
+  if (q.focus === "1") {
+    const switched = focus?.icao !== cfg.icao;
+    focus = { icao: cfg.icao, at: Date.now() };
+    // Al cambiar de aeropuerto, el primer dato no espera al proximo tick.
+    if (switched && p.adsb.at && Date.now() - p.adsb.at > 10_000) p.fetchAdsb().catch(() => {});
+  } else if (focus?.icao === cfg.icao) {
+    focus.at = Date.now();
+  }
   await p.ensureFresh();
   const now = Date.now();
   const age = (at: number) => (at ? Math.round((now - at) / 1000) : null);
@@ -138,7 +154,9 @@ app.get("/api/live/:icao", async (req, reply) => {
         }
       : null,
     feeds: {
-      adsb: { ageSec: age(p.adsb.at), ok: p.adsb.ok },
+      // at/ageMs: hora del dato (el cliente fecha los fixes con ella y no
+      // repite uno viejo); pollSec: cada cuanto se renueva (Fase 29).
+      adsb: { ageSec: age(p.adsb.at), ok: p.adsb.ok, at: p.adsb.at || null, ageMs: p.adsb.at ? now - p.adsb.at : null, pollSec: ADSB_POLL_SEC },
       atis: { ageSec: age(p.atis.at), ok: p.atis.ok },
       metar: { ageSec: age(p.metar.at), ok: p.metar.ok },
     },

@@ -1,5 +1,17 @@
 import { AirportConfig } from "../config/airports.js";
 import { parseAtis, ParsedAtis } from "./atis.js";
+import { adsbGate, GATE_SKIP_MS, HttpError, isThrottle } from "./hostGate.js";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Fase 29: cada cuanto se pide ADS-B (ADSB_POLL_SEC = 5, 10 o 30; por
+// defecto 10). El cliente reproduce con 60 s de retraso e interpola
+// entre fixes reales, asi que 10 o 30 s se siguen viendo fluidos.
+export function adsbPollSec(raw: string | undefined): number {
+  const n = Number(raw);
+  return n === 5 || n === 10 || n === 30 ? n : 10;
+}
+export const ADSB_POLL_SEC = adsbPollSec(process.env.ADSB_POLL_SEC);
 
 export interface LiveAircraft {
   hex: string;
@@ -61,7 +73,9 @@ export class AirportPoller {
   // Aviso tras cada poll ADS-B exitoso (nunca tras uno fallido).
   onAdsb: ((aircraft: LiveAircraft[]) => void) | null = null;
 
-  constructor(private cfg: AirportConfig) {}
+  // Fase 29: el ADS-B se pide solo mientras este aeropuerto es el
+  // elegido (ver index.ts); los demas quedan quietos.
+  constructor(private cfg: AirportConfig, private shouldPollAdsb: () => boolean = () => true) {}
 
   start() {
     const loop = (ms: number, fn: () => Promise<void>) => {
@@ -69,7 +83,7 @@ export class AirportPoller {
       run();
       this.timers.push(setInterval(run, ms));
     };
-    loop(5000, () => this.fetchAdsb());
+    loop(ADSB_POLL_SEC * 1000, () => (this.shouldPollAdsb() ? this.fetchAdsb() : Promise.resolve()));
     loop(60000, () => this.fetchAtis());
     loop(300000, () => this.fetchMetar());
   }
@@ -81,7 +95,10 @@ export class AirportPoller {
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const res = await fetch(url, { signal: ctrl.signal, headers: { "User-Agent": "Aeropuertitos/0.1 (uso interno)" } });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const ra = Number(res.headers.get("retry-after"));
+        throw new HttpError(res.status, Number.isFinite(ra) && ra > 0 ? ra : null);
+      }
       return await res.json();
     } finally {
       clearTimeout(t);
@@ -98,8 +115,14 @@ export class AirportPoller {
       ];
       let lastErr: unknown = null;
       for (const url of urls) {
+        const host = new URL(url).host;
+        // Compuerta compartida: un pedido por segundo por host entre todos
+        // los aeropuertos, y si el host nos freno, se prueba el otro.
+        if (adsbGate.waitMs(host) > GATE_SKIP_MS) continue;
         try {
+          await sleep(adsbGate.reserve(host));
           const data = await this.fetchJson(url);
+          adsbGate.ok(host);
           const ac = Array.isArray(data?.ac) ? data.ac : [];
           this.adsb.data = ac
             .filter((a: any) => typeof a?.lat === "number" && typeof a?.lon === "number")
@@ -130,6 +153,10 @@ export class AirportPoller {
           try { this.onAdsb?.(this.adsb.data!); } catch { /* el aviso no tumba el poll */ }
           return;
         } catch (e) {
+          if (e instanceof HttpError && isThrottle(e.status)) {
+            const wait = adsbGate.penalize(host, e.retryAfterSec);
+            console.warn(`ADS-B ${host} respondio ${e.status}: se espera ${Math.round(wait / 1000)} s`);
+          }
           lastErr = e;
         }
       }
@@ -200,7 +227,7 @@ export class AirportPoller {
 
   async ensureFresh() {
     const jobs: Promise<void>[] = [];
-    if (!this.adsb.at) jobs.push(this.fetchAdsb().catch(() => {}));
+    if (!this.adsb.at && this.shouldPollAdsb()) jobs.push(this.fetchAdsb().catch(() => {}));
     if (!this.atis.at) jobs.push(this.fetchAtis().catch(() => {}));
     if (!this.metar.at) jobs.push(this.fetchMetar().catch(() => {}));
     await Promise.all(jobs);

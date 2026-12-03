@@ -1,0 +1,59 @@
+// Turno compartido por host para las APIs de ADS-B (Fase 29).
+//
+// adsb.fi y adsb.lol limitan a ~1 pedido por segundo por IP. Con cuatro
+// aeropuertos cada uno pidiendo cada 5 s al mismo tiempo, los dos
+// respondian 429/403 y el mapa quedaba sin aviones. Todos los pollers
+// pasan por esta compuerta: separa los pedidos a un mismo host y, si el
+// host contesta que paremos (429/403/503), espera lo que diga
+// Retry-After o un retroceso que se duplica (15 s ... 10 min).
+
+export const GATE_SPACING_MS = 1100;
+export const BACKOFF_MIN_MS = 15_000;
+export const BACKOFF_MAX_MS = 600_000;
+// Si el turno queda mas lejos que esto, el host se saltea (se prueba
+// el otro) en vez de esperar.
+export const GATE_SKIP_MS = 4_000;
+
+export class HostGate {
+  private next = new Map<string, number>();
+  private backoff = new Map<string, number>();
+
+  constructor(private spacingMs = GATE_SPACING_MS, private now: () => number = Date.now) {}
+
+  // Espera que falta para que el host acepte otro pedido.
+  waitMs(host: string): number {
+    return Math.max(0, (this.next.get(host) ?? 0) - this.now());
+  }
+
+  // Reserva el proximo turno del host y devuelve cuanto esperar.
+  reserve(host: string): number {
+    const t = Math.max(this.now(), this.next.get(host) ?? 0);
+    this.next.set(host, t + this.spacingMs);
+    return t - this.now();
+  }
+
+  // El host pidio que paremos. Devuelve la espera aplicada.
+  penalize(host: string, retryAfterSec?: number | null): number {
+    const prev = this.backoff.get(host);
+    const b = prev ? Math.min(BACKOFF_MAX_MS, prev * 2) : BACKOFF_MIN_MS;
+    this.backoff.set(host, b);
+    const wait = retryAfterSec && retryAfterSec > 0 ? Math.min(BACKOFF_MAX_MS, retryAfterSec * 1000) : b;
+    this.next.set(host, Math.max(this.next.get(host) ?? 0, this.now() + wait));
+    return wait;
+  }
+
+  ok(host: string): void {
+    this.backoff.delete(host);
+  }
+}
+
+export const adsbGate = new HostGate();
+
+export class HttpError extends Error {
+  constructor(public status: number, public retryAfterSec: number | null) {
+    super(`HTTP ${status}`);
+  }
+}
+
+// Codigos con los que un host nos pide que bajemos el ritmo.
+export const isThrottle = (status: number) => status === 429 || status === 403 || status === 503;
