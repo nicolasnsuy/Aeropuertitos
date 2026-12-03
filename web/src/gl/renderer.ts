@@ -310,7 +310,13 @@ export const NIGHT_ENV_INTENSITY = 0.5;
 export const NIGHT_FACADE_EMISSIVE = 0.85;
 const CAM_DIST = 9000;
 const MAX_ALT_Y_M = 900; // tope visual de altitud (los sobrevuelos no se van del cuadro)
-const SHADOW_OFF_AIRCRAFT_OVER = 100; // con mas aviones que esto, sin sombras de aviones
+const SHADOW_OFF_AIRCRAFT_OVER = 100;
+// Fase 29: al hacer zoom muchos aviones cruzan el umbral de LOD en el
+// mismo cuadro y cada uno arma geometria y texturas de librea nuevas
+// (hasta 2048 px). Se rehacen a lo sumo estos por cuadro; el resto
+// sigue con su modelo actual y le toca en los cuadros siguientes. Los
+// aviones nuevos y el seleccionado no esperan.
+export const MAX_REBUILDS_PER_FRAME = 3; // con mas aviones que esto, sin sombras de aviones
 
 interface AircraftNode {
   outer: THREE.Group;
@@ -2787,6 +2793,7 @@ export class GlRenderer {
 
     const tSec = nowMs / 1000;
     let updatedCount = 0;
+    let rebuilds = 0;
     for (const ac of snapshot) {
       seen.add(ac.hex);
       // Fase 16: compuerta de cadencia. Un nodo fuera de vista que
@@ -2819,7 +2826,9 @@ export class GlRenderer {
       const livery = resolveLivery(ac.callsign, ac.reg);
       const key = `${geometryKey(params, lod)}|${livery.id}|${params.cargo ? "cargo" : "pax"}${far ? "|far" : ""}`;
       let node = this.aircraft.get(ac.hex);
-      if (!node || node.paramsKey !== key) {
+      const defer = !!node && node.paramsKey !== key && ac.hex !== selectedHex && rebuilds >= MAX_REBUILDS_PER_FRAME;
+      if (!node || (node.paramsKey !== key && !defer)) {
+        if (node) rebuilds++;
         if (node) {
           this.scene.remove(node.outer);
           disposeAircraftLights(node.lights);
@@ -2855,7 +2864,10 @@ export class GlRenderer {
         node.outer.scale.setScalar(sizeF);
       }
       node.lastSeenAt = nowMs;
-      node.lod = lod;
+      if (!defer) node.lod = lod;
+      // Fase 29: de dia, el avion lejano (un punto de pocos px) no lleva
+      // luces: no se distinguian y eran draws de mas.
+      node.lights.group.visible = this.night || !node.far;
       // Luces (Fase 8.1): opacidades por frame desde los patrones puros
       // de lights.ts. Baliza siempre; navegacion segun dia/noche;
       // strobes solo en el aire o rodando, y apagados en el escalon Baja.

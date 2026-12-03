@@ -9,6 +9,7 @@ services:
     environment:
       - PORT=8080
       - DATA_DIR=/data
+      - ADSB_POLL_SEC=10
       # Opcional: clave de FlightAware AeroAPI para info de vuelo extra.
       # Sin esto la app anda igual, con los datos de ADS-B.
       # - AEROAPI_KEY=

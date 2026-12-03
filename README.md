@@ -1193,6 +1193,20 @@ Argentinas (ARG), GOL (GLO), Azul (AZU), Air Europa (AEA) y Paranair
 - El viaducto de salidas de IAD queda bajo el voladizo del techo de la terminal y casi no se ve.
 - iPad.
 
+## Fase 29: un aeropuerto por vez, fixes con su hora, zoom sin tirones
+
+- **Por qué no había aviones:** con BOG y MVD el server pedía ADS-B para cuatro aeropuertos cada 5 s, todos a la vez. adsb.fi empezó a contestar 403 y adsb.lol 429 (demasiados pedidos), y el mapa quedó vacío en todos.
+- **Un aeropuerto por vez:** el cliente marca el aeropuerto elegido (`/api/live/ICAO?focus=1`) y el server pide ADS-B solo para ese. Sin pedidos durante 2 minutos no pide para ninguno. METAR y ATIS siguen con su ritmo lento. En Regional se pide solo el aeropuerto en foco.
+- **Compuerta por host** (`server/src/lib/hostGate.ts`): como mucho un pedido por segundo a cada API. Si una contesta 429, 403 o 503, se espera lo que diga `Retry-After` o un retroceso que se duplica (15 s hasta 10 min), y mientras tanto se prueba la otra. Cada freno queda en el log.
+- **Intervalo configurable:** `ADSB_POLL_SEC` = 5, 10 o 30 (por defecto 10).
+- **Fixes con la hora del dato:** el server manda `feeds.adsb.at` y `ageMs`. El cliente fecha cada fix con la edad del dato y no repite un dato viejo. Antes, cada 5 s se volvía a empujar el mismo fix con hora nueva, y el avión quedaba quieto y después saltaba. Con la reproducción de 60 s de retraso, el avión se interpola entre fixes reales aunque lleguen cada 30 s.
+- **Zoom sin tirones:** al acercar, muchos aviones cruzan el umbral de detalle en el mismo cuadro y cada uno arma geometría y texturas de librea nuevas. Ahora se rehacen como mucho 3 por cuadro (`MAX_REBUILDS_PER_FRAME`); el resto se pone al día en los cuadros siguientes. Los aviones nuevos y el seleccionado no esperan. De día, el avión lejano no lleva sprites de luces.
+
+### No verificado
+
+- Al cerrar esta fase, adsb.fi y adsb.lol todavía rechazaban la IP de desarrollo por el exceso anterior. No se vieron aviones reales con el cambio, solo el demo grabado.
+- Fluidez del zoom medida a ojo no: el panel del navegador de prueba no da tiempos confiables.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

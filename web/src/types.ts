@@ -133,5 +133,6 @@ export interface LiveData {
     tempC: number | null;
     altimeter: number | null;
   } | null;
-  feeds: Record<string, { ageSec: number | null; ok: boolean }>;
+  // Fase 29: adsb trae ademas at/ageMs (hora del dato) y pollSec.
+  feeds: Record<string, { ageSec: number | null; ok: boolean; at?: number | null; ageMs?: number | null; pollSec?: number }>;
 }
