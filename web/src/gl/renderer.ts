@@ -54,7 +54,7 @@
 import * as THREE from "three";
 import { InkPass, NO_OUTLINE_LAYER, surface } from "./ink";
 import { AircraftPreview, type PreviewJob } from "./preview";
-import { INK } from "../mode";
+import { EGG_FORCE, INK } from "../mode";
 import { INK_DAY, INK_NIGHT, INK_ROOF, INK_ROOF_TERMINAL, NIGHT_MUL } from "../palette";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
@@ -179,6 +179,7 @@ import { HeroKit } from "../heroes/kit";
 import { inkRoof } from "../heroes/roofs";
 import { JetBridgeLayer } from "./jetBridgeLayer";
 import { LifeLayer } from "./lifeLayer";
+import { EggLayer } from "./eggLayer";
 import { CloudRing, HoldLamps, RouteRibbon } from "./fieldMarks";
 import { buildHolds, occupiedRunways, type HoldModel } from "../holdLights";
 import { standBoxes } from "../inkGround";
@@ -443,6 +444,8 @@ interface PlateLife {
   layer: LifeLayer;
   holds: HoldModel;
   lamps: HoldLamps;
+  // Sorpresas, solo en IAD (Fase 26).
+  eggs: EggLayer | null;
 }
 
 // Puntos de stands para derivar docks y rutas de servicio: los del vivo
@@ -2370,6 +2373,7 @@ export class GlRenderer {
   private clearLife(plate: PlateState): void {
     plate.life?.layer.dispose();
     plate.life?.lamps.dispose();
+    plate.life?.eggs?.dispose();
     plate.life = null;
   }
 
@@ -2385,11 +2389,14 @@ export class GlRenderer {
           features, holds,
           layer: new LifeLayer(this.scene, features),
           lamps: new HoldLamps(this.scene, holds),
+          eggs: plate.icao === "KIAD" ? new EggLayer(this.scene, features, EGG_FORCE) : null,
         };
         this.shadowKey = "";
       }
       plate.life.layer.update(tSec, view.scale, this.night);
       plate.life.lamps.set(occupiedRunways(plate.life.holds, traffic), view.scale);
+      // Reloj de pared: la sorpresa sale a la misma hora para todos.
+      plate.life.eggs?.update(Date.now() / 1000, view.scale, this.night);
     }
     this.route?.set(this.bridge.getRoute(), view.scale);
     this.clouds?.update(tSec);

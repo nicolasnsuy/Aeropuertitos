@@ -10,6 +10,9 @@ export const INK = params !== null;
 export const DEMO = params?.get("demo") === "1";
 export const DEMO_TIME: "dia" | "noche" = params?.get("t") === "night" ? "noche" : "dia";
 
+// Sorpresas de IAD forzadas para mirarlas (Fase 26): ?huevo=transbordador|zorro.
+export const EGG_FORCE = params?.get("huevo") ?? null;
+
 // Centro (m, marco local de IAD) y escala (px por metro) de cada preset.
 export const DEMO_PRESETS: Record<string, { cx: number; cy: number; scale: number }> = {
   field: { cx: 200, cy: -500, scale: 0.24 },
@@ -18,6 +21,9 @@ export const DEMO_PRESETS: Record<string, { cx: number; cy: number; scale: numbe
   cd: { cx: 900, cy: -860, scale: 1.2 },
   runway: { cx: 1770, cy: 120, scale: 1.2 },
   gate: { cx: 1150, cy: -470, scale: 6 },
+  // Para mirar las sorpresas con ?huevo= (Fase 26).
+  transbordador: { cx: -260, cy: 0, scale: 1.2 },
+  zorro: { cx: -1700, cy: -1580, scale: 2.5 },
 };
 export const DEMO_VIEW = DEMO ? DEMO_PRESETS[params?.get("view") ?? "field"] ?? DEMO_PRESETS.field : null;
 

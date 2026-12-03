@@ -2,6 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error modulo .mjs sin tipos
 import { clipRing, dropLooseWater, joinRings } from "../../scripts/geometry-extras.mjs";
+// @ts-expect-error modulo .mjs sin tipos
+import { buildTaxiGraph } from "../../scripts/build-taxi-graph.mjs";
+// @ts-expect-error modulo .mjs sin tipos
+import { taxiGaps } from "../../scripts/check-geometry.mjs";
 import { stationOf } from "./heroes";
 import { HeroKit, type P2 } from "./heroes/kit";
 import { terminalDomes, towerFromParts } from "./heroes/models";
@@ -84,6 +88,18 @@ describe("modelos de DCA (Fase 24)", () => {
 
   it("joinLines une lo que sigue derecho y no el desvio", () => {
     expect(joinLines([[[0, 0], [10, 0]], [[20, 0], [10, 0]], [[10, 0], [10, 10]]])).toHaveLength(2);
+  });
+
+  it("todos los stands de DCA llegan al rodaje (Fase 26)", () => {
+    const geometry = JSON.parse(readFileSync(new URL("../public/geometry/KDCA.json", import.meta.url), "utf8"));
+    const graph = buildTaxiGraph(geometry);
+    expect(graph.standLinks).toBeGreaterThan(50);
+    const gaps = taxiGaps(geometry, graph);
+    expect(gaps.components).toBe(1);
+    expect(gaps.stands).toEqual([]);
+    // El archivo servido es el mismo que arma el script.
+    const served = JSON.parse(readFileSync(new URL("../public/geometry/KDCA-taxi.json", import.meta.url), "utf8"));
+    expect(served.edges.length).toBe(graph.edges.length);
   });
 
   it("el metro de DCA corre", () => {

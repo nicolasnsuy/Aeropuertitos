@@ -1053,6 +1053,20 @@ Solo en la vista de tinta, salvo los datos de OSM, que son de las dos.
 - La colección v1 se sigue migrando a la v2.
 - Quedan en `web/src/gl` y `groundLayer.ts` ramas `!INK` que hoy solo corren en los tests (fuera del navegador `INK` es falso).
 
+## Fase 26: rodaje de DCA
+
+- En DCA OSM no trae las calles de plataforma: 23 stands quedaban a 200-370 m del grafo y la ruta prevista cruzaba la terminal en línea recta.
+- `scripts/build-taxi-graph.mjs` suma la línea de entrada de cada stand a más de 60 m del grafo y un conector desde su punta del lado de rodaje hasta el punto más cercano que no cruce un edificio. Se procesan del más cercano al más lejano, así los lejanos se cuelgan de los ya puestos y quedan calles de plataforma entre los muelles.
+- DCA: 103 stands conectados, 0 lejos. IAD: 26 conectados, sigue en 0 lejos.
+- Los conectores son derivados, no mapeados: siguen la geometría de OSM pero no las líneas pintadas reales.
+
+### Sorpresas de IAD
+
+- Elegidas con Nico: el transbordador y el zorro. Son simuladas, salen por reloj de pared (todos las ven a la vez) y viven en `easterEggs.ts` (lógica) y `gl/eggLayer.ts` (dibujo).
+- **Transbordador:** cada dos horas, a los :17, el 747 de la NASA con el orbitador encima pasa a 160 m sobre la pista 01C/19C, de sur a norte, como Discovery en abril de 2012. Unos 75 s.
+- **Zorro:** de noche, cada 15 minutos, trota por el pasto junto a la pista 12/30 y se mete en el bosque. Se ve desde 1,2 px/m; de noche le brillan los ojos.
+- Para mirarlas: `?demo=1&view=transbordador&huevo=transbordador` o `?demo=1&view=zorro&huevo=zorro` (forzadas, se repiten cada pocos minutos; el zorro forzado sale también de día).
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).
