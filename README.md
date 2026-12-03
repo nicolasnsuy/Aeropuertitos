@@ -1166,6 +1166,17 @@ Argentinas (ARG), GOL (GLO), Azul (AZU), Air Europa (AEA) y Paranair
   pantalla de Nico (iPad/PC) y la densidad real de ADS-B en tierra
   en BOG/MVD a distintas horas.
 
+## Fase 27: BOG y MVD en main, luces de pista de lejos
+
+- Se mergeó la rama `aeropuertos-bog-mvd` (Bogotá SKBO y Montevideo SUMU): nunca había entrado a main, por eso no se veían. Aparecen en el selector junto a IAD y DCA; Regional sigue siendo solo IAD + DCA.
+- Fuera de EEUU ya no se pide el archivo NASR (la FAA solo publica EEUU): se usa directo el perfil de `lightingProfiles.ts`, sin el 404 en la consola.
+- **"Autos en las pistas" de IAD:** no eran autos. Ningún carril de tránsito cruza una pista; era el centerline de pista, una luz cada 15 m, que con el aeropuerto entero en pantalla quedaba como una franja rojo/blanca continua. Ahora es su propia categoría (`runwayCenter`) y aparece al acercar (escala efectiva 0,45 a 0,8). Los rangos de TDZ y rodaje, que venían de la cámara 2D vieja, también se corrieron hacia el zoom. De lejos la pista se dibuja con el borde, cada 60 m.
+
+### No verificado
+
+- BOG y MVD de día y de cerca: se vieron de noche y con el aeropuerto entero.
+- 56 carriles de camiones de servicio de IAD cruzan calles de rodaje (es lo que hay en OSM); no se tocaron.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

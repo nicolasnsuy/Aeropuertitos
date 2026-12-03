@@ -214,7 +214,7 @@ describe("buildAirfieldLights (Fase 10)", () => {
 describe("estilo de puntos: categorias y declutter (Fase 10.1)", () => {
   it("cada kind cae en su categoria", () => {
     expect(lightCategoryOf("edge")).toBe("runway");
-    expect(lightCategoryOf("centerline")).toBe("runway");
+    expect(lightCategoryOf("centerline")).toBe("runwayCenter");
     expect(lightCategoryOf("threshold")).toBe("runway");
     expect(lightCategoryOf("runwayEnd")).toBe("runway");
     expect(lightCategoryOf("als")).toBe("approach");
@@ -233,28 +233,28 @@ describe("estilo de puntos: categorias y declutter (Fase 10.1)", () => {
     }
   });
 
-  it("el rodaje es el ultimo en aparecer: fundido 0,10 -> 0,20", () => {
+  it("el rodaje es el ultimo en aparecer: fundido 0,30 -> 0,60 (Fase 27)", () => {
     expect(lightCategoryOpacity("taxiway", 0.05)).toBe(0);
     expect(lightCategoryOpacity("taxiway", 0.1)).toBe(0);
-    expect(lightCategoryOpacity("taxiway", 0.2)).toBe(1);
-    expect(lightCategoryOpacity("taxiway", 0.5)).toBe(1);
-    const mid = lightCategoryOpacity("taxiway", 0.15);
+    expect(lightCategoryOpacity("taxiway", 0.3)).toBe(0);
+    expect(lightCategoryOpacity("taxiway", 0.7)).toBe(1);
+    const mid = lightCategoryOpacity("taxiway", 0.45);
     expect(mid).toBeGreaterThan(0);
     expect(mid).toBeLessThan(1);
     // Monotono creciente dentro del rango.
-    expect(lightCategoryOpacity("taxiway", 0.13)).toBeLessThan(
-      lightCategoryOpacity("taxiway", 0.17)
+    expect(lightCategoryOpacity("taxiway", 0.4)).toBeLessThan(
+      lightCategoryOpacity("taxiway", 0.5)
     );
   });
 
-  it("TDZ y PAPI aparecen antes que el rodaje pero no de lejos", () => {
-    expect(lightCategoryOpacity("tdz", 0.03)).toBe(0);
-    expect(lightCategoryOpacity("tdz", 0.1)).toBe(1);
+  it("PAPI aparece pronto; TDZ, centerline y rodaje solo al acercar", () => {
     expect(lightCategoryOpacity("papi", 0.02)).toBe(0);
     expect(lightCategoryOpacity("papi", 0.085)).toBe(1);
-    // A la escala en que el rodaje recien empieza, TDZ ya es pleno.
-    expect(lightCategoryOpacity("tdz", 0.1)).toBe(1);
-    expect(lightCategoryOpacity("taxiway", 0.1)).toBe(0);
+    // Aeropuerto entero (~0,17 efectiva): solo borde, aproximacion y PAPI.
+    for (const cat of ["tdz", "runwayCenter", "taxiway"] as const) expect(lightCategoryOpacity(cat, 0.17)).toBe(0);
+    expect(lightCategoryOpacity("runway", 0.17)).toBe(1);
+    expect(lightCategoryOpacity("runwayCenter", 0.8)).toBe(1);
+    expect(lightCategoryOpacity("tdz", 0.8)).toBe(1);
   });
 
   it("lightDotOpacity es el atajo por kind de la misma regla", () => {

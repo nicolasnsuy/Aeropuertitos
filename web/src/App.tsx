@@ -819,7 +819,10 @@ export default function App() {
           .then((g) => { if (g) setGeoMap((m) => ({ ...m, [icao]: g })); })
           .catch(() => {});
       }
-      if (!(icao in nasrMap)) {
+      // La FAA solo publica EEUU (prefijo K): afuera ni se pide, sin 404.
+      if (!(icao in nasrMap) && !icao.startsWith("K")) {
+        setNasrMap((m) => ({ ...m, [icao]: lightingProfileFor(icao) }));
+      } else if (!(icao in nasrMap)) {
         fetch(`/geometry/${icao}-nasr.json`)
           .then((r) => (r.ok ? r.json() : null))
           // Sin archivo NASR (la FAA solo publica EEUU): el perfil de

@@ -117,6 +117,7 @@ export const FIXTURE_MAX_TRIANGLES = 24;
 // la categoria no tiene luminarias (PAPI).
 export const FIXTURE_FADE_RANGES: Record<LightCategory, [number, number] | null> = {
   runway: [0.5, 0.85],
+  runwayCenter: [0.5, 0.85],
   approach: [0.5, 0.85],
   tdz: [0.6, 0.95],
   papi: null,

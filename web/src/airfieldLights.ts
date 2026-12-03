@@ -141,12 +141,18 @@ export function centerlineMapColor(distFromAM: number, lengthM: number): string 
 //    los ~7.300 puntos). Los fundidos son suaves (smoothstep entre
 //    los dos extremos del rango) para que nada salte al hacer zoom.
 
-export type LightCategory = "runway" | "approach" | "tdz" | "papi" | "taxiway";
+// Fase 27: el centerline de pista es su propia categoria. Va cada 15 m:
+// con el aeropuerto entero en pantalla (~0,24 px/m) quedaba un punto de
+// 3 px cada 3,6 px, una franja rojo/blanca continua que se leia como una
+// fila de autos sobre la pista. Ahora solo el borde (cada 60 m) dibuja la
+// pista de lejos y el centerline aparece al acercar.
+export type LightCategory = "runway" | "runwayCenter" | "approach" | "tdz" | "papi" | "taxiway";
 
 export function lightCategoryOf(kind: AirfieldLightKind): LightCategory {
   switch (kind) {
-    case "edge":
     case "centerline":
+      return "runwayCenter";
+    case "edge":
     case "threshold":
     case "runwayEnd":
       return "runway";
@@ -170,6 +176,7 @@ export function lightCategoryOf(kind: AirfieldLightKind): LightCategory {
 // los 6 px fijos anteriores a zoom de aeropuerto completo.
 export const LIGHT_SIZE_WORLD_M: Record<LightCategory, number> = {
   runway: 2.6,
+  runwayCenter: 2.2,
   approach: 2.8,
   tdz: 2.0,
   papi: 2.4,
@@ -201,12 +208,16 @@ export function lightPointSizePx(
 // Rangos de fundido por escala efectiva [aparece, pleno]: por debajo
 // del primer valor la categoria es invisible; por encima del segundo,
 // opacidad plena. null = siempre visible (pista y aproximacion).
+// Fase 27: los rangos venian de la camara 2D vieja, donde 0,1 px/m ya era
+// "de cerca"; con la vista fija el aeropuerto entero esta en ~0,17 de
+// escala efectiva y todo salia pleno. Las capas densas se corren al zoom.
 export const LIGHT_FADE_RANGES: Record<LightCategory, [number, number] | null> = {
   runway: null,
+  runwayCenter: [0.45, 0.8],
   approach: null,
-  tdz: [0.05, 0.1],
+  tdz: [0.45, 0.8],
   papi: [0.04, 0.085],
-  taxiway: [0.1, 0.2],
+  taxiway: [0.3, 0.6],
 };
 
 function smoothstep(x: number): number {
