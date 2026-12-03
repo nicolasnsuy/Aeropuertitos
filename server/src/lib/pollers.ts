@@ -1,6 +1,6 @@
 import { AirportConfig } from "../config/airports.js";
 import { parseAtis, ParsedAtis } from "./atis.js";
-import { ADSBLOL_KEY, adsbGate, adsbLolBudget, GATE_SKIP_MS, HttpError, isThrottle } from "./hostGate.js";
+import { ADSBLOL_KEY, adsbGate, adsbLolBudget, GATE_SKIP_MS, HttpError, isThrottle, retryAfterSec } from "./hostGate.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -102,8 +102,8 @@ export class AirportPoller {
     try {
       const res = await fetch(url, { signal: ctrl.signal, headers: { "User-Agent": "Aeropuertitos/0.1 (uso interno)", ...extra } });
       if (!res.ok) {
-        const ra = Number(res.headers.get("retry-after"));
-        throw new HttpError(res.status, Number.isFinite(ra) && ra > 0 ? ra : null);
+        const ra = retryAfterSec((n) => res.headers.get(n));
+        throw new HttpError(res.status, ra);
       }
       return await res.json();
     } finally {

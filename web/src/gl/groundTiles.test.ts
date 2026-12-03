@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   TILE_GEN_BUDGET_MS,
+  TILE_GEN_STARVATION_MS,
   TILE_SIZE_M,
   TileGenBudget,
   TileLru,
@@ -259,19 +260,27 @@ describe("TileGenBudget (Fase 12.2)", () => {
     expect(b2.allowance(0)).toBe(2);
   });
 
-  it("con tiles caros en una maquina lenta no entra ninguno por frame", () => {
+  it("con tiles caros en una maquina lenta no entra ninguno por frame, salvo inanicion", () => {
     const b = new TileGenBudget();
     b.noteGeneration(30); // 30 ms por tile: 6/30 = 0
     expect(b.allowance(0)).toBe(0);
+    expect(b.allowance(TILE_GEN_STARVATION_MS)).toBe(1);
   });
 
-  it("si el frame anterior fue lento no se genera, salvo inanicion", () => {
+  it("con el frame lento, los tiles baratos siguen saliendo de a uno", () => {
     const b = new TileGenBudget();
-    b.noteGeneration(2);
+    b.noteGeneration(5);
+    b.noteFrame(60);
+    expect(b.allowance(0)).toBe(1);
+  });
+
+  it("con el frame lento y tiles caros no se genera, salvo inanicion", () => {
+    const b = new TileGenBudget();
+    b.noteGeneration(20);
     b.noteFrame(50);
     expect(b.allowance(0)).toBe(0);
-    expect(b.allowance(1499)).toBe(0);
-    expect(b.allowance(1500)).toBe(1);
+    expect(b.allowance(TILE_GEN_STARVATION_MS - 1)).toBe(0);
+    expect(b.allowance(TILE_GEN_STARVATION_MS)).toBe(1);
   });
 
   it("la media exponencial sigue el costo medido", () => {

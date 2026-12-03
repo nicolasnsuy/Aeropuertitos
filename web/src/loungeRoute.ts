@@ -35,7 +35,16 @@ export type { Pt };
 export const LOUNGE_ROUTE = {
   CELL_M: 8,
   // Inflado de edificios: media manga del lounge (2,25 m) + margen.
-  INFLATE_M: 4.5,
+  // Fase 32: 7 m, los modelos de IAD salen algo mas anchos que la huella.
+  INFLATE_M: 7,
+  // Fase 32: zona de puertas. A menos de GATE_ZONE_M de un stand estan
+  // la manga y el avion estacionado: se puede pasar (los docks estan
+  // ahi) pero cuesta GATE_COST veces mas, y el atajo en linea recta no la
+  // cruza salvo a GATE_EXIT_M del origen o del destino. Antes el lounge
+  // iba pegado a la cara del concourse, por encima de mangas y aviones.
+  GATE_ZONE_M: 55,
+  GATE_COST: 8,
+  GATE_EXIT_M: 70,
   // Margen de bloqueo alrededor de la centerline de pista, ademas
   // de su media manga (la regla de la Fase 8.3 era 30 m sobre la
   // media manga para las rectas; en grilla alcanza con que la
@@ -253,6 +262,22 @@ class GridRouter implements LoungeRouter {
         );
       }
     }
+    // --- zona de puertas (2 = pasable con costo) ---
+    const Z = LOUNGE_ROUTE.GATE_ZONE_M;
+    for (const f of features) {
+      if (f.kind !== "parking_position" || !f.path.length) continue;
+      const [sx, sy] = f.path[Math.floor(f.path.length / 2)];
+      const c0 = Math.max(0, Math.floor((sx - Z - this.originX) / C));
+      const c1 = Math.min(this.cols - 1, Math.floor((sx + Z - this.originX) / C));
+      const r0 = Math.max(0, Math.floor((sy - Z - this.originY) / C));
+      const r1 = Math.min(this.rows - 1, Math.floor((sy + Z - this.originY) / C));
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const i = idx(c, r);
+        if (grid[i] !== 1) continue;
+        const p = cellCenter(c, r);
+        if (Math.hypot(p[0] - sx, p[1] - sy) <= Z) grid[i] = 2;
+      }
+    }
     let count = 0;
     for (let i = 0; i < grid.length; i++) if (grid[i]) count++;
     this.passableCells = count;
@@ -269,7 +294,7 @@ class GridRouter implements LoungeRouter {
   private passable(cx: number, cy: number): boolean {
     return (
       cx >= 0 && cy >= 0 && cx < this.cols && cy < this.rows &&
-      this.grid[cy * this.cols + cx] === 1
+      this.grid[cy * this.cols + cx] >= 1
     );
   }
 
@@ -291,17 +316,18 @@ class GridRouter implements LoungeRouter {
   // Linea de vista sobre la grilla: muestrea el tramo cada media
   // celda y exige celdas pasables (el atajo queda sobre superficie
   // y fuera de edificios, como el camino A*).
-  private los(a: Pt, b: Pt): boolean {
+  private los(a: Pt, b: Pt, from: Pt, to: Pt): boolean {
     const C = LOUNGE_ROUTE.CELL_M;
+    const E = LOUNGE_ROUTE.GATE_EXIT_M;
     const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const steps = Math.max(1, Math.ceil(dist / (C / 2)));
     for (let s = 0; s <= steps; s++) {
       const k = s / steps;
-      const [cx, cy] = this.cellOf([
-        a[0] + (b[0] - a[0]) * k,
-        a[1] + (b[1] - a[1]) * k,
-      ]);
+      const x = a[0] + (b[0] - a[0]) * k, y = a[1] + (b[1] - a[1]) * k;
+      const [cx, cy] = this.cellOf([x, y]);
       if (!this.passable(cx, cy)) return false;
+      if (this.grid[cy * this.cols + cx] === 2 &&
+        Math.hypot(x - from[0], y - from[1]) > E && Math.hypot(x - to[0], y - to[1]) > E) return false;
     }
     return true;
   }
@@ -384,7 +410,8 @@ class GridRouter implements LoungeRouter {
           }
           const ni = ny * cols + nx;
           if (closed[ni]) continue;
-          const ng = gScore[cur] + (dx !== 0 && dy !== 0 ? Math.SQRT2 : 1) * C;
+          const ng = gScore[cur] + (dx !== 0 && dy !== 0 ? Math.SQRT2 : 1) * C *
+            (this.grid[ni] === 2 ? LOUNGE_ROUTE.GATE_COST : 1);
           if (ng < gScore[ni]) {
             gScore[ni] = ng;
             fScore[ni] = ng + hOf(nx, ny);
@@ -422,7 +449,7 @@ class GridRouter implements LoungeRouter {
     let i = 0;
     while (i < pts.length - 1) {
       let j = pts.length - 1;
-      while (j > i + 1 && !this.los(pts[i], pts[j])) j--;
+      while (j > i + 1 && !this.los(pts[i], pts[j], from, to)) j--;
       out.push(pts[j]);
       i = j;
     }

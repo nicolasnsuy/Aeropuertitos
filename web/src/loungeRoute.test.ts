@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildLoungeRouter, type LoungeRouter } from "./loungeRoute";
+import { buildLoungeRouter, LOUNGE_ROUTE, type LoungeRouter } from "./loungeRoute";
 import {
   deriveLoungeDocks,
   routeCrossesRunway,
@@ -180,5 +180,32 @@ describe("loungeRoute: sintetico", () => {
     ];
     const router = buildLoungeRouter(feats);
     expect(router.route([-300, 0], [200, 0])).toBeNull();
+  });
+});
+
+describe("loungeRoute: lejos de las puertas (Fase 32)", () => {
+  it("KIAD: fuera de sus docks, el lounge no anda entre mangas y aviones", () => {
+    const geo = loadGeo("KIAD");
+    const stands = standsOf(geo);
+    const docks = deriveLoungeDocks(geo.features, stands).map((d) => d.point);
+    const router = buildLoungeRouter(geo.features);
+    const { GATE_ZONE_M, GATE_EXIT_M } = LOUNGE_ROUTE;
+    let total = 0, inGates = 0;
+    for (const from of docks) for (const to of docks) {
+      if (from === to) continue;
+      const r = router.route(from, to)!;
+      for (let i = 1; i < r.length; i++) {
+        const len = Math.hypot(r[i][0] - r[i - 1][0], r[i][1] - r[i - 1][1]);
+        for (let d = 0; d < len; d += 4) {
+          const k = d / len;
+          const x = r[i - 1][0] + (r[i][0] - r[i - 1][0]) * k, y = r[i - 1][1] + (r[i][1] - r[i - 1][1]) * k;
+          if (Math.hypot(x - from[0], y - from[1]) < GATE_EXIT_M || Math.hypot(x - to[0], y - to[1]) < GATE_EXIT_M) continue;
+          total += 4;
+          if (stands.some((s) => Math.hypot(s.x - x, s.y - y) < GATE_ZONE_M * 0.8)) inGates += 4;
+        }
+      }
+    }
+    expect(total).toBeGreaterThan(1000);
+    expect(inGates / total).toBeLessThan(0.15);
   });
 });
