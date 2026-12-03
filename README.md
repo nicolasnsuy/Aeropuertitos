@@ -1223,6 +1223,16 @@ Argentinas (ARG), GOL (GLO), Azul (AZU), Air Europa (AEA) y Paranair
 - Aviones reales: adsb.fi seguía bloqueando y adsb.lol seguía sin cupo al cerrar la fase.
 - La torre de control de Montevideo sigue sin modelo: OSM no la tiene.
 
+## Fase 31: rodaje sobre la línea y espera antes de la barra
+
+- El ajuste a la línea de rodaje de la Fase 22 movía solo la posición. Ahora el rumbo también sigue el eje de la calle (o de la pista) mientras el avión está ajustado, así se ve girar en las curvas en vez de deslizarse de costado. El peso del rumbo se suaviza igual que el corrimiento, sin saltos al entrar o salir (`taxiSnap` en `taxiSnap.ts`).
+- Espera antes de la barra (`holdShort.ts`, puro y con tests): las barras salen de donde cada línea de espera de OSM cruza un eje de rodaje (IAD: casi todas). Un avión quieto (menos de 2 kt), fuera de stand, a menos de 40 m de una barra sobre su calle y mirando hacia ella, se dibuja detenido con el morro a 2 m de la barra y alineado con la calle. Si hay varios en fila, solo el primero; los de atrás quedan donde los pone el ADS-B.
+- `?v=x,y,escala` ahora gana sobre la vista por defecto de `?demo=1`.
+
+### No verificado
+
+- El ajuste de rumbo en movimiento no se pudo ver en pantalla: el modo demo tiene a todos los aviones quietos y el ADS-B sigue bloqueado. La espera sí se verificó con un avión de prueba puesto a 15 m de una barra, corrido 4 m y torcido 15°.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

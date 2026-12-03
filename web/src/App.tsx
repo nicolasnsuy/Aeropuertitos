@@ -10,7 +10,9 @@ import Panel from "./ui/Panel";
 import { CLOUD_START_M } from "./gl/fieldMarks";
 import { COLLECTION_V2_KEY, collectionId, loadInkCollection } from "./collectionInk";
 import { pickTv, pushRecent, TV_HOLD_MS, TV_MOVE_MS, tvScale, tvView, type CameraView, type TvCandidate } from "./tv";
-import { buildTaxiIndex, taxiOffset, type TaxiIndex } from "./taxiSnap";
+import { buildTaxiIndex, taxiSnap, type TaxiIndex } from "./taxiSnap";
+import { assignHolds, holdStops, lerpDeg, type HoldStop } from "./holdShort";
+import { NOSE_GEAR_FROM_NOSE_FRAC } from "./parkedAnchor";
 import {
   KT_TO_MS,
   createMotionSample,
@@ -460,29 +462,73 @@ export default function App() {
   });
   // Fase 22: corrimiento vigente hacia la linea de rodaje, por avion.
   const taxiIndexRef = useRef(new WeakMap<GeoFeature[], TaxiIndex>());
-  const snapRef = useRef({ at: 0, off: new Map<string, [number, number]>() });
+  // Fase 31: cur = [dx, dy, peso del rumbo de la linea, rumbo de la linea].
+  const snapRef = useRef({ at: 0, off: new Map<string, [number, number, number, number]>() });
   const snapToTaxi = (s: GlAircraftState, dt: number) => {
     const off = snapRef.current.off;
-    let tx = 0, ty = 0;
+    let tx = 0, ty = 0, tw = 0, th = 0;
     if (s.ground && (s.speedKt ?? 0) >= 3 && s.headingDeg != null) {
       for (const ap of sceneAirportsRef.current) {
         let index = taxiIndexRef.current.get(ap.features);
         if (!index) taxiIndexRef.current.set(ap.features, (index = buildTaxiIndex(ap.features)));
-        const [dx, dy] = taxiOffset(index, s.x, s.y, s.headingDeg);
-        if (dx || dy) { tx = dx; ty = dy; break; }
+        const hit = taxiSnap(index, s.x, s.y, s.headingDeg);
+        if (hit) { tx = hit.dx; ty = hit.dy; tw = hit.k; th = hit.headingDeg; break; }
       }
     }
     let cur = off.get(s.hex);
     if (!cur) {
-      if (!tx && !ty) return;
-      off.set(s.hex, (cur = [0, 0]));
+      if (!tw) return;
+      off.set(s.hex, (cur = [0, 0, 0, th]));
     }
     const k = Math.min(1, dt * 1.5);
     cur[0] += (tx - cur[0]) * k;
     cur[1] += (ty - cur[1]) * k;
-    if (!tx && !ty && Math.hypot(cur[0], cur[1]) < 0.05) { off.delete(s.hex); return; }
+    cur[2] += (tw - cur[2]) * k;
+    if (tw) cur[3] = th;
+    if (!tw && Math.hypot(cur[0], cur[1]) < 0.05 && cur[2] < 0.02) { off.delete(s.hex); return; }
     s.x += cur[0];
     s.y += cur[1];
+    // El rumbo sigue la linea (las curvas de la calle se ven en el giro).
+    if (s.headingDeg != null) s.headingDeg = lerpDeg(s.headingDeg, cur[3], cur[2]);
+  };
+  // Fase 31: espera antes de la barra. Barras por escena (cache por
+  // identidad de features) y corrimiento suavizado por avion, como el de
+  // la linea: cur = [dx, dy, peso, rumbo de la calle].
+  const holdStopsRef = useRef(new WeakMap<GeoFeature[], HoldStop[]>());
+  const holdRef = useRef(new Map<string, [number, number, number, number]>());
+  const applyHolds = (list: GlAircraftState[], dt: number) => {
+    const occupants = new Set<string>();
+    for (const live of Object.values(liveMapRef.current)) for (const st of live?.stands?.list ?? []) if (st.hex) occupants.add(st.hex);
+    const stops: HoldStop[] = [];
+    for (const ap of sceneAirportsRef.current) {
+      let got = holdStopsRef.current.get(ap.features);
+      if (!got) holdStopsRef.current.set(ap.features, (got = holdStops(ap.features)));
+      stops.push(...got);
+    }
+    const byHex = new Map(list.map((s) => [s.hex, s]));
+    const cands = stops.length ? list.filter((s) => s.ground && !s.pushback && !s.remembered && !occupants.has(s.hex)) : [];
+    const placed = assignHolds(cands, stops, (hex) => {
+      const s = byHex.get(hex);
+      return NOSE_GEAR_FROM_NOSE_FRAC * aircraftSize(s?.type, s?.category).length;
+    });
+    const k = Math.min(1, dt * 1.2);
+    for (const s of list) {
+      const p = placed.get(s.hex);
+      let cur = holdRef.current.get(s.hex);
+      if (!cur) {
+        if (!p) continue;
+        holdRef.current.set(s.hex, (cur = [0, 0, 0, p.headingDeg]));
+      }
+      const tx = p ? p.x - s.x : 0, ty = p ? p.y - s.y : 0;
+      cur[0] += (tx - cur[0]) * k;
+      cur[1] += (ty - cur[1]) * k;
+      cur[2] += ((p ? 1 : 0) - cur[2]) * k;
+      if (p) cur[3] = p.headingDeg;
+      if (!p && cur[2] < 0.02) { holdRef.current.delete(s.hex); continue; }
+      s.x += cur[0];
+      s.y += cur[1];
+      s.headingDeg = s.headingDeg == null ? cur[3] : lerpDeg(s.headingDeg, cur[3], cur[2]);
+    }
   };
   const glSnapshotRef = useRef<() => GlAircraftState[]>(() => []);
   glSnapshotRef.current = () => {
@@ -541,8 +587,9 @@ export default function App() {
       out.push(s);
       seenHex.add(a.hex);
     }
+    applyHolds(out, snapDt);
     for (const hex of [...pool.byHex.keys()]) {
-      if (!seenHex.has(hex)) { pool.byHex.delete(hex); snapRef.current.off.delete(hex); }
+      if (!seenHex.has(hex)) { pool.byHex.delete(hex); snapRef.current.off.delete(hex); holdRef.current.delete(hex); }
     }
     return out;
   };
@@ -928,7 +975,7 @@ export default function App() {
     const d = panDeltaOrbit(card / 2, 0, v, DEFAULT_ORBIT);
     v.cx -= d.dx;
     v.cy -= d.dy;
-    if (DEMO_VIEW ?? VIEW_FORCE) Object.assign(viewRef.current, DEMO_VIEW ?? VIEW_FORCE);
+    if (VIEW_FORCE ?? DEMO_VIEW) Object.assign(viewRef.current, VIEW_FORCE ?? DEMO_VIEW);
     fittedForRef.current = scene;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, geoMap, sceneAirports]);
