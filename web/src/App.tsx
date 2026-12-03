@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEMO, DEMO_TIME, DEMO_VIEW, demoLive } from "./mode";
+import { AIRPORT_FORCE, DEMO, DEMO_TIME, TIME_FORCE, DEMO_VIEW, VIEW_FORCE, demoLive } from "./mode";
 import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData } from "./types";
 import { airlineForCallsign } from "./airlines";
 import { buildAirfieldLights } from "./airfieldLights";
@@ -161,14 +161,14 @@ export default function App() {
   const [tvMode, setTvMode] = useState(() => new URLSearchParams(location.search).get("tv") === "1");
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [airports, setAirports] = useState<AirportConfig[]>([]);
-  const [scene, setScene] = useState<string>("KIAD");
-  const [focus, setFocus] = useState<string>("KIAD");
+  const [scene, setScene] = useState<string>(AIRPORT_FORCE ?? "KIAD");
+  const [focus, setFocus] = useState<string>(AIRPORT_FORCE ?? "KIAD");
   const [geoMap, setGeoMap] = useState<Record<string, Geometry>>({});
   const [nasrMap, setNasrMap] = useState<Record<string, NasrData | null>>({});
   const [liveMap, setLiveMap] = useState<Record<string, LiveData>>({});
   const [selectedHex, setSelectedHex] = useState<string | null>(null);
   const [follow, setFollow] = useState(false);
-  const [mode, setMode] = useState<"auto" | "dia" | "noche">(DEMO ? DEMO_TIME : "auto");
+  const [mode, setMode] = useState<"auto" | "dia" | "noche">(DEMO ? DEMO_TIME : TIME_FORCE ?? "auto");
   const [tick, setTick] = useState(0);
   const [taxiRoute, setTaxiRoute] = useState<TaxiRouteData | null>(null);
   const [collection, setCollection] = useState<CollectionState>(() => loadInkCollection());
@@ -814,14 +814,20 @@ export default function App() {
   }, []);
 
   // Carga geometria y NASR de los aeropuertos de la escena, a demanda
+  // Fase 30: un pedido de geometria por aeropuerto. El efecto vuelve a correr
+  // cuando llega el NASR, y sin esto se bajaba el mismo archivo dos o tres
+  // veces (5 MB en Montevideo).
+  const geoPendingRef = useRef(new Set<string>());
   useEffect(() => {
     for (const icao of sceneIcaos) {
-      if (!geoMap[icao]) {
+      if (!geoMap[icao] && !geoPendingRef.current.has(icao)) {
+        geoPendingRef.current.add(icao);
         fetch(`/api/geometry/${icao}`)
           .then((r) => (r.ok ? r.json() : null))
           // Fase 28: plataformas que OSM no trae (Concourse E de IAD).
           .then((g) => { if (g) setGeoMap((m) => ({ ...m, [icao]: { ...g, features: deriveMissingAprons(g.features) } })); })
-          .catch(() => {});
+          .catch(() => {})
+          .finally(() => geoPendingRef.current.delete(icao));
       }
       // La FAA solo publica EEUU (prefijo K): afuera ni se pide, sin 404.
       if (!(icao in nasrMap) && !icao.startsWith("K")) {
@@ -922,7 +928,7 @@ export default function App() {
     const d = panDeltaOrbit(card / 2, 0, v, DEFAULT_ORBIT);
     v.cx -= d.dx;
     v.cy -= d.dy;
-    if (DEMO_VIEW) Object.assign(viewRef.current, DEMO_VIEW);
+    if (DEMO_VIEW ?? VIEW_FORCE) Object.assign(viewRef.current, DEMO_VIEW ?? VIEW_FORCE);
     fittedForRef.current = scene;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, geoMap, sceneAirports]);

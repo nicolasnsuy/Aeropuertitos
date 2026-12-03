@@ -22,6 +22,7 @@ import { writeFile, mkdir } from "node:fs/promises";
 import { applyHeightOverrides, dropDuplicateTowers, dropLooseWater, fetchExtras, mergeRunways } from "./geometry-extras.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { deriveHouses } from "./derive-houses.mjs";
 
 const AIRPORTS = {
   KIAD: { lat: 38.9531, lon: -77.4565 },
@@ -62,6 +63,16 @@ const ROAD_WIDTH = {
   primary: 15, primary_link: 8, secondary: 11,
 };
 const MAX_POLY_POINTS = 350; // tope de puntos por poligono grande (landuse/agua)
+// Fase 30: aeropuertos rodeados de barrios de casas bajas (Carrasco). Ahi
+// se traen todas las casas y las calles de barrio de la bbox cercana: sin
+// ellas el entorno quedaba como pasto vacio. En KDCA no: alla son miles de
+// edificios de ciudad y el filtro de contexto se queda.
+const SUBURB = new Set(["SUMU"]);
+const suburb = SUBURB.has(icao);
+const MINOR_ROAD_WIDTH = { tertiary: 9, unclassified: 6, residential: 6, living_street: 5 };
+// Casa sin altura en OSM: dos plantas bajas.
+const HOUSE_H = 5.5;
+const HOUSE_MAX_M2 = 300;
 
 const query = `[out:json][timeout:180];
 (
@@ -79,7 +90,7 @@ const query = `[out:json][timeout:180];
   relation["landuse"~"^(forest|grass|meadow)$"](${bboxNear});
   way["natural"="wood"](${bboxNear});
   relation["natural"="wood"](${bboxNear});
-);
+${suburb ? `  way["highway"~"^(${Object.keys(MINOR_ROAD_WIDTH).join("|")})$"](${bboxNear});\n` : ""});
 out body;
 >;
 out skel qt;`;
@@ -290,8 +301,10 @@ function emitBuilding(tags, w) {
   if (!closed) return; // edificios abiertos no se pueden extrudir ni rellenar
   const pts = ptsOf(w.nodes);
   if (pts.length < 4 || polyArea(pts) < 12) return; // descarta cobertizos minusculos
-  const h = heightFor("building", tags);
-  if (!(centroidDist(pts) <= 1600 || polyArea(pts) >= 250 || h >= 14)) return;
+  const area = polyArea(pts);
+  const h = !parseHeight(tags) && area < HOUSE_MAX_M2 && ["yes", "house", "residential", "detached", "semidetached_house", "terrace", "bungalow"].includes(tags.building)
+    ? HOUSE_H : heightFor("building", tags);
+  if (!suburb && !(centroidDist(pts) <= 1600 || area >= 250 || h >= 14)) return;
   emittedWays.add(w.id);
   emit("building", tags, w.nodes, { polygon: true, height: h });
 }
@@ -329,6 +342,15 @@ for (const w of ways) {
   }
   emittedWays.add(w.id);
   emit("road", w.tags, w.nodes, { polygon: false, width: ROAD_WIDTH[hw], bridge: !!w.tags.bridge && w.tags.bridge !== "no" });
+}
+// Calles de barrio (solo aeropuertos SUBURB, ya acotadas a la bbox cercana).
+if (suburb) {
+  for (const w of ways) {
+    const hw = w.tags?.highway;
+    if (!hw || !(hw in MINOR_ROAD_WIDTH) || emittedWays.has(w.id)) continue;
+    emittedWays.add(w.id);
+    emit("road", w.tags, w.nodes, { polygon: false, width: MINOR_ROAD_WIDTH[hw] });
+  }
 }
 
 // 6) Agua
@@ -376,6 +398,12 @@ for (const rel of relations) {
 const base = mergeRunways(dropDuplicateTowers(features));
 const extras = await fetchExtras(center, base);
 features.splice(0, features.length, ...(await applyHeightOverrides(icao, [...dropLooseWater(base, extras), ...extras])));
+// Fase 30: casas derivadas en los barrios (ver derive-houses.mjs).
+if (suburb) {
+  const houses = deriveHouses(features);
+  features.push(...houses);
+  console.log(`Casas derivadas: ${houses.length}`);
+}
 
 const counts = {};
 for (const f of features) counts[f.kind] = (counts[f.kind] || 0) + 1;

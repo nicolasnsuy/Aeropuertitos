@@ -34,7 +34,9 @@ export function groundExtent(
 ): GroundExtent | null {
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const f of features) {
-    if (!GROUND_EXTENT_KINDS.has(f.kind)) continue;
+    // Fase 30: los barrios de casas derivadas (Carrasco) tambien son mapa:
+    // sin esto quedaban bajo el anillo de nubes.
+    if (!GROUND_EXTENT_KINDS.has(f.kind) && f.derived !== "house") continue;
     for (const [x, y] of f.path) {
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;

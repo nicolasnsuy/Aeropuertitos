@@ -1207,6 +1207,22 @@ Argentinas (ARG), GOL (GLO), Azul (AZU), Air Europa (AEA) y Paranair
 - Al cerrar esta fase, adsb.fi y adsb.lol todavía rechazaban la IP de desarrollo por el exceso anterior. No se vieron aviones reales con el cambio, solo el demo grabado.
 - Fluidez del zoom medida a ojo no: el panel del navegador de prueba no da tiempos confiables.
 
+## Fase 30: cupo de adsb.lol y barrios de Montevideo
+
+- **Por qué el deploy seguía sin aviones:** adsb.lol permite unos 500 pedidos por día e IP sin clave; con uno cada 5-10 s el cupo se iba en una hora y después contestaba 429 hasta el día siguiente. adsb.fi bloqueó la IP con 403. El deploy local y la máquina de desarrollo comparten IP, así que los pedidos se sumaban.
+- adsb.fi es la fuente principal. adsb.lol queda de respaldo con presupuesto: `ADSBLOL_DAILY` pedidos en 24 h móviles (450 por defecto) y como mucho uno cada 30 s. Clave opcional en `ADSBLOL_KEY` (header `x-api-key`, gratis en https://www.adsb.lol/mmb).
+- `Retry-After` se respeta entero, hasta un día (antes se cortaba a 10 min).
+- `ADSB_OFF=1` apaga el ADS-B del server (desarrollo en la misma red que el deploy). El `launch.json` de desarrollo lo trae puesto.
+- **Montevideo:** OSM tiene las calles de los barrios alrededor de Carrasco pero casi ninguna casa. Para SUMU se bajan todas las casas y calles de barrio de la bbox cercana, y `scripts/derive-houses.mjs` genera casas a lo largo de las calles donde no hay nada (23.811, marcadas `derived: "house"`). Se dibujan con techo a dos aguas de teja o chapa, o plano con pretil, en una malla por sector de 600 m. Árboles de vereda en las calles de barrio. Las calles de barrio no llevan tránsito.
+- Las casas no cuentan para el tope de 6.000 edificios (que pasaba la escena entera a huellas planas) y entran en la extensión del mapa (antes quedaban bajo el anillo de nubes).
+- La geometría de un aeropuerto se pide una sola vez (antes, dos o tres: 5 MB en Montevideo).
+- URL: `?a=SUMU` abre ese aeropuerto, `?t=day|night` fija día o noche y `?v=x,y,escala` abre una vista exacta.
+
+### No verificado
+
+- Aviones reales: adsb.fi seguía bloqueando y adsb.lol seguía sin cupo al cerrar la fase.
+- La torre de control de Montevideo sigue sin modelo: OSM no la tiene.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

@@ -37,6 +37,28 @@ describe("HostGate (Fase 29)", () => {
   });
 });
 
+describe("DailyBudget (Fase 30)", () => {
+  it("no pasa del cupo en 24 h y lo recupera cuando vence", async () => {
+    const { DailyBudget } = await import("../src/lib/hostGate.js");
+    let t = 0;
+    const b = new DailyBudget(3, () => t);
+    expect([b.take(), b.take(), b.take(), b.take()]).toEqual([true, true, true, false]);
+    t = 24 * 3_600_000 - 1;
+    expect(b.take()).toBe(false);
+    t = 24 * 3_600_000 + 1;
+    expect(b.left()).toBe(3);
+  });
+  it("ADSBLOL_DAILY por defecto 450", async () => {
+    const { adsbLolDaily } = await import("../src/lib/hostGate.js");
+    expect([undefined, "", "abc", "-1", "950"].map(adsbLolDaily)).toEqual([450, 450, 450, 450, 950]);
+  });
+  it("Retry-After largo se respeta (cupo diario)", async () => {
+    const { HostGate } = await import("../src/lib/hostGate.js");
+    const g = new HostGate(1000, () => 0);
+    expect(g.penalize("a", 3 * 3600)).toBe(3 * 3_600_000);
+  });
+});
+
 describe("adsbPollSec (Fase 29)", () => {
   it("acepta 5, 10 o 30 y si no, 10", async () => {
     const { adsbPollSec } = await import("../src/lib/pollers.js");

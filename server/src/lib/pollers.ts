@@ -1,8 +1,14 @@
 import { AirportConfig } from "../config/airports.js";
 import { parseAtis, ParsedAtis } from "./atis.js";
-import { adsbGate, GATE_SKIP_MS, HttpError, isThrottle } from "./hostGate.js";
+import { ADSBLOL_KEY, adsbGate, adsbLolBudget, GATE_SKIP_MS, HttpError, isThrottle } from "./hostGate.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// adsb.lol como respaldo: como mucho un pedido cada 30 s (Fase 30), asi
+// el cupo diario rinde horas y no minutos. La reproduccion con retraso
+// interpola entre fixes, asi que 30 s se siguen viendo fluidos.
+export const ADSBLOL_MIN_MS = 30_000;
+let lastLolAt = 0;
 
 // Fase 29: cada cuanto se pide ADS-B (ADSB_POLL_SEC = 5, 10 o 30; por
 // defecto 10). El cliente reproduce con 60 s de retraso e interpola
@@ -90,11 +96,11 @@ export class AirportPoller {
 
   stop() { this.timers.forEach(clearInterval); }
 
-  private async fetchJson(url: string, timeoutMs = 10000): Promise<any> {
+  private async fetchJson(url: string, timeoutMs = 10000, extra: Record<string, string> = {}): Promise<any> {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { signal: ctrl.signal, headers: { "User-Agent": "Aeropuertitos/0.1 (uso interno)" } });
+      const res = await fetch(url, { signal: ctrl.signal, headers: { "User-Agent": "Aeropuertitos/0.1 (uso interno)", ...extra } });
       if (!res.ok) {
         const ra = Number(res.headers.get("retry-after"));
         throw new HttpError(res.status, Number.isFinite(ra) && ra > 0 ? ra : null);
@@ -119,9 +125,14 @@ export class AirportPoller {
         // Compuerta compartida: un pedido por segundo por host entre todos
         // los aeropuertos, y si el host nos freno, se prueba el otro.
         if (adsbGate.waitMs(host) > GATE_SKIP_MS) continue;
+        // adsb.lol: solo dentro del presupuesto diario (respaldo).
+        const lol = host === "api.adsb.lol";
+        if (lol && Date.now() - lastLolAt < ADSBLOL_MIN_MS) continue;
+        if (lol && !adsbLolBudget.take()) continue;
+        if (lol) lastLolAt = Date.now();
         try {
           await sleep(adsbGate.reserve(host));
-          const data = await this.fetchJson(url);
+          const data = await this.fetchJson(url, 10000, lol && ADSBLOL_KEY ? { "x-api-key": ADSBLOL_KEY } : {});
           adsbGate.ok(host);
           const ac = Array.isArray(data?.ac) ? data.ac : [];
           this.adsb.data = ac

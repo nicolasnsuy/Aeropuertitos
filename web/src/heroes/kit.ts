@@ -93,6 +93,18 @@ export class HeroKit {
     list.push(g);
   }
 
+  // Malla cruda ya armada (Fase 30): triangulos y color por vertice, en
+  // UNA geometria (miles de casas sin miles de objetos).
+  raw(pos: number[], col: number[]) {
+    if (!pos.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
+    g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
+    g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col), 3));
+    g.computeVertexNormals();
+    this.solid.push(g);
+  }
+
   // Cuadrilatero, antihorario visto desde afuera.
   quad(a: P3, b: P3, c: P3, d: P3, color: string, uv?: [P2, P2, P2, P2]) {
     const g = new THREE.BufferGeometry();

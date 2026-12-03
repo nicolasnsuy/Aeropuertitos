@@ -1,7 +1,85 @@
 // Edificios modelados a mano (Fase 21). Cada uno reemplaza una huella OSM,
 // asi queda ubicado con ella (tambien en Regional, donde la placa se corre).
+import * as THREE from "three";
 import type { GeoFeature } from "../types";
 import { C, ccw, Frame, frameOf, HeroKit, inside, signedArea, type P2, type P3 } from "./kit";
+
+// ---------- casas (Fase 30) ----------
+// Casas de barrio: paredes claras y techo a dos aguas (teja o chapa) o
+// plano con pretil. Todas en una sola malla por llamada.
+export const HOUSE_MAX_M2 = 300;
+export const HOUSE_MAX_H = 6;
+const WALLS = ["#f4ecdf", "#efe3cf", "#e9e4da", "#f2dccb", "#e6dccb", "#f6f1e7"];
+const TILES = ["#b4553e", "#a14b3a", "#c26a4b", "#8f4636", "#7d8590", "#5f6670", "#9aa0a6"];
+
+export const isHouse = (f: GeoFeature) => {
+  if (f.kind !== "building" || !f.polygon || f.path.length < 4 || f.name) return false;
+  if ((f.height ?? 8) > HOUSE_MAX_H) return false;
+  return Math.abs(signedArea(f.path)) < HOUSE_MAX_M2;
+};
+
+function hashStr(x: number, y: number, k: number): number {
+  let h = Math.imul(Math.round(x * 3) | 0, 374761393) ^ Math.imul(Math.round(y * 3) | 0, 668265263) ^ Math.imul(k, 2246822519);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+// Una malla por sector de HOUSE_SECTOR_M: el renderer recorta por sector,
+// y una sola malla de 7 km quedaba asignada al sector del medio.
+export const HOUSE_SECTOR_M = 600;
+
+export function houses(k: HeroKit, feats: GeoFeature[]): void {
+  const buckets = new Map<string, { pos: number[]; col: number[] }>();
+  let pos: number[] = [], col: number[] = [];
+  const c = new THREE.Color();
+  // Triangulo en metros locales (x este, y norte, z arriba) -> three.
+  const tri = (a: P3, b: P3, d: P3, hex: string) => {
+    c.set(hex);
+    for (const p of [a, b, d]) { pos.push(p[0], p[2], -p[1]); col.push(c.r, c.g, c.b); }
+  };
+  const quad = (a: P3, b: P3, d: P3, e: P3, hex: string) => { tri(a, b, d, hex); tri(a, d, e, hex); };
+  for (const f of feats) {
+    const { f: fr, len, wid } = frameOf(f.path);
+    if (len < 2 || wid < 2) continue;
+    const [ox, oy] = fr.at(len / 2, wid / 2);
+    const key = `${Math.floor(ox / HOUSE_SECTOR_M)},${Math.floor(oy / HOUSE_SECTOR_M)}`;
+    let b = buckets.get(key);
+    if (!b) buckets.set(key, (b = { pos: [], col: [] }));
+    pos = b.pos;
+    col = b.col;
+    const r = (n: number) => hashStr(ox, oy, n);
+    const h = f.height ?? 5.5;
+    const two = h > 4.2;
+    const eave = two ? 5.2 : 2.9;
+    const wall = WALLS[Math.floor(r(1) * WALLS.length)];
+    const roofHex = TILES[Math.floor(r(2) * TILES.length)];
+    const P = (s: number, t: number, z: number): P3 => [...fr.at(s, t), z];
+    // Paredes (antihorario visto desde afuera: el marco deja t a la izquierda).
+    const ring: [number, number][] = [[0, 0], [len, 0], [len, wid], [0, wid]];
+    for (let i = 0; i < 4; i++) {
+      const [s0, t0] = ring[i], [s1, t1] = ring[(i + 1) % 4];
+      quad(P(s0, t0, 0), P(s1, t1, 0), P(s1, t1, eave), P(s0, t0, eave), wall);
+    }
+    if (r(3) < 0.25) {
+      // Techo plano con pretil bajo.
+      quad(P(0, 0, eave + 0.5), P(len, 0, eave + 0.5), P(len, wid, eave + 0.5), P(0, wid, eave + 0.5), "#d9d2c6");
+      for (let i = 0; i < 4; i++) {
+        const [s0, t0] = ring[i], [s1, t1] = ring[(i + 1) % 4];
+        quad(P(s0, t0, eave), P(s1, t1, eave), P(s1, t1, eave + 0.5), P(s0, t0, eave + 0.5), wall);
+      }
+      continue;
+    }
+    // Dos aguas: cumbrera sobre el lado largo, alero de 0,4 m.
+    const o = 0.4, rise = Math.min(3.2, wid * 0.32);
+    const top = eave + rise;
+    quad(P(-o, -o, eave - 0.15), P(len + o, -o, eave - 0.15), P(len + o, wid / 2, top), P(-o, wid / 2, top), roofHex);
+    quad(P(len + o, wid + o, eave - 0.15), P(-o, wid + o, eave - 0.15), P(-o, wid / 2, top), P(len + o, wid / 2, top), roofHex);
+    // Hastiales.
+    tri(P(0, 0, eave), P(0, wid, eave), P(0, wid / 2, top), wall);
+    tri(P(len, wid, eave), P(len, 0, eave), P(len, wid / 2, top), wall);
+  }
+  for (const b of buckets.values()) k.raw(b.pos, b.col);
+}
 
 // ---------- terminal principal de Dulles ----------
 // Columnas de 20 m del lado tierra y 12 m del lado aire, cada 40 pies
