@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  FAR_ENTER_PX,
+  FAR_EXIT_PX,
+  wantFar,
   FULL_ENTER_PX,
   FULL_EXIT_PX,
   desiredLod,
@@ -67,5 +70,17 @@ describe("resolveLods (tope por calidad)", () => {
     const out = resolveLods(items, 25);
     expect(out.get("A")).toBe("full");
     expect(out.get("B")).toBe("simple");
+  });
+});
+
+describe("wantFar (Fase 28)", () => {
+  it("entra por debajo de FAR_ENTER_PX y sale recien sobre FAR_EXIT_PX", () => {
+    expect(wantFar(FAR_ENTER_PX - 1, false, false)).toBe(true);
+    expect(wantFar(FAR_ENTER_PX + 1, false, false)).toBe(false);
+    expect(wantFar(FAR_ENTER_PX + 1, true, false)).toBe(true);
+    expect(wantFar(FAR_EXIT_PX + 1, true, false)).toBe(false);
+  });
+  it("el seleccionado nunca va lejano", () => {
+    expect(wantFar(5, true, true)).toBe(false);
   });
 });

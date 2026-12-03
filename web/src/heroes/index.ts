@@ -2,13 +2,13 @@
 import type { GeoFeature } from "../types";
 import { ccw, Frame, HeroKit, inside, signedArea, type P2 } from "./kit";
 import {
-  concourse, curvedTerminal, garage, hangar, mainTerminal, metroStation, railViaduct, simpleTower, terminalDomes, towerFromParts,
+  archTerminal, concourse, curvedTerminal, elevatedRoad, roadViaduct, garage, hangar, mainTerminal, metroStation, railViaduct, simpleTower, terminalDomes, towerFromParts,
 } from "./models";
 
 const CONCOURSE_H = 13;
 const HANGAR_MIN_M2 = 1500;
 
-export type HeroKind = "main" | "domes" | "curved" | "concourse" | "garage" | "hangar" | "tower";
+export type HeroKind = "main" | "domes" | "curved" | "arch" | "concourse" | "garage" | "hangar" | "tower";
 
 export function heroKind(f: GeoFeature): HeroKind | null {
   if (!f.polygon || f.path.length < 4) return null;
@@ -16,6 +16,9 @@ export function heroKind(f: GeoFeature): HeroKind | null {
   if (f.kind === "terminal" && /Dulles.*Main Terminal/i.test(name)) return "main";
   if (f.kind === "terminal" && name === "Terminal 2") return "domes";
   if (f.kind === "terminal" && name === "Terminal 1") return "curved";
+  if (f.kind === "terminal" && /^Carrasco Terminal de Pasajeros$/i.test(name)) return "arch";
+  // Las de carga son galpones: caja comun, no salas vidriadas (Fase 28).
+  if (/carga|cargo/i.test(name)) return null;
   if (f.kind === "terminal" && /concourse|gates|arrivals|terminal/i.test(name)) return "concourse";
   if (/^(garage|parking) \w+$/i.test(name) && f.kind === "building") return "garage";
   if (/(ramp|control) tower|torre de control/i.test(name)) return "tower";
@@ -70,6 +73,7 @@ export function buildHeroes(features: GeoFeature[]): { kit: HeroKit; replaced: S
       if (kind === "main") mainTerminal(kit, f.path);
       else if (kind === "domes") concourse(kit, f.path, Math.max(CONCOURSE_H, Math.min(16, h)), false);
       else if (kind === "curved") curvedTerminal(kit, f.path, Math.max(CONCOURSE_H, Math.min(16, h)));
+      else if (kind === "arch") archTerminal(kit, f.path);
       else if (kind === "concourse") concourse(kit, f.path, Math.max(CONCOURSE_H, Math.min(16, h)));
       else if (kind === "garage") garage(kit, f.path, Math.max(9.6, h));
       else if (kind === "hangar") hangar(kit, f.path, Math.max(11, Math.min(24, h)), nearestApron(mid(f.path)));
@@ -90,6 +94,7 @@ export function buildHeroes(features: GeoFeature[]): { kit: HeroKit; replaced: S
 
   const elevated = features.filter((f) => f.kind === "rail" && f.bridge);
   for (const f of elevated) railViaduct(kit, f.path);
+  for (const f of features) if (elevatedRoad(f)) roadViaduct(kit, f.path, f.width ?? 8);
   const station = stationOf(features);
   if (station) {
     const { a, b, offs } = station;

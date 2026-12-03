@@ -124,7 +124,7 @@ import {
   type AircraftLights,
 } from "./aircraftModel";
 import { gearVisible, propMode } from "./modelDetails";
-import { resolveLods, type Lod, type LodItem } from "./lod";
+import { resolveLods, wantFar, type Lod, type LodItem } from "./lod";
 import {
   NIGHT_VIS,
   beaconIntensity,
@@ -327,6 +327,8 @@ interface AircraftNode {
   lastSeenAt: number;
   // Fase 8.1: LOD vigente del nodo y luces (con su fase por hex).
   lod: Lod;
+  // Fase 28: malla lejana de un solo draw (ver wantFar).
+  far: boolean;
   phase: number;
   lights: AircraftLights;
   // Fase 8.3: factor de tamano de dibujo aplicado al grupo.
@@ -346,7 +348,7 @@ interface AircraftNode {
   lastUpdateMs: number;
   // Fase 22: marca de parada vigente y cuanto pesa sobre la posicion
   // reportada (0 a 1), para entrar y salir del puesto sin saltos.
-  stop: { x: number; y: number } | null;
+  stop: { x: number; y: number; room?: number } | null;
   park: number;
 }
 
@@ -1552,12 +1554,12 @@ export class GlRenderer {
 
   // Marca de parada de cada puesto por su punto (Fase 22): la punta de la
   // linea de guia, la misma que usa la caja pintada.
-  private standStopCache = new WeakMap<GeoFeature[], Map<string, { x: number; y: number; headingDeg: number }>>();
-  private standStopsFor(data: GlPlateData): Map<string, { x: number; y: number; headingDeg: number }> {
+  private standStopCache = new WeakMap<GeoFeature[], Map<string, { x: number; y: number; headingDeg: number; room: number }>>();
+  private standStopsFor(data: GlPlateData): Map<string, { x: number; y: number; headingDeg: number; room: number }> {
     let table = this.standStopCache.get(data.features);
     if (!table) {
       table = new Map(standBoxes(data.features).map((b) => [standPointKey(b.mid[0], b.mid[1]), {
-        x: b.nose[0], y: b.nose[1], headingDeg: headingFromVector(b.ux, b.uy),
+        x: b.nose[0], y: b.nose[1], headingDeg: headingFromVector(b.ux, b.uy), room: b.room,
       }]));
       this.standStopCache.set(data.features, table);
     }
@@ -2756,7 +2758,7 @@ export class GlRenderer {
     // standOrientation.ts): el estacionado se dibuja con el rumbo de
     // la puerta, no con el rumbo ADS-B (a menudo el ultimo de rodaje
     // o un valor congelado, con el avion "mirando a la pista").
-    const standByHex = new Map<string, { x: number; y: number }>();
+    const standByHex = new Map<string, { x: number; y: number; room?: number }>();
     const standHeadingByHex = new Map<string, number>();
     for (const p of this.plates) {
       const orientations = this.standOrientationsFor(p.data);
@@ -2813,8 +2815,9 @@ export class GlRenderer {
           : dt;
       const params = paramsByHex.get(ac.hex)!;
       const lod = lods.get(ac.hex) ?? "simple";
+      const far = lod === "simple" && wantFar(params.length * view.scale * sizeF, prevNode?.far ?? false, ac.hex === selectedHex);
       const livery = resolveLivery(ac.callsign, ac.reg);
-      const key = `${geometryKey(params, lod)}|${livery.id}|${params.cargo ? "cargo" : "pax"}`;
+      const key = `${geometryKey(params, lod)}|${livery.id}|${params.cargo ? "cargo" : "pax"}${far ? "|far" : ""}`;
       let node = this.aircraft.get(ac.hex);
       if (!node || node.paramsKey !== key) {
         if (node) {
@@ -2822,7 +2825,7 @@ export class GlRenderer {
           disposeAircraftLights(node.lights);
         }
         const mats = liveryMaterials(livery, ac.reg, params, lod, quality.liverySideMaxPx);
-        const built = buildAircraft(params, mats, lod);
+        const built = buildAircraft(params, mats, lod, far);
         built.group.traverse((o) => {
           if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = castShadows;
         });
@@ -2835,7 +2838,7 @@ export class GlRenderer {
         node = {
           outer, inner, props: built.props, gear: built.gear, propBlades: built.propBlades, paramsKey: key,
           heading: (INK ? standHeadingByHex.get(ac.hex) : null) ?? ac.headingDeg ?? 0, bank: 0, pitch: 0, lastSeenAt: nowMs,
-          lod, phase: phaseForId(ac.hex), lights: built.lights,
+          lod, far, phase: phaseForId(ac.hex), lights: built.lights,
           sizeF: 0, // se aplica abajo, junto con el resto del frame
           glow: null,
           lightsNight: null,
@@ -2870,6 +2873,9 @@ export class GlRenderer {
         quality.strobes && strobesActive(ac.ground, ac.speedKt)
           ? strobeIntensity(tSec, node.phase) * strobeFactor(this.night)
           : 0;
+      // Fase 28: un sprite apagado no se dibuja (de dia eran un tercio
+      // de los draws del cuadro).
+      for (const m of [...lights.navMats, lights.beaconMat, lights.strobeMat]) m.visible = m.opacity > 0.01;
       // Rumbo suavizado + banqueo por velocidad de giro
       // Fase 12.1: si el avion ocupa un stand con orientacion
       // derivada, el rumbo objetivo es el de la puerta (el suavizado

@@ -4,6 +4,7 @@
 import { hash01 } from "./groundDetail";
 import { groundExtent } from "./gl/groundTexture";
 import { stationOf } from "./heroes";
+import { elevatedRoad, MIN_BRIDGE_M } from "./heroes/models";
 import { rasterize } from "./inkGround";
 import { parkingStripeLines } from "./roads";
 import { pointInPolygon, polygonArea } from "./terminalFront";
@@ -13,7 +14,8 @@ type Pt = [number, number];
 export interface Tree { x: number; y: number; h: number; conifer: boolean; tone: number }
 export interface ParkedCar { x: number; y: number; ang: number; tone: number }
 export interface Mast { x: number; y: number; ang: number }
-export interface Lane { path: Pt[]; cum: number[]; len: number; off: number; dir: 1 | -1; truck: boolean; mps: number }
+// bridge: el carril va sobre un viaducto (Fase 28); la altura sale de roadDeckZ.
+export interface Lane { path: Pt[]; cum: number[]; len: number; off: number; dir: 1 | -1; truck: boolean; mps: number; bridge?: boolean }
 export interface TrainLine { path: Pt[]; cum: number[]; len: number; stop: number | null }
 export interface LifePlan { trees: Tree[]; cars: ParkedCar[]; masts: Mast[]; lanes: Lane[]; trains: TrainLine[] }
 
@@ -204,6 +206,7 @@ export function planLife(features: GeoFeature[]): LifePlan {
     const w = f.width ?? 8;
     const add = (off: number, dir: 1 | -1) => plan.lanes.push({
       path: f.path, cum, len, off, dir, truck: service, mps: service ? 7 : w >= 20 ? 20 : 12,
+      ...(elevatedRoad(f) && len >= MIN_BRIDGE_M ? { bridge: true } : {}),
     });
     // Autopista y avenida: carriles en el sentido de la via de OSM. El resto,
     // doble mano por la derecha (off positivo = izquierda del sentido).

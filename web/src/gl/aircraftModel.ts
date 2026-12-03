@@ -46,6 +46,10 @@ export function setLiveryTextureBudgetMB(mb: number): void {
 }
 
 interface LiveryMaterials {
+  // Fase 28: colores llanos para la malla lejana (cola y costado, que
+  // en los materiales van como textura).
+  farTail: string;
+  farSide: string;
   fuselage: THREE.Material;
   decal: THREE.Material;
   decalFlip: THREE.Material;
@@ -316,6 +320,8 @@ export function liveryMaterials(
     ...nightFlipProps,
   });
   const mats: LiveryMaterials = {
+    farTail: spec.tailPrimary,
+    farSide: spec.fuselageSide,
     fuselage: surface({
       color: spec.fuselageTop,
       roughness: finish.roughness, metalness: finish.metalness,
@@ -979,6 +985,65 @@ function collapse(group: THREE.Group, geos: THREE.BufferGeometry[], tag: string,
   }
 }
 
+// ---- malla lejana (Fase 28) ----
+// Todo el avion en una sola geometria con color por vertice y un
+// material compartido: de lejos no se ven texturas ni titulos, y asi
+// cada avion cuesta un draw por pasada (antes, uno por material).
+const farMat = surface({ color: "#ffffff", vertexColors: true, roughness: 0.5, metalness: 0.1, side: THREE.DoubleSide });
+const farCache = new Map<THREE.BufferGeometry[], Map<LiveryMaterials, THREE.BufferGeometry>>();
+
+function farColor(mat: THREE.Material, mats: LiveryMaterials): THREE.Color | null {
+  if (mat === propMat) return null;
+  if (mat === mats.tail) return new THREE.Color(mats.farTail);
+  if (mat === mats.decal || mat === mats.decalFlip) return new THREE.Color(mats.farSide);
+  const c = (mat as THREE.MeshStandardMaterial).color;
+  return c ? c.clone() : null;
+}
+
+function flattenFar(g: THREE.Group, geos: THREE.BufferGeometry[], mats: LiveryMaterials): void {
+  const meshes = g.children.filter((o) => (o as THREE.Mesh).isMesh) as THREE.Mesh[];
+  let byMats = farCache.get(geos);
+  if (!byMats) farCache.set(geos, (byMats = new Map()));
+  let geo = byMats.get(mats);
+  if (!geo) {
+    const parts: THREE.BufferGeometry[] = [];
+    for (const m of meshes) {
+      const list = Array.isArray(m.material) ? m.material : [m.material];
+      // Rangos por material: los grupos de la geometria indexada valen
+      // igual en la no indexada (un vertice por indice).
+      const groups = Array.isArray(m.material) && m.geometry.groups.length
+        ? m.geometry.groups.map((gr) => ({ start: gr.start, count: gr.count, mat: list[gr.materialIndex ?? 0] }))
+        : null;
+      const part = bake(m);
+      const n = part.getAttribute("position").count;
+      const col = new Float32Array(n * 3);
+      const paint = (from: number, to: number, c: THREE.Color) => {
+        for (let i = from; i < Math.min(n, to); i++) col.set([c.r, c.g, c.b], i * 3);
+      };
+      let any = false;
+      if (groups) {
+        for (const gr of groups) {
+          const c = gr.mat ? farColor(gr.mat, mats) : null;
+          if (c) { paint(gr.start, gr.start + gr.count, c); any = true; }
+        }
+      } else {
+        const c = farColor(list[0], mats);
+        if (c) { paint(0, n, c); any = true; }
+      }
+      if (!any) { part.dispose(); continue; }
+      part.setAttribute("color", new THREE.BufferAttribute(col, 3));
+      parts.push(part);
+    }
+    geo = mergeGeometries(parts)!;
+    for (const p of parts) p.dispose();
+    byMats.set(mats, geo);
+  }
+  g.remove(...meshes);
+  const one = new THREE.Mesh(geo, farMat);
+  one.castShadow = true;
+  g.add(one);
+}
+
 export interface BuiltAircraft {
   group: THREE.Group;
   props: THREE.Object3D[];
@@ -997,7 +1062,12 @@ export interface BuiltAircraft {
 // Fase 10 (defensivo): si el armado FULL falla por cualquier motivo,
 // se reintenta con el constructor SIMPLE de siempre: un avion con el
 // modelo generico, nunca un avion ausente.
-export function buildAircraft(p: ModelParams, mats: LiveryMaterials, lod: Lod = "simple"): BuiltAircraft {
+export function buildAircraft(p: ModelParams, mats: LiveryMaterials, lod: Lod = "simple", far = false): BuiltAircraft {
+  if (far && lod === "simple") {
+    const b = buildAircraftInner(p, mats, "simple");
+    flattenFar(b.group, buildGeometries(p, "simple"), mats);
+    return { ...b, props: [], propBlades: [] };
+  }
   if (lod === "full") {
     try {
       return buildAircraftInner(p, mats, lod);
@@ -1091,7 +1161,11 @@ function buildAircraftInner(p: ModelParams, mats: LiveryMaterials, lod: Lod): Bu
         down.rotation.z = p.winglet === "scimitar" ? 0.35 : 0;
       }
       if (p.winglet === "raked") {
-        const tip = add(geos[FGEO.raked], wingMat, -0.1 * L, tipY, side * (p.span / 2 + p.span * 0.02));
+        // Fase 28: la envergadura del tipo YA incluye la punta raked; antes
+        // la punta iba afuera y el 787 media ~70 m en vez de 60. Ahora su
+        // borde exterior (caja rotada 0,5 rad) cae justo en span / 2.
+        const reach = p.span * 0.0275 * Math.cos(0.5) + 0.085 * L * Math.sin(0.5);
+        const tip = add(geos[FGEO.raked], wingMat, -0.1 * L, tipY, side * (p.span / 2 - reach));
         tip.rotation.y = side * -0.5;
       }
     }
@@ -1228,6 +1302,8 @@ export function disposeAircraftCaches(): void {
   geometryCache.clear();
   for (const c of mergedCache.values()) for (const l of c.values()) for (const geo of l) geo.dispose();
   mergedCache.clear();
+  for (const c of farCache.values()) for (const geo of c.values()) geo.dispose();
+  farCache.clear();
   for (const mats of materialCache.values()) {
     mats.fuselage.dispose();
     mats.decal.dispose();

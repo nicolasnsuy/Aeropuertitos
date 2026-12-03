@@ -25,6 +25,19 @@ export interface LodItem {
   current: Lod;
 }
 
+// Fase 28: de muy lejos (vista de campo) cada avion SIMPLE se dibuja
+// como UNA malla con colores por vertice: un draw por pasada en vez de
+// uno por material. Entra por debajo de FAR_ENTER_PX y sale recien por
+// encima de FAR_EXIT_PX (misma idea de histeresis). El seleccionado
+// nunca va lejano.
+export const FAR_ENTER_PX = 40;
+export const FAR_EXIT_PX = 50;
+
+export function wantFar(px: number, current: boolean, selected: boolean): boolean {
+  if (selected) return false;
+  return current ? px < FAR_EXIT_PX : px < FAR_ENTER_PX;
+}
+
 // Deseo de LOD de UN avion sin considerar el tope global.
 export function desiredLod(item: LodItem): Lod {
   if (item.selected) return "full";

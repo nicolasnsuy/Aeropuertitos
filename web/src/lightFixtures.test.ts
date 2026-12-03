@@ -172,10 +172,10 @@ describe("luminarias sobre los datos reales (Fase 20)", () => {
     return buildAirfieldLights(geo.features, nasr, [0, 0]);
   }
 
-  it("IAD: 7.128 luminarias en 165 chunks; DCA: 1.477 en 35 (cada luz estatica, una luminaria)", () => {
+  it("IAD: 7.093 luminarias en 165 chunks; DCA: 1.477 en 35 (cada luz estatica, una luminaria)", () => {
     const iad = lightsOf("KIAD");
     const dca = lightsOf("KDCA");
-    expect(countFixtures(iad)).toBe(7128);
+    expect(countFixtures(iad)).toBe(7093);
     expect(assignFixtures(iad).length).toBe(165);
     expect(countFixtures(dca)).toBe(1477);
     expect(assignFixtures(dca).length).toBe(35);
@@ -190,7 +190,7 @@ describe("luminarias sobre los datos reales (Fase 20)", () => {
     }
   });
 
-  it("el costo total si dibujara todo es el auditado: 8.605 luminarias, 189.310 triangulos", () => {
+  it("el costo total si dibujara todo es el auditado: 8.570 luminarias, 188.540 triangulos", () => {
     let fixtures = 0;
     let tris = 0;
     for (const icao of ["KIAD", "KDCA"]) {
@@ -199,7 +199,7 @@ describe("luminarias sobre los datos reales (Fase 20)", () => {
         tris += c.items.length * fixtureTriangles(c.form);
       }
     }
-    expect(fixtures).toBe(8605);
-    expect(tris).toBe(189310);
+    expect(fixtures).toBe(8570);
+    expect(tris).toBe(188540);
   });
 });

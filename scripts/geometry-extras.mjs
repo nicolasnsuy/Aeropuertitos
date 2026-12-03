@@ -111,7 +111,8 @@ export function buildExtras(data, center, features) {
     const pts = ptsOf(w.nodes);
     if (pts.length < 2 || t.tunnel) continue;
     if (t.highway in SERVICE_WIDTH && !SKIP_SERVICE.has(t.service)) {
-      out.push(feat("service", t, pts, { width: SERVICE_WIDTH[t.highway] }));
+      // Fase 28: el puente se guarda (rampas y viaductos de la terminal).
+      out.push(feat("service", t, pts, { width: SERVICE_WIDTH[t.highway], ...(t.bridge && t.bridge !== "no" ? { bridge: true } : {}) }));
     } else if (t.railway === "platform") {
       // Anden: se guarda su eje, entre los dos puntos mas lejanos.
       let best = [pts[0], pts[1], 0];

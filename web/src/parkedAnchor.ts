@@ -37,6 +37,8 @@
 
 export const NOSE_GEAR_FROM_NOSE_FRAC = 0.14;
 export const NOSE_GEAR_FROM_CENTER_FRAC = 0.5 - NOSE_GEAR_FROM_NOSE_FRAC;
+// Luz minima entre el morro y el edificio (Fase 28).
+export const NOSE_CLEAR_M = 1.5;
 
 export interface ParkedAnchorInput {
   x: number;
@@ -48,8 +50,10 @@ export interface ParkedAnchorInput {
   lengthM: number;
   // Factor de tamano de dibujo (1 / 1,35 / 1,7).
   sizeF: number;
-  // Stand que ocupa este avion (punto de parada), o null.
-  stand: { x: number; y: number } | null;
+  // Stand que ocupa este avion (punto de parada), o null. room: metros
+  // libres delante de la marca (Fase 28); si el morro no entra, el avion
+  // se corre hacia atras lo que falte.
+  stand: { x: number; y: number; room?: number } | null;
 }
 
 export interface ParkedAnchorResult {
@@ -112,7 +116,9 @@ export function parkedAnchorTransform(inp: ParkedAnchorInput): ParkedAnchorResul
     // El tren de morro va EXACTO al punto del stand; el centro queda
     // hacia atras y el morro sobresale del punto solo la distancia
     // fisica morro-tren (0,14 L dibujados), como en un avion real.
-    return { x: stand.x - dx * back, y: stand.y - dy * back, snapped: true };
+    const nose = NOSE_GEAR_FROM_NOSE_FRAC * lengthM * sizeF;
+    const short = stand.room != null && Number.isFinite(stand.room) ? Math.max(0, nose + NOSE_CLEAR_M - stand.room) : 0;
+    return { x: stand.x - dx * (back + short), y: stand.y - dy * (back + short), snapped: true };
   }
   // Sin stand: el punto reportado se trata como el tren de morro.
   return { x: x - dx * back, y: y - dy * back, snapped: false };

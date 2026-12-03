@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { along, planLife, trainAt, TRAIN_LEN, type LifePlan, type Lane } from "../life";
-import { RAIL_DECK_M } from "../heroes/models";
+import { RAIL_DECK_M, roadDeckZ } from "../heroes/models";
 import { chunkByCell } from "../viewCulling";
 import type { GeoFeature } from "../types";
 import { NO_OUTLINE_LAYER, surface } from "./ink";
@@ -229,7 +229,8 @@ export class LifeLayer {
         const p = along(lane.path, lane.cum, lane.dir === 1 ? d : lane.len - d);
         const ux = p.ux * lane.dir, uy = p.uy * lane.dir;
         // off se mide sobre el sentido de la via, no del auto.
-        this.place(mesh, i, p.x - p.uy * lane.off, p.y + p.ux * lane.off, 0, Math.atan2(uy, ux));
+        const z = lane.bridge ? roadDeckZ(d, lane.len) : 0;
+        this.place(mesh, i, p.x - p.uy * lane.off, p.y + p.ux * lane.off, z, Math.atan2(uy, ux));
         lamps.setMatrixAt(i, this.m);
       });
       mesh.instanceMatrix.needsUpdate = true;
