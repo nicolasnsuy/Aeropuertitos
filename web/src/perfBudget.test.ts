@@ -116,7 +116,7 @@ describe("applyRelief", () => {
     const l3 = applyRelief(alta, 3);
     expect(l3.groundTileCap).toBe(Math.ceil(alta.groundTileCap / 2));
     const l4 = applyRelief(alta, 4);
-    expect(l4.fullLodCap).toBe(6);
+    expect(l4.fullLodCap).toBe(16);
     const l5 = applyRelief(alta, 5);
     expect(l5.shadowMapSize).toBe(0);
     expect(l5.aircraftShadows).toBe(false);

@@ -63,6 +63,19 @@ export function projectLatLon(
   ];
 }
 
+export function unprojectLatLon(
+  x: number,
+  y: number,
+  oLat: number,
+  oLon: number
+): { lat: number; lon: number } {
+  const cos = Math.cos(oLat * DEG) || 1;
+  return {
+    lat: oLat + y / (DEG * R),
+    lon: oLon + x / (DEG * R * cos),
+  };
+}
+
 // Vector de desplazamiento de un aeropuerto dentro del marco de otro: donde
 // cae el origen del aeropuerto "to" visto desde el origen "from". Sirve para
 // dibujar DCA dentro del marco de IAD en la vista regional.

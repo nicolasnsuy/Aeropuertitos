@@ -18,6 +18,27 @@ export function adsbPollSec(raw: string | undefined): number {
   return n === 5 || n === 10 || n === 30 ? n : 10;
 }
 export const ADSB_POLL_SEC = adsbPollSec(process.env.ADSB_POLL_SEC);
+export const ADSB_MAX_SEEN_SEC = 45;
+const NON_AIRCRAFT_TYPES = new Set(["GND", "TWR", "SERV", "VEH"]);
+
+// Filters out ADS-B surface vehicles (category C*), non-aircraft obstacles/transmitters,
+// and stale positions so trucks/tugs are never rendered as airplanes on grass or roads.
+export function isAircraftTarget(a: {
+  lat?: unknown;
+  lon?: unknown;
+  category?: unknown;
+  t?: unknown;
+  seen?: unknown;
+}): boolean {
+  if (typeof a?.lat !== "number" || typeof a?.lon !== "number") return false;
+  if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
+  const cat = typeof a.category === "string" ? a.category.trim().toUpperCase() : "";
+  if (cat.startsWith("C") || cat.startsWith("B")) return false;
+  const typ = typeof a.t === "string" ? a.t.trim().toUpperCase() : "";
+  if (typ && NON_AIRCRAFT_TYPES.has(typ)) return false;
+  if (typeof a.seen === "number" && a.seen > ADSB_MAX_SEEN_SEC) return false;
+  return true;
+}
 
 export interface LiveAircraft {
   hex: string;
@@ -136,7 +157,7 @@ export class AirportPoller {
           adsbGate.ok(host);
           const ac = Array.isArray(data?.ac) ? data.ac : [];
           this.adsb.data = ac
-            .filter((a: any) => typeof a?.lat === "number" && typeof a?.lon === "number")
+            .filter((a: any) => isAircraftTarget(a))
             .map((a: any): LiveAircraft => {
               const ground = a.alt_baro === "ground" || a.on_ground === true;
               return {

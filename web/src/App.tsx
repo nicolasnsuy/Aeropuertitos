@@ -10,7 +10,7 @@ import Panel from "./ui/Panel";
 import { CLOUD_START_M } from "./gl/fieldMarks";
 import { COLLECTION_V2_KEY, collectionId, loadInkCollection } from "./collectionInk";
 import { pickTv, pushRecent, TV_HOLD_MS, TV_MOVE_MS, tvScale, tvView, type CameraView, type TvCandidate } from "./tv";
-import { buildTaxiIndex, taxiSnap, type TaxiIndex } from "./taxiSnap";
+import { buildGroundNav, buildTaxiIndex, groundSegmentPath, taxiSnap, type GroundNav, type TaxiIndex } from "./taxiSnap";
 import { assignHolds, holdStops, lerpDeg, type HoldStop } from "./holdShort";
 import { NOSE_GEAR_FROM_NOSE_FRAC } from "./parkedAnchor";
 import {
@@ -38,6 +38,7 @@ import {
   fitViewForRect,
   mergeAircraft,
   projectLatLon,
+  unprojectLatLon,
   screenToWorld,
   effScaleOf,
   type SourcedAircraft,
@@ -251,6 +252,30 @@ export default function App() {
   // los pases visuales ajustan t.render con la separacion minima en
   // tierra (traffic.ts) antes de dibujar. Cada consumidor lee la
   // muestra de un track por vez, como antes con el scratch unico.
+  const groundNavRef = useRef(new WeakMap<GeoFeature[], GroundNav>());
+  const cornerPathCacheRef = useRef(new Map<string, [number, number][] | null>());
+  const resolveGroundCorner = (
+    hex: string,
+    a: { x: number; y: number; atMs: number },
+    b: { x: number; y: number; atMs: number }
+  ): readonly [number, number][] | null => {
+    const key = `${hex}:${a.atMs}:${b.atMs}`;
+    const cache = cornerPathCacheRef.current;
+    if (cache.has(key)) return cache.get(key) ?? null;
+    if (cache.size > 600) cache.clear();
+    let res: [number, number][] | null = null;
+    for (const ap of sceneAirportsRef.current) {
+      let nav = groundNavRef.current.get(ap.features);
+      if (!nav) {
+        nav = buildGroundNav(ap.features);
+        groundNavRef.current.set(ap.features, nav);
+      }
+      res = groundSegmentPath(nav, a.x, a.y, b.x, b.y);
+      if (res) break;
+    }
+    cache.set(key, res);
+    return res;
+  };
   const sampleTrack = (t: Track, now: number): MotionSample => {
     const out = t.render;
     if (timeModeRef.current === "retraso") {
@@ -261,7 +286,9 @@ export default function App() {
         out.pushback = false;
         return out;
       }
-      sampleDelayed(fixes, pb.renderTimeMs(now), out);
+      sampleDelayed(fixes, pb.renderTimeMs(now), out, (a, b) =>
+        resolveGroundCorner(t.data.hex, a, b)
+      );
     } else {
       motionSample(t.motion, now, out);
     }
@@ -306,26 +333,37 @@ export default function App() {
   // (escalados) no se superpongan. Los items y su orden se reusan
   // entre pasadas (pool), sin asignaciones por frame.
   const sepItemsRef = useRef<SeparationItem[]>([]);
+  const sepPoolRef = useRef<SeparationItem[]>([]);
   const sepTracksRef = useRef<Track[]>([]);
   const applySeparationPass = (): void => {
     const items = sepItemsRef.current;
+    const pool = sepPoolRef.current;
     const owners = sepTracksRef.current;
     items.length = 0;
     owners.length = 0;
+    let idx = 0;
     for (const t of tracksRef.current.values()) {
       const smp = t.render;
       if (!smp.valid || !smp.ground) continue;
-      items.push({
-        x: smp.x,
-        y: smp.y,
-        headingDeg: smp.headingDeg,
-        speedMs: smp.speedMs,
-        ground: true,
-        parked: t.departure.phase === "armed",
-        pushback: smp.pushback,
-        lengthM: aircraftSize(t.data.type, t.data.category).length,
-      });
+      let item = pool[idx];
+      if (!item) {
+        item = {
+          x: 0, y: 0, headingDeg: null, speedMs: 0,
+          ground: true, parked: false, pushback: false, lengthM: 0,
+        };
+        pool[idx] = item;
+      }
+      item.x = smp.x;
+      item.y = smp.y;
+      item.headingDeg = smp.headingDeg;
+      item.speedMs = smp.speedMs;
+      item.ground = true;
+      item.parked = t.departure.phase === "armed";
+      item.pushback = smp.pushback;
+      item.lengthM = aircraftSize(t.data.type, t.data.category).length;
+      items.push(item);
       owners.push(t);
+      idx++;
     }
     if (items.length < 2) return;
     enforceGroundSeparation(items, 1);
@@ -464,10 +502,10 @@ export default function App() {
   const taxiIndexRef = useRef(new WeakMap<GeoFeature[], TaxiIndex>());
   // Fase 31: cur = [dx, dy, peso del rumbo de la linea, rumbo de la linea].
   const snapRef = useRef({ at: 0, off: new Map<string, [number, number, number, number]>() });
-  const snapToTaxi = (s: GlAircraftState, dt: number) => {
+  const snapToTaxi = (s: GlAircraftState, dt: number, parkedAtStand: boolean) => {
     const off = snapRef.current.off;
     let tx = 0, ty = 0, tw = 0, th = 0;
-    if (s.ground && (s.speedKt ?? 0) >= 3 && s.headingDeg != null) {
+    if (s.ground && !parkedAtStand && (s.speedKt ?? 0) >= 0.5 && s.headingDeg != null) {
       for (const ap of sceneAirportsRef.current) {
         let index = taxiIndexRef.current.get(ap.features);
         if (!index) taxiIndexRef.current.set(ap.features, (index = buildTaxiIndex(ap.features)));
@@ -498,7 +536,15 @@ export default function App() {
   const holdRef = useRef(new Map<string, [number, number, number, number]>());
   const applyHolds = (list: GlAircraftState[], dt: number) => {
     const occupants = new Set<string>();
-    for (const live of Object.values(liveMapRef.current)) for (const st of live?.stands?.list ?? []) if (st.hex) occupants.add(st.hex);
+    if (timeModeRef.current === "retraso") {
+      for (const t of tracksRef.current.values()) {
+        if (t.departure.phase === "armed") occupants.add(t.data.hex);
+      }
+    } else {
+      for (const live of Object.values(liveMapRef.current)) {
+        for (const st of live?.stands?.list ?? []) if (st.hex) occupants.add(st.hex);
+      }
+    }
     const stops: HoldStop[] = [];
     for (const ap of sceneAirportsRef.current) {
       let got = holdStopsRef.current.get(ap.features);
@@ -530,13 +576,15 @@ export default function App() {
       s.headingDeg = s.headingDeg == null ? cur[3] : lerpDeg(s.headingDeg, cur[3], cur[2]);
     }
   };
+  const seenHexScratchRef = useRef(new Set<string>());
   const glSnapshotRef = useRef<() => GlAircraftState[]>(() => []);
   glSnapshotRef.current = () => {
     const now = performance.now();
     const pool = glPoolRef.current;
     const out = pool.arr;
     out.length = 0;
-    const seenHex = new Set<string>();
+    const seenHex = seenHexScratchRef.current;
+    seenHex.clear();
     const delayed = timeModeRef.current === "retraso";
     const snapDt = Math.min(0.5, (now - snapRef.current.at) / 1000);
     snapRef.current.at = now;
@@ -583,7 +631,7 @@ export default function App() {
       // Fase 19: en pushback el renderer no ancla al stand y el
       // remolcador queda enganchado (vehicles.ts).
       s.pushback = smp.pushback;
-      if (!s.pushback) snapToTaxi(s, snapDt);
+      if (!s.pushback) snapToTaxi(s, snapDt, t.departure.phase === "armed");
       out.push(s);
       seenHex.add(a.hex);
     }
@@ -606,6 +654,9 @@ export default function App() {
     }
     return table;
   };
+  const featureBboxCacheRef = useRef(
+    new WeakMap<GeoFeature[], [number, number, number, number][]>()
+  );
   const glBridgeRef = useRef<GlBridge | null>(null);
   if (!glBridgeRef.current) {
     glBridgeRef.current = {
@@ -619,8 +670,20 @@ export default function App() {
       // cache por identidad de la lista: entre polls el renderer
       // recibe siempre los mismos arrays.
       getPlates: () => {
+        const platesStatic = scenePlatesRef.current;
+        const cache = glPlatesOutRef.current;
+        let dirty = cache.staticRef !== platesStatic || cache.out.length !== platesStatic.length;
+        if (!dirty) {
+          for (let i = 0; i < platesStatic.length; i++) {
+            const p = platesStatic[i];
+            const src = liveMapRef.current[p.icao]?.stands?.list ?? EMPTY_STANDS;
+            const hit = glStandsCacheRef.current.get(p.icao);
+            if (!hit || hit.src !== src) { dirty = true; break; }
+          }
+        }
+        if (!dirty) return cache.out;
         const out: GlPlateData[] = [];
-        for (const p of scenePlatesRef.current) {
+        for (const p of platesStatic) {
           const src = liveMapRef.current[p.icao]?.stands?.list ?? EMPTY_STANDS;
           let hit = glStandsCacheRef.current.get(p.icao);
           if (!hit || hit.src !== src) {
@@ -629,22 +692,103 @@ export default function App() {
           }
           out.push({
             icao: p.icao,
+            elevationFt: p.elevationFt,
             features: p.features,
             buildings: p.buildings,
             lights: p.lights,
             stands: hit.out,
           });
         }
+        cache.staticRef = platesStatic;
+        cache.out = out;
         return out;
       },
       getSelectedHex: () => selectedRef.current,
       getAircraft: () => glSnapshotRef.current(),
-      getRoute: () => (routeOnRef.current && selectedRef.current ? routeRef.current?.points ?? null : null),
+      getRoute: () => {
+        if (!routeOnRef.current || !selectedRef.current) return null;
+        const hex = selectedRef.current;
+        const base = routeRef.current?.points ?? null;
+        const t = tracksRef.current.get(hex);
+        if (!t || !t.render.valid || !t.render.ground) return base;
+        const acX = t.render.x;
+        const acY = t.render.y;
+        const out: [number, number][] = [[acX, acY]];
+        // In delayed mode, stitch the known upcoming buffered ground fixes
+        // (with corner routing) ahead of the rendered position so the aircraft
+        // visibly follows the marked ribbon.
+        if (timeModeRef.current === "retraso" && playbackRef.current) {
+          const fixes = playbackRef.current.fixesFor(hex);
+          const rMs = playbackRef.current.renderTimeMs(performance.now());
+          if (fixes && fixes.length >= 2) {
+            let prevX = acX;
+            let prevY = acY;
+            let prevAt = rMs;
+            for (const f of fixes) {
+              if (!f.ground || f.atMs <= rMs) continue;
+              const corner = resolveGroundCorner(
+                hex,
+                { x: prevX, y: prevY, atMs: prevAt },
+                { x: f.x, y: f.y, atMs: f.atMs }
+              );
+              if (corner && corner.length >= 2) {
+                for (let ci = 1; ci < corner.length; ci++) {
+                  const pt = corner[ci];
+                  const last = out[out.length - 1];
+                  if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) > 2) out.push([pt[0], pt[1]]);
+                }
+              } else {
+                const last = out[out.length - 1];
+                if (Math.hypot(f.x - last[0], f.y - last[1]) > 2) out.push([f.x, f.y]);
+              }
+              prevX = f.x;
+              prevY = f.y;
+              prevAt = f.atMs;
+            }
+          }
+        }
+        // Attach the remaining forward portion of the server-predicted taxi route.
+        if (base && base.length >= 2) {
+          const anchor = out[out.length - 1];
+          let bestIdx = 0;
+          let bestD2 = Infinity;
+          let bestPx = base[0][0];
+          let bestPy = base[0][1];
+          for (let i = 0; i < base.length - 1; i++) {
+            const [ax, ay] = base[i];
+            const [bx, by] = base[i + 1];
+            const dx = bx - ax;
+            const dy = by - ay;
+            const len2 = dx * dx + dy * dy;
+            const u = len2 > 1e-6 ? Math.max(0, Math.min(1, ((anchor[0] - ax) * dx + (anchor[1] - ay) * dy) / len2)) : 0;
+            const px = ax + u * dx;
+            const py = ay + u * dy;
+            const d2 = (anchor[0] - px) ** 2 + (anchor[1] - py) ** 2;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestIdx = i;
+              bestPx = px;
+              bestPy = py;
+            }
+          }
+          if (Math.hypot(bestPx - anchor[0], bestPy - anchor[1]) > 2) {
+            out.push([bestPx, bestPy]);
+          }
+          for (let i = bestIdx + 1; i < base.length; i++) {
+            const last = out[out.length - 1];
+            if (Math.hypot(base[i][0] - last[0], base[i][1] - last[1]) > 2) {
+              out.push(base[i]);
+            }
+          }
+        }
+        return out.length >= 2 ? out : base;
+      },
       // Fase 6: calidad vigente y medidor de FPS para el renderer GL.
       getQuality: () => qualityRef.current,
       getAircraftSizeFactor: () => 1,
       getOrbit: () => DEFAULT_ORBIT,
       getTopDown: () => false,
+      getDelayed: () => timeModeRef.current === "retraso",
       onFrame: (frameMs: number) => frameTickRef.current(frameMs),
       pick: null,
       getPerfStats: null,
@@ -693,23 +837,38 @@ export default function App() {
         const g = c.getContext("2d");
         if (!g) return null;
         const MARGIN = 90;
-        const filtered = airportsNow.map((ap) => ({
-          ...ap,
-          allFeatures: ap.features,
-          features: ap.features.filter((f) => {
-            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-            for (const [x, y] of f.path) {
-              if (x < minX) minX = x;
-              if (x > maxX) maxX = x;
-              if (y < minY) minY = y;
-              if (y > maxY) maxY = y;
+        const filtered = airportsNow.map((ap) => {
+          let boxes = featureBboxCacheRef.current.get(ap.features);
+          if (!boxes) {
+            boxes = ap.features.map((f) => {
+              let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+              for (const [x, y] of f.path) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
+              return [minX, maxX, minY, maxY] as [number, number, number, number];
+            });
+            featureBboxCacheRef.current.set(ap.features, boxes);
+          }
+          const rx0 = rect.minX - MARGIN;
+          const rx1 = rect.maxX + MARGIN;
+          const ry0 = rect.minY - MARGIN;
+          const ry1 = rect.maxY + MARGIN;
+          const subset: GeoFeature[] = [];
+          for (let i = 0; i < ap.features.length; i++) {
+            const b = boxes[i];
+            if (b[1] >= rx0 && b[0] <= rx1 && b[3] >= ry0 && b[2] <= ry1) {
+              subset.push(ap.features[i]);
             }
-            return (
-              maxX >= rect.minX - MARGIN && minX <= rect.maxX + MARGIN &&
-              maxY >= rect.minY - MARGIN && minY <= rect.maxY + MARGIN
-            );
-          }),
-        }));
+          }
+          return {
+            ...ap,
+            allFeatures: ap.features,
+            features: subset,
+          };
+        });
         const view: ViewState = {
           cx: (rect.minX + rect.maxX) / 2,
           cy: (rect.minY + rect.maxY) / 2,
@@ -762,30 +921,29 @@ export default function App() {
           const sec = Math.floor(playbackRef.current.depthMs(performance.now()) / 1000);
           setDelaySec((prev) => (prev === sec ? prev : sec));
         }
-        // Fase 12.2: detalle de rendimiento a 1 Hz. En WebGL los
-        // conteos salen del renderer vivo (bridge.getPerfStats); en
-        // 2D quedan null y el panel muestra "-".
-        try {
-          const gl = glBridgeRef.current?.getPerfStats?.() ?? null;
-          const eff = qualityRef.current;
-          setPerfStats({
-            fps: frames,
-            frameMs: frames > 0 ? msSum / frames : 0,
-            tier: resolvedTierRef.current,
-            reliefLevel: autoPerfRef.current.level,
-            dpr: gl?.dpr ?? Math.min(window.devicePixelRatio || 1, eff.pixelRatioCap),
-            drawCalls: gl?.drawCalls ?? null,
-            triangles: gl?.triangles ?? null,
-            textures: gl?.textures ?? null,
-            geometries: gl?.geometries ?? null,
-            // Fase 16: ahorro del render guiado por la vista (solo
-            // WebGL: en 2D quedan null y el panel muestra "-").
-            lightPointsDrawn: gl?.lightPointsDrawn ?? null,
-            aircraftUpdated: gl?.aircraftUpdated ?? null,
-            aircraftTotal: gl?.aircraftTotal ?? null,
-          });
-        } catch {
-          // el detalle es opcional: el FPS ya quedo publicado
+        // Fase 12.2: detalle de rendimiento a 1 Hz solo cuando ?perf=1 esta
+        // activo (evita re-renderizar todo React cada segundo en sesiones normales).
+        if (perfOverlay) {
+          try {
+            const gl = glBridgeRef.current?.getPerfStats?.() ?? null;
+            const eff = qualityRef.current;
+            setPerfStats({
+              fps: frames,
+              frameMs: frames > 0 ? msSum / frames : 0,
+              tier: resolvedTierRef.current,
+              reliefLevel: autoPerfRef.current.level,
+              dpr: gl?.dpr ?? Math.min(window.devicePixelRatio || 1, eff.pixelRatioCap),
+              drawCalls: gl?.drawCalls ?? null,
+              triangles: gl?.triangles ?? null,
+              textures: gl?.textures ?? null,
+              geometries: gl?.geometries ?? null,
+              lightPointsDrawn: gl?.lightPointsDrawn ?? null,
+              aircraftUpdated: gl?.aircraftUpdated ?? null,
+              aircraftTotal: gl?.aircraftTotal ?? null,
+            });
+          } catch {
+            // el detalle es opcional: el FPS ya quedo publicado
+          }
         }
         const win = fpsWindowRef.current;
         win.push(frames);
@@ -923,6 +1081,7 @@ export default function App() {
   const scenePlatesStatic = useMemo(() => {
     return sceneAirports.map((ap) => ({
       icao: ap.icao,
+      elevationFt: ap.cfg?.elevationFt ?? 0,
       offset: ap.offset,
       features: ap.features,
       buildings: precomputeBuildings(ap.features),
@@ -939,6 +1098,10 @@ export default function App() {
   // cambia con el poll (5 s); entre polls se devuelve el MISMO array
   // trasladado para que el renderer no vea datos "nuevos" por frame.
   const glStandsCacheRef = useRef(new Map<string, { src: StandInfo[]; out: StandInfo[] }>());
+  const glPlatesOutRef = useRef<{ staticRef: unknown; out: GlPlateData[] }>({
+    staticRef: null,
+    out: [],
+  });
 
   // Encuadre inicial al cambiar de escena (cuando ya cargo la
   // geometria). La matematica vive en view.ts (fitRectForFeatures /
@@ -1051,7 +1214,14 @@ export default function App() {
       const newMap: Record<string, LiveData> = { ...liveMapRef.current };
       results.forEach((res, i) => {
         if (res.status === "fulfilled") {
-          const aircraft = [...res.value.aircraft, ...rememberedAircraft(res.value)];
+          const liveAc = res.value.aircraft.filter((a) => {
+            const cat = a.category?.trim().toUpperCase() ?? "";
+            if (cat.startsWith("C") || cat.startsWith("B")) return false;
+            const typ = a.type?.trim().toUpperCase() ?? "";
+            if (typ === "GND" || typ === "TWR" || typ === "SERV" || typ === "VEH") return false;
+            return true;
+          });
+          const aircraft = [...liveAc, ...rememberedAircraft({ ...res.value, aircraft: liveAc })];
           newMap[sceneIcaos[i]] = { ...res.value, aircraft };
           lists.push({ icao: sceneIcaos[i], aircraft });
         }
@@ -1153,18 +1323,52 @@ export default function App() {
         for (const hex of [...map.keys()]) if (!seen.has(hex)) map.delete(hex);
       }
     };
-    load();
-    const id = setInterval(load, 5000);
-    return () => { alive = false; clearInterval(id); };
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pollMs = 5000;
+    const schedule = () => {
+      if (!alive || document.hidden) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(tick, pollMs);
+    };
+    const tick = async () => {
+      if (!alive || document.hidden) return;
+      await load();
+      // Align client poll interval with the server's ADS-B pollSec so we don't
+      // over-poll when the server only refreshes every 10-30 s.
+      const focusLive = liveMapRef.current[(focusCfg ?? frameCfg)?.icao ?? ""];
+      const serverPollSec = focusLive?.feeds?.adsb?.pollSec;
+      pollMs = DEMO
+        ? 5000
+        : Math.max(5000, (serverPollSec && serverPollSec > 0 ? serverPollSec : 5) * 1000);
+      schedule();
+    };
+    const onVis = () => {
+      if (document.hidden) {
+        if (timer) { clearTimeout(timer); timer = null; }
+      } else {
+        tick();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    tick();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, frameCfg?.icao, airports.length]);
 
-  // Fase 17: salud del servidor cada 10 s (cadencia baja, no hace falta
-  // el ritmo del poll en vivo). Si el fetch falla, la linea del panel se
-  // esconde sola; la app sigue exactamente como antes.
+  // Fase 17: salud del servidor cada 10 s — solo cuando el overlay de
+  // rendimiento esta activo (?perf=1), para no generar trafico innecesario.
   useEffect(() => {
+    if (!perfOverlay) {
+      setServerHealth(null);
+      return;
+    }
     let alive = true;
     const load = async () => {
+      if (document.hidden) return;
       try {
         const r = await fetch("/api/health");
         if (!alive || !r.ok) { if (alive) setServerHealth(null); return; }
@@ -1177,7 +1381,7 @@ export default function App() {
     load();
     const id = setInterval(load, 10000);
     return () => { alive = false; clearInterval(id); };
-  }, []);
+  }, [perfOverlay]);
 
   const selected = useMemo<SourcedAircraft | null>(() => {
     if (!selectedHex) return null;
@@ -1203,21 +1407,73 @@ export default function App() {
   };
 
   // Ruta de rodaje predicha del avion seleccionado (solo en tierra).
+  // Anchored to rendered position + heading, and throttled so normal progress
+  // trims locally without over-polling /api/taxi-route.
   const selectedCtxIcao = selected ? ctxIcaoFor(selected) : null;
   const departingKey = (selectedCtxIcao ? liveMap[selectedCtxIcao]?.atis?.departing.join(",") : "") ?? "";
+  const lastRouteFetchRef = useRef<{ hex: string; to: string; depKey: string; atMs: number } | null>(null);
   useEffect(() => {
     if (!selected || !selected.ground || !selectedCtxIcao) {
       setTaxiRoute(null);
+      lastRouteFetchRef.current = null;
       return;
     }
-    const to = selected.stand || (selected.speedKt ?? 0) > 2 ? "dep" : "arr";
+    const ap = sceneAirportsRef.current.find((x) => x.icao === selectedCtxIcao);
+    const origin = frameCfg ?? focusCfg;
+    const to = selected.stand ? "dep" : "auto";
+    const track = tracksRef.current.get(selected.hex);
+    const hasRendered = track != null && track.render.valid;
+    const rx = hasRendered ? track.render.x : null;
+    const ry = hasRendered ? track.render.y : null;
+
+    // Throttle refetches for the same aircraft/intent: only re-query if it
+    // deviated > 45 m from the current route polyline AND >= 15 s elapsed.
+    const prev = lastRouteFetchRef.current;
+    const nowMs = Date.now();
+    if (
+      prev &&
+      prev.hex === selected.hex &&
+      prev.to === to &&
+      prev.depKey === departingKey &&
+      routeRef.current &&
+      routeRef.current.points.length >= 2 &&
+      rx != null &&
+      ry != null
+    ) {
+      let minD2 = Infinity;
+      const pts = routeRef.current.points;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [ax, ay] = pts[i];
+        const [bx, by] = pts[i + 1];
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len2 = dx * dx + dy * dy;
+        const u = len2 > 1e-6 ? Math.max(0, Math.min(1, ((rx - ax) * dx + (ry - ay) * dy) / len2)) : 0;
+        const d2 = (rx - (ax + u * dx)) ** 2 + (ry - (ay + u * dy)) ** 2;
+        if (d2 < minD2) minD2 = d2;
+      }
+      if (minD2 <= 45 * 45 || nowMs - prev.atMs < 15_000) return;
+    }
+
+    let fromLat = selected.lat;
+    let fromLon = selected.lon;
+    if (rx != null && ry != null && origin) {
+      const ll = unprojectLatLon(rx, ry, origin.lat, origin.lon);
+      fromLat = ll.lat;
+      fromLon = ll.lon;
+    }
+    const heading = hasRendered && track.render.headingDeg != null
+      ? track.render.headingDeg
+      : selected.track;
+    const headingQ = heading != null && Number.isFinite(heading) ? `&heading=${Math.round(heading)}` : "";
+    lastRouteFetchRef.current = { hex: selected.hex, to, depKey: departingKey, atMs: nowMs };
+
     let alive = true;
-    fetch(`/api/taxi-route/${selectedCtxIcao}?fromLat=${selected.lat}&fromLon=${selected.lon}&to=${to}`)
+    fetch(`/api/taxi-route/${selectedCtxIcao}?fromLat=${fromLat}&fromLon=${fromLon}&to=${to}${headingQ}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d: TaxiRouteData | null) => {
         if (!alive) return;
         if (!d) { setTaxiRoute(null); return; }
-        const ap = sceneAirportsRef.current.find((x) => x.icao === selectedCtxIcao);
         const off = ap?.offset ?? [0, 0];
         setTaxiRoute({
           ...d,
@@ -1227,7 +1483,7 @@ export default function App() {
       .catch(() => { if (alive) setTaxiRoute(null); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.hex, selected?.ground, selected?.stand, selectedCtxIcao, departingKey]);
+  }, [selected?.hex, selected?.ground, selected?.stand, selected?.lat, selected?.lon, selectedCtxIcao, departingKey]);
 
   // Arboles procedurales: puntos deterministas dentro de poligonos de bosque
   // y pasto (semilla por centroide, sin parpadeo entre cargas).
@@ -1266,8 +1522,9 @@ export default function App() {
   const treesRef = useRef<typeof trees>([]);
   treesRef.current = trees;
 
-  // Camara que se mueve sola: modo TV y seguir.
+  // Camara que se mueve sola: modo TV y seguir. Only schedules rAF when active.
   useEffect(() => {
+    if (!tvMode && !follow) return;
     let raf = 0;
     const step = () => {
       raf = requestAnimationFrame(step);
@@ -1292,7 +1549,7 @@ export default function App() {
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tvMode]);
+  }, [tvMode, follow]);
 
   // Interaccion: gestos (Fase 7). Una sola capa de eventos Pointer
   // sobre el mapa (el canvas GL es pointer-events: none):

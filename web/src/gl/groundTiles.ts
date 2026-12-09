@@ -41,8 +41,8 @@ export const TILE_Y_OFFSET_M = 0.15;
 // (0,4 m/px nativos) empiezan a generarse con la base todavia en
 // minificacion leve (pantalla a 2,34 m/px en IAD Alta) y ya estan
 // puestos cuando el usuario llega a la resolucion de la base.
-export const TILE_ENTER_RATIO = 0.8;
-export const TILE_EXIT_RATIO = 0.65;
+export const TILE_ENTER_RATIO = 0.65;
+export const TILE_EXIT_RATIO = 0.5;
 // Margen alrededor de la huella visible, en tiles: los del anillo
 // exterior ya estan listos cuando el usuario panea un poco.
 export const TILE_MARGIN = 1;
@@ -251,17 +251,11 @@ export function tileUvTransform(
 //  - guarda anti-inanicion: si la cola lleva esperando mas de
 //    TILE_GEN_STARVATION_MS, se genera 1 aunque el frame venga
 //    lento (un tiron aislado es preferible a un hueco eterno).
-export const TILE_GEN_BUDGET_MS = 6;
+export const TILE_GEN_BUDGET_MS = 10;
 export const TILE_GEN_SLOW_FRAME_MS = 34;
-// Fase 32: 600 ms (antes 1,5 s) y vale tambien con frames normales: con
-// tiles caros la cola no avanzaba nunca.
-export const TILE_GEN_STARVATION_MS = 600;
+export const TILE_GEN_STARVATION_MS = 250;
 export const TILE_GEN_MAX_PER_FRAME = 3;
-// Fase 32: un tile que cuesta hasta esto se genera igual con el frame
-// lento (1 por frame). Los finos miden ~5 ms; con el frame en 40-60 ms
-// (zoom, escena cargada) la regla vieja daba 1 tile cada 1,5 s y el
-// detalle tardaba medio minuto en llenar la pantalla.
-export const TILE_GEN_CHEAP_MS = 8;
+export const TILE_GEN_CHEAP_MS = 12;
 
 export class TileGenBudget {
   private emaGenMs = 0;

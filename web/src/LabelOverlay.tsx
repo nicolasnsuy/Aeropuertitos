@@ -1,5 +1,7 @@
 // Etiquetas de los aviones sobre el canvas WebGL (Fase 22). Va en un canvas
 // aparte: el texto queda nitido y no pasa por el trazo de tinta.
+// Driven by GlRenderer via bridge.onAnchorsUpdated so it shares the renderer's
+// frame cadence and never runs a duplicate rAF loop.
 import { useEffect, useRef } from "react";
 import { LABEL_H, placeLabels, type LabelJob } from "./labels";
 import { aircraftSize } from "./aircraftTypes";
@@ -14,17 +16,16 @@ export default function LabelOverlay({ bridge, byHex }: { bridge: GlBridge; byHe
     const canvas = ref.current, ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
     const widths = new Map<string, number>();
-    let raf = 0;
+    const jobs: LabelJob[] = [];
+    let hadLabels = false;
     const draw = () => {
-      raf = requestAnimationFrame(draw);
+      if (document.hidden) return;
       const W = window.innerWidth, H = window.innerHeight, dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = Math.round(W * dpr), h = Math.round(H * dpr);
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, W, H);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; hadLabels = true; }
       const { scale } = bridge.getView();
       const selected = bridge.getSelectedHex(), night = bridge.getNight();
-      const jobs: LabelJob[] = [];
+      jobs.length = 0;
       for (const [hex, [x, y]] of bridge.anchors) {
         const a = byHex.get(hex);
         if (!a || (scale < MIN_SCALE && hex !== selected)) continue;
@@ -44,6 +45,11 @@ export default function LabelOverlay({ bridge, byHex }: { bridge: GlBridge; byHe
           priority: hex === selected ? 3 : moving ? 2 : italic ? 0 : 1,
         });
       }
+      if (!jobs.length && !hadLabels) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      hadLabels = jobs.length > 0;
+      if (!jobs.length) return;
       ctx.textBaseline = "middle";
       for (const { job, left, top } of placeLabels(jobs, W, H)) {
         ctx.font = `${job.italic ? "italic " : ""}600 10.5px system-ui, sans-serif`;
@@ -60,8 +66,11 @@ export default function LabelOverlay({ bridge, byHex }: { bridge: GlBridge; byHe
       }
       ctx.globalAlpha = 1;
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    bridge.onAnchorsUpdated = draw;
+    draw();
+    return () => {
+      if (bridge.onAnchorsUpdated === draw) bridge.onAnchorsUpdated = null;
+    };
   }, [bridge, byHex]);
   return <canvas ref={ref} className="map glmap" aria-hidden="true" />;
 }

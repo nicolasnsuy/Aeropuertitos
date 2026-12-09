@@ -14,8 +14,8 @@
 
 export type Lod = "full" | "simple";
 
-export const FULL_ENTER_PX = 90;
-export const FULL_EXIT_PX = 70;
+export const FULL_ENTER_PX = 26;
+export const FULL_EXIT_PX = 18;
 
 export interface LodItem {
   hex: string;
@@ -30,8 +30,8 @@ export interface LodItem {
 // uno por material. Entra por debajo de FAR_ENTER_PX y sale recien por
 // encima de FAR_EXIT_PX (misma idea de histeresis). El seleccionado
 // nunca va lejano.
-export const FAR_ENTER_PX = 40;
-export const FAR_EXIT_PX = 50;
+export const FAR_ENTER_PX = 10;
+export const FAR_EXIT_PX = 14;
 
 export function wantFar(px: number, current: boolean, selected: boolean): boolean {
   if (selected) return false;

@@ -63,8 +63,8 @@ describe("ajuste a la linea de rodaje", () => {
   });
 
   it("se apaga de a poco y no toca al lejano ni al que cruza", () => {
-    expect(taxiOffset(index, 10, 200, 0)[0]).toBeCloseTo(-5);
-    expect(taxiOffset(index, 15, 200, 0)).toEqual([0, 0]);
+    expect(taxiOffset(index, 14, 200, 0)[0]).toBeCloseTo(-7);
+    expect(taxiOffset(index, 22, 200, 0)).toEqual([0, 0]);
     expect(taxiOffset(index, 5, 200, 90)).toEqual([0, 0]);
   });
 });

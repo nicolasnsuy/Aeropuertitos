@@ -167,24 +167,50 @@ app.get("/api/live/:icao", async (req, reply) => {
 });
 
 // Fase 2: ruta de rodaje predicha sobre el grafo de taxiways.
-// GET /api/taxi-route/:icao?fromLat=&fromLon=&to=dep|arr
+// GET /api/taxi-route/:icao?fromLat=&fromLon=&to=auto|dep|arr&heading=
 // Devuelve la polilinea en metros locales (mismo sistema que la geometria).
 app.get("/api/taxi-route/:icao", async (req, reply) => {
   const { icao } = req.params as { icao: string };
   const cfg = getAirport(icao);
   if (!cfg) return reply.code(404).send({ error: "Aeropuerto no configurado" });
-  const q = req.query as { fromLat?: string; fromLon?: string; to?: string };
+  const q = req.query as { fromLat?: string; fromLon?: string; to?: string; heading?: string };
   const fromLat = Number(q.fromLat);
   const fromLon = Number(q.fromLon);
   if (!Number.isFinite(fromLat) || !Number.isFinite(fromLon)) {
     return reply.code(400).send({ error: "Faltan fromLat/fromLon validos" });
   }
-  const mode = q.to === "arr" ? "arr" : "dep";
+  const headingNum = q.heading != null && q.heading !== "" ? Number(q.heading) : null;
+  const headingDeg = headingNum != null && Number.isFinite(headingNum) ? headingNum : null;
   const statik = await loadAirportStatic(geometryDir, cfg.icao);
   if (!statik.taxiGraph || !statik.taxiComponent) {
     return reply.code(404).send({ error: "Grafo de taxiways no generado" });
   }
   const from = project(fromLat, fromLon, cfg.lat, cfg.lon);
+
+  let mode: "arr" | "dep" = q.to === "arr" ? "arr" : q.to === "dep" ? "dep" : "dep";
+  if (q.to === "auto" && statik.apronCentroid && statik.runways.length > 0) {
+    // Infer arrival vs departure: if close to a runway and heading toward the
+    // apron (or closer to a runway than to the apron), route to apron ("arr").
+    let minRwyDist = Infinity;
+    for (const r of statik.runways) {
+      const dx = r.end[0] - r.start[0];
+      const dy = r.end[1] - r.start[1];
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 1 ? Math.max(0, Math.min(1, ((from[0] - r.start[0]) * dx + (from[1] - r.start[1]) * dy) / len2)) : 0;
+      const d = Math.hypot(from[0] - (r.start[0] + t * dx), from[1] - (r.start[1] + t * dy));
+      if (d < minRwyDist) minRwyDist = d;
+    }
+    const apronDist = Math.hypot(from[0] - statik.apronCentroid[0], from[1] - statik.apronCentroid[1]);
+    let headingTowardApron = false;
+    if (headingDeg != null && apronDist > 20) {
+      const rad = (headingDeg * Math.PI) / 180;
+      const dot = ((statik.apronCentroid[0] - from[0]) * Math.sin(rad) + (statik.apronCentroid[1] - from[1]) * Math.cos(rad)) / apronDist;
+      headingTowardApron = dot > 0.15;
+    }
+    if (minRwyDist < 260 && (headingTowardApron || minRwyDist * 1.4 < apronDist)) {
+      mode = "arr";
+    }
+  }
 
   let target: [number, number] | null = null;
   let targetDesc: { type: string; runway?: string } = { type: mode };
@@ -192,10 +218,9 @@ app.get("/api/taxi-route/:icao", async (req, reply) => {
     target = statik.apronCentroid;
     targetDesc = { type: "arr" };
   } else {
-    // Salida: se prueban todas las pistas de despegue del ATIS y gana la ruta
-    // mas corta; sin ATIS se cae a cualquier cabecera.
+    // Salida: usa las pistas de despegue ya cacheadas del ATIS (sin disparar
+    // fetches externos) y gana la ruta mas corta; sin ATIS cae a cualquier cabecera.
     const p = pollers.get(cfg.icao)!;
-    await p.ensureFresh();
     const departing = p.atis.data?.departing ?? [];
     const candidates: { runway: string; pt: [number, number] }[] = [];
     for (const d of departing) {
@@ -210,7 +235,7 @@ app.get("/api/taxi-route/:icao", async (req, reply) => {
     let bestRoute = null as ReturnType<typeof routeBetweenPoints>;
     let bestCand: { runway: string; pt: [number, number] } | null = null;
     for (const c of candidates) {
-      const r = routeBetweenPoints(statik.taxiGraph, from, c.pt, statik.taxiComponent);
+      const r = routeBetweenPoints(statik.taxiGraph, from, c.pt, statik.taxiComponent, headingDeg);
       if (r && (!bestRoute || r.lengthM < bestRoute.lengthM)) {
         bestRoute = r;
         bestCand = c;
@@ -226,7 +251,7 @@ app.get("/api/taxi-route/:icao", async (req, reply) => {
     return reply.code(422).send({ error: "Sin ruta posible en el grafo" });
   }
   if (!target) return reply.code(422).send({ error: "Sin destino de arribo definido" });
-  const route = routeBetweenPoints(statik.taxiGraph, from, target, statik.taxiComponent);
+  const route = routeBetweenPoints(statik.taxiGraph, from, target, statik.taxiComponent, headingDeg);
   if (!route) return reply.code(422).send({ error: "Sin ruta posible en el grafo" });
   return { points: route.points, lengthM: route.lengthM, target: targetDesc };
 });

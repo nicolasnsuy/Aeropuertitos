@@ -66,7 +66,7 @@ describe("resolveLods (tope por calidad)", () => {
   });
 
   it("sin tope efectivo, respeta la histeresis individual", () => {
-    const items = [item("A", 80, "full"), item("B", 80, "simple")];
+    const items = [item("A", 22, "full"), item("B", 22, "simple")];
     const out = resolveLods(items, 25);
     expect(out.get("A")).toBe("full");
     expect(out.get("B")).toBe("simple");

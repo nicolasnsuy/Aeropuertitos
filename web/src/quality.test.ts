@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { TIER_PARAMS, fpsGateAllows, nextAutoTier, stepDownTier, stepUpTier } from "./quality";
 
 describe("TIER_PARAMS (mapeo de escalones)", () => {
-  it("alta: pixelRatio nativo, sombras 4096, 120 fps, textura 4096 (Fase 17)", () => {
+  it("alta: pixelRatio 2, sombras 4096, 120 fps, textura 4096", () => {
     const p = TIER_PARAMS.alta;
-    expect(p.pixelRatioCap).toBe(4);
+    expect(p.pixelRatioCap).toBe(2);
     expect(p.shadowMapSize).toBe(4096);
     expect(p.fpsCap).toBe(120);
     expect(p.groundTextureMaxPx).toBe(4096);
@@ -18,8 +18,8 @@ describe("TIER_PARAMS (mapeo de escalones)", () => {
     expect(p.groundTextureMaxPx).toBe(3072);
   });
   it("presupuestos Fase 17: FULL, tiles, cache y lateral por escalon", () => {
-    expect(TIER_PARAMS.alta.fullLodCap).toBe(48);
-    expect(TIER_PARAMS.media.fullLodCap).toBe(12);
+    expect(TIER_PARAMS.alta.fullLodCap).toBe(64);
+    expect(TIER_PARAMS.media.fullLodCap).toBe(28);
     expect(TIER_PARAMS.baja.fullLodCap).toBe(-1);
     expect(TIER_PARAMS.alta.groundTileCap).toBe(40);
     expect(TIER_PARAMS.media.groundTileCap).toBe(20);
@@ -33,7 +33,7 @@ describe("TIER_PARAMS (mapeo de escalones)", () => {
     expect(TIER_PARAMS.media.liverySideMaxPx).toBe(2048);
     expect(TIER_PARAMS.baja.liverySideMaxPx).toBe(1024);
     // Fase 21: Alta va a la resolucion nativa de la pantalla.
-    expect(TIER_PARAMS.alta.pixelRatioCap).toBe(4);
+    expect(TIER_PARAMS.alta.pixelRatioCap).toBe(2);
     expect(TIER_PARAMS.media.pixelRatioCap).toBe(1.5);
     expect(TIER_PARAMS.baja.pixelRatioCap).toBe(1);
   });

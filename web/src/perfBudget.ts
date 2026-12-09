@@ -130,7 +130,7 @@ export function applyRelief(params: TierParams, level: number): TierParams {
   if (lv >= 1) out.pixelRatioCap = Math.min(out.pixelRatioCap, 1.25);
   if (lv >= 2 && out.shadowMapSize > 0) out.shadowMapSize = Math.min(out.shadowMapSize, 1024);
   if (lv >= 3) out.groundTileCap = Math.ceil(out.groundTileCap / 2);
-  if (lv >= 4 && out.fullLodCap > 0) out.fullLodCap = Math.min(out.fullLodCap, 6);
+  if (lv >= 4 && out.fullLodCap > 0) out.fullLodCap = Math.min(out.fullLodCap, 16);
   if (lv >= 5) {
     out.shadowMapSize = 0;
     out.aircraftShadows = false;

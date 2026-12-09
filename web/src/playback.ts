@@ -31,6 +31,7 @@ import {
   type MotionFix,
   type MotionSample,
 } from "./motion";
+import { samplePolyline } from "./taxiSnap";
 
 export const PLAYBACK = {
   // Objetivo del retraso: se mira 60 s hacia atras.
@@ -273,10 +274,16 @@ function endpointVert(fixes: readonly BufferedFix[], k: number): number {
 // extrapola: antes del primer fix el avion todavia no aparecio
 // (valid = false) y tras el ultimo vale la gracia de HOLD_MS con el
 // avion quieto en ese fix. Sin asignaciones.
+export type GroundPathResolver = (
+  a: BufferedFix,
+  b: BufferedFix
+) => readonly [number, number][] | null;
+
 export function sampleDelayed(
   fixes: readonly BufferedFix[],
   atMs: number,
-  out: MotionSample
+  out: MotionSample,
+  resolveGroundPath?: GroundPathResolver
 ): MotionSample {
   out.valid = false;
   const n = fixes.length;
@@ -347,6 +354,25 @@ export function sampleDelayed(
     out.headingDeg = a.trackDeg ?? b.trackDeg ?? null;
     out.vertRateFpm = null;
     return out;
+  }
+
+  // Taxiway corner routing: if both fixes are on the ground and the straight
+  // chord cuts across grass, follow the resolved taxiway polyline instead.
+  if (a.ground && b.ground && resolveGroundPath) {
+    const corner = resolveGroundPath(a, b);
+    if (corner && corner.length >= 2) {
+      const pt = samplePolyline(corner, u);
+      out.x = pt.x;
+      out.y = pt.y;
+      out.headingDeg = pt.headingDeg;
+      out.speedMs = pt.totalLen / dtS;
+      out.stopped = false;
+      out.ground = true;
+      out.altFt = a.altFt ?? b.altFt;
+      out.vertRateFpm = null;
+      out.valid = true;
+      return out;
+    }
   }
 
   // Hermite cubica por eje con las velocidades de extremo: con

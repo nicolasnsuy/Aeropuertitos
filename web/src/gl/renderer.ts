@@ -183,6 +183,7 @@ import { JetBridgeLayer } from "./jetBridgeLayer";
 import { LifeLayer } from "./lifeLayer";
 import { EggLayer } from "./eggLayer";
 import { CloudRing, HoldLamps, RouteRibbon } from "./fieldMarks";
+import { buildRunwayMeshes, type RunwayMeshHandle } from "./runwayMesh";
 import { buildHolds, occupiedRunways, type HoldModel } from "../holdLights";
 import { standBoxes } from "../inkGround";
 import { terminalLoopCanopy } from "../terminalFront";
@@ -234,6 +235,7 @@ export interface GlAircraftState {
 // offsets: compone placas.
 export interface GlPlateData {
   icao: string;
+  elevationFt?: number;
   features: GeoFeature[];
   buildings: PrecompBuilding[];
   lights: AirfieldLight[];
@@ -273,6 +275,8 @@ export interface GlBridge {
   // App). Opcional. Fase 12.2: lleva la duracion medida del frame (ms)
   // para el readout de tiempo de frame del panel.
   onFrame?: (frameMs: number) => void;
+  // Called after updateAnchors each frame so LabelOverlay stays synced without its own rAF loop.
+  onAnchorsUpdated?: (() => void) | null;
   // Fase 12.2: GlView escribe aca el lector de estadisticas del
   // renderer vivo (renderer.info: draw calls, triangulos, texturas y
   // geometrias en memoria) para el detalle de Rendimiento del panel.
@@ -294,6 +298,9 @@ export interface GlBridge {
   // cambia la camara a la vertical norte-arriba y apaga el shadow map;
   // la orbita del usuario no se toca (queda para la inclinada).
   getTopDown(): boolean;
+  // True when playing back delayed fixes (retraso) so stand matching uses
+  // delayed rendered positions instead of live T=now stand occupancy.
+  getDelayed?(): boolean;
 }
 
 // Fase 10.1: calificacion nocturna de la escena. La luz de entorno
@@ -318,7 +325,7 @@ const SHADOW_OFF_AIRCRAFT_OVER = 100;
 // (hasta 2048 px). Se rehacen a lo sumo estos por cuadro; el resto
 // sigue con su modelo actual y le toca en los cuadros siguientes. Los
 // aviones nuevos y el seleccionado no esperan.
-export const MAX_REBUILDS_PER_FRAME = 3; // con mas aviones que esto, sin sombras de aviones
+export const MAX_REBUILDS_PER_FRAME = 8;
 
 interface AircraftNode {
   outer: THREE.Group;
@@ -411,6 +418,7 @@ interface PlateState {
   icao: string;
   data: GlPlateData;
   groundMesh: THREE.Mesh | null;
+  runwayMesh: RunwayMeshHandle | null;
   basePpm: number;
   tileRange: TileRange | null;
   tilesActive: boolean;
@@ -609,6 +617,13 @@ export class GlRenderer {
   private scratchSize = new THREE.Vector2();
   private scratchV = new THREE.Vector3();
   private byHex = new Map<string, GlAircraftState>();
+  private paramsByHexScratch = new Map<string, ModelParams>();
+  private lodItemsScratch: LodItem[] = [];
+  private standByHexScratch = new Map<string, { x: number; y: number; room?: number }>();
+  private standHeadingByHexScratch = new Map<string, number>();
+  private standByKeyScratch = new Map<string, StandInfo>();
+  private svcByHexScratch = new Map<string, GlAircraftState>();
+  private svcStandsScratch: StandInfo[] = [];
   private raycaster = new THREE.Raycaster();
   private pickNdc = new THREE.Vector2();
   private qualitySig = "";
@@ -948,6 +963,7 @@ export class GlRenderer {
   getPerfStats(): PerfStats | null {
     try {
       const info = this.renderer.info; // en tinta suma los pases del frame
+      this.lastLightPointsDrawn = this.countVisibleLights();
       return {
         fps: 0,
         frameMs: 0,
@@ -1090,6 +1106,7 @@ export class GlRenderer {
       icao: data.icao,
       data,
       groundMesh: null,
+      runwayMesh: null,
       basePpm: 0,
       tileRange: null,
       tilesActive: false,
@@ -1113,6 +1130,15 @@ export class GlRenderer {
       life: null,
     };
     this.buildGround(plate, night, texMax, plateCount);
+    const rw = buildRunwayMeshes(
+      plate.data.features,
+      night,
+      this.renderer.capabilities.getMaxAnisotropy()
+    );
+    if (rw) {
+      this.scene.add(rw.group);
+      plate.runwayMesh = rw;
+    }
     this.buildBuildings(plate, flat);
     this.buildLights(plate);
     this.buildBridgeDefs(plate);
@@ -1127,6 +1153,11 @@ export class GlRenderer {
       (plate.groundMesh.material as THREE.MeshStandardMaterial).map?.dispose();
       (plate.groundMesh.material as THREE.Material).dispose();
       plate.groundMesh = null;
+    }
+    if (plate.runwayMesh) {
+      this.scene.remove(plate.runwayMesh.group);
+      plate.runwayMesh.dispose();
+      plate.runwayMesh = null;
     }
     if (plate.buildingsMesh) {
       this.scene.remove(plate.buildingsMesh);
@@ -2338,7 +2369,8 @@ export class GlRenderer {
       if (stands.some((s) => s.ref)) this.buildBridgeDefs(plate);
       if (!plate.bridgeDefs.length) return;
     }
-    const standByKey = new Map<string, StandInfo>();
+    const standByKey = this.standByKeyScratch;
+    standByKey.clear();
     for (const s of stands) {
       if (!s.ref) continue;
       standByKey.set(`${s.ref}|${Math.round(s.x)}|${Math.round(s.y)}`, s);
@@ -2484,13 +2516,17 @@ export class GlRenderer {
       }
       if (quality.serviceCap > 0) {
         if (!this.serviceLayer) this.serviceLayer = new ServiceLayer(this.scene);
-        const stands: StandInfo[] = [];
-        for (const p of this.plates) stands.push(...p.data.stands);
+        const stands = this.svcStandsScratch;
+        stands.length = 0;
+        for (const p of this.plates) {
+          for (const s of p.data.stands) stands.push(s);
+        }
         // Fase 10.1: los sets (y el tractor de pushback) se ubican
         // contra la posicion DIBUJADA del avion (anclaje por tren de
         // morro), no contra el punto crudo: se pasa una vista del
         // mapa con x/y/rumbo ya corregidos para los aviones en tierra.
-        const svcByHex = new Map<string, GlAircraftState>();
+        const svcByHex = this.svcByHexScratch;
+        svcByHex.clear();
         for (const [hex, ac] of byHex) {
           const xf = this.renderXforms.get(hex);
           svcByHex.set(
@@ -2611,9 +2647,6 @@ export class GlRenderer {
       }
     }
 
-    // Fase 16: el conteo de luces visibles (Fase 20: sprites y luminarias)
-    // se mide con la camara ya ubicada, justo antes del render.
-    this.lastLightPointsDrawn = this.countVisibleLights();
     this.preview?.run(this.renderer, this.bridge.previews, nowMs, this.night);
     this.renderer.info.autoReset = !this.ink;
     if (this.ink) this.renderer.info.reset();
@@ -2758,8 +2791,10 @@ export class GlRenderer {
     // Fase 8.3: factor de tamano de dibujo; el LOD se decide por el
     // largo PROYECTADO del modelo ya escalado.
     const sizeF = this.bridge.getAircraftSizeFactor();
-    const paramsByHex = new Map<string, ModelParams>();
-    const lodItems: LodItem[] = [];
+    const paramsByHex = this.paramsByHexScratch;
+    paramsByHex.clear();
+    const lodItems = this.lodItemsScratch;
+    lodItems.length = 0;
     for (const ac of snapshot) {
       const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
       paramsByHex.set(ac.hex, params);
@@ -2789,11 +2824,46 @@ export class GlRenderer {
     // standOrientation.ts): el estacionado se dibuja con el rumbo de
     // la puerta, no con el rumbo ADS-B (a menudo el ultimo de rodaje
     // o un valor congelado, con el avion "mirando a la pista").
-    const standByHex = new Map<string, { x: number; y: number; room?: number }>();
-    const standHeadingByHex = new Map<string, number>();
+    const standByHex = this.standByHexScratch;
+    standByHex.clear();
+    const standHeadingByHex = this.standHeadingByHexScratch;
+    standHeadingByHex.clear();
+    const isDelayed = this.bridge.getDelayed?.() === true;
     for (const p of this.plates) {
       const orientations = this.standOrientationsFor(p.data);
       const stops = INK ? this.standStopsFor(p.data) : null;
+      if (isDelayed) {
+        // Delayed playback: match parked ground aircraft by their delayed
+        // rendered position against stand stop marks rather than live T=now occupancy.
+        const claimedStands = new Set<string>();
+        for (const ac of snapshot) {
+          if (!ac.ground || ac.pushback || (ac.speedKt ?? 0) >= 2) continue;
+          if (standByHex.has(ac.hex)) continue;
+          let bestKey: string | null = null;
+          let bestD = 32;
+          let bestStop: { x: number; y: number; room?: number } | null = null;
+          let bestHeading: number | null = null;
+          for (const s of p.data.stands) {
+            const sk = standPointKey(s.x, s.y);
+            if (claimedStands.has(sk)) continue;
+            const stop = stops?.get(sk);
+            const sx = stop ? stop.x : s.x;
+            const sy = stop ? stop.y : s.y;
+            const d = Math.hypot(sx - ac.x, sy - ac.y);
+            if (d >= bestD) continue;
+            bestD = d;
+            bestKey = sk;
+            bestStop = stop ?? { x: s.x, y: s.y };
+            bestHeading = stop ? stop.headingDeg : orientations.get(sk)?.headingDeg ?? null;
+          }
+          if (bestKey && bestStop) {
+            claimedStands.add(bestKey);
+            standByHex.set(ac.hex, bestStop);
+            if (bestHeading != null) standHeadingByHex.set(ac.hex, bestHeading);
+          }
+        }
+        continue;
+      }
       for (const s of p.data.stands) {
         if (s.occupied && s.hex) {
           const stop = stops?.get(standPointKey(s.x, s.y));
@@ -2912,7 +2982,11 @@ export class GlRenderer {
           : 0;
       // Fase 28: un sprite apagado no se dibuja (de dia eran un tercio
       // de los draws del cuadro).
-      for (const m of [...lights.navMats, lights.beaconMat, lights.strobeMat]) m.visible = m.opacity > 0.01;
+      for (let i = 0; i < lights.navMats.length; i++) {
+        lights.navMats[i].visible = lights.navMats[i].opacity > 0.01;
+      }
+      lights.beaconMat.visible = lights.beaconMat.opacity > 0.01;
+      lights.strobeMat.visible = lights.strobeMat.opacity > 0.01;
       // Rumbo suavizado + banqueo por velocidad de giro
       // Fase 12.1: si el avion ocupa un stand con orientacion
       // derivada, el rumbo objetivo es el de la puerta (el suavizado
@@ -2943,7 +3017,12 @@ export class GlRenderer {
         : Math.max(-12, Math.min(12, ((ac.vertRate ?? 0) / 5000) * 10));
       node.pitch += (targetPitch - node.pitch) * Math.min(1, dtN * 2);
 
-      const altY = ac.ground ? 0 : Math.min(MAX_ALT_Y_M, Math.max(0, (ac.altFt ?? 0) * 0.3048));
+      // Convert MSL barometric altitude to AGL using the nearest plate's field
+      // elevation so landing/departing planes touch down on the runway instead
+      // of floating 100-900 m sideways over the grass in the tilted ortho view.
+      const fieldElevFt = this.plates[0]?.data.elevationFt ?? 0;
+      const aglFt = ac.altFt != null ? Math.max(0, ac.altFt - fieldElevFt) : 0;
+      const altY = ac.ground || aglFt <= 25 ? 0 : Math.min(MAX_ALT_Y_M, aglFt * 0.3048);
       // Fase 10.1: en tierra el modelo NO se centra en el punto ADS-B
       // (el morro terminaba dentro de la terminal): se ancla por el
       // tren de morro, apoyado en el stand si lo ocupa o en el propio
@@ -3043,6 +3122,7 @@ export class GlRenderer {
       if (sx < -90 || sy < -90 || sx > W + 90 || sy > H + 90) continue;
       anchors.set(hex, [sx, sy]);
     }
+    this.bridge.onAnchorsUpdated?.();
   }
 }
 

@@ -56,8 +56,8 @@ export interface TierParams {
 
 export const TIER_PARAMS: Record<QualityTier, TierParams> = {
   alta: {
-    // Fase 21: resolucion nativa de la pantalla.
-    pixelRatioCap: 4,
+    // Cap DPR at 2 so InkPass (2 full-scene passes + 4x MSAA) stays fast on HiDPI displays.
+    pixelRatioCap: 2,
     // Fase 17: sombras 4096 y tope de 120 fps (sigue a la pantalla:
     // ProMotion en iPad, monitores rapidos en PC; en una de 60 Hz
     // el vsync manda y queda en 60). Antes: 2048 y 60 (Fase 12.2,
@@ -69,9 +69,7 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     aircraftShadows: true,
     cars: true,
     vignette: true,
-    // Fase 17: 48 FULL simultaneos (antes 25): en la vista mas
-    // cargada (~60 aviones) es en la practica todo avion visible.
-    fullLodCap: 48,
+    fullLodCap: 64,
     envReflections: true,
     strobes: true,
     groundTileCap: 40,
@@ -91,7 +89,7 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     aircraftShadows: true,
     cars: true,
     vignette: true,
-    fullLodCap: 12,
+    fullLodCap: 28,
     envReflections: true,
     strobes: true,
     groundTileCap: 20,

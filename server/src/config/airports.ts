@@ -4,6 +4,7 @@ export interface AirportConfig {
   name: string;
   lat: number;
   lon: number;
+  elevationFt: number;
   adsbRadiusNm: number;
   timezone: string;
   // atis.info solo cubre EEUU (y un puñado de aeropuertos): en el resto
@@ -22,6 +23,7 @@ export const AIRPORTS: AirportConfig[] = [
     name: "Washington Dulles Intl",
     lat: 38.9531,
     lon: -77.4565,
+    elevationFt: 313,
     adsbRadiusNm: 25,
     timezone: "America/New_York",
   },
@@ -31,6 +33,7 @@ export const AIRPORTS: AirportConfig[] = [
     name: "Washington National",
     lat: 38.8512,
     lon: -77.0402,
+    elevationFt: 15,
     adsbRadiusNm: 25,
     timezone: "America/New_York",
   },
@@ -42,6 +45,7 @@ export const AIRPORTS: AirportConfig[] = [
     name: "Bogotá El Dorado Intl",
     lat: 4.7016,
     lon: -74.1469,
+    elevationFt: 8361,
     adsbRadiusNm: 25,
     timezone: "America/Bogota",
     atis: false,
@@ -52,6 +56,7 @@ export const AIRPORTS: AirportConfig[] = [
     name: "Montevideo Carrasco Intl",
     lat: -34.8384,
     lon: -56.0308,
+    elevationFt: 105,
     adsbRadiusNm: 25,
     timezone: "America/Montevideo",
     atis: false,

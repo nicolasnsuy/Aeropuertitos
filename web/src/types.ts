@@ -4,6 +4,7 @@ export interface AirportConfig {
   name: string;
   lat: number;
   lon: number;
+  elevationFt?: number;
   adsbRadiusNm: number;
   timezone: string;
 }
