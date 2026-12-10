@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { isAircraftTarget, mapOpenSkyState, openSkyUrl } from "../src/lib/pollers.js";
+import {
+  isAircraftTarget,
+  mapOpenSkyState,
+  mergeSourceSnapshots,
+  openSkyUrl,
+  SOURCE_SNAPSHOT_TTL_MS,
+  type LiveAircraft,
+} from "../src/lib/pollers.js";
+
+const ac = (hex: string, srcType: string | null = "adsb_icao"): LiveAircraft => ({
+  hex, callsign: null, reg: null, type: null, desc: null, year: null, category: null,
+  lat: 0, lon: 0, altFt: null, ground: false, speedKt: null, track: null, vertRate: null,
+  squawk: null, seenSec: 0, srcType,
+});
 
 const pos = { lat: 38.9445, lon: -77.4558 };
 
@@ -57,6 +70,22 @@ describe("OpenSky fallback helpers", () => {
     const nowSec = 1_796_859_165;
     expect(mapOpenSkyState(["abc123", "AVA1", "CO", nowSec - 90, nowSec - 90, -74.1, 4.7, 1000, false, 50, 90, 0, null, 1000], nowSec)).toBeNull();
     expect(mapOpenSkyState(["abc123", "AVA1", "CO", nowSec, nowSec, null, 4.7, 1000, false, 50, 90, 0, null, 1000], nowSec)).toBeNull();
+  });
+
+  it("fusiona fuentes: suma aviones de OpenSky sin repetir hex; gana adsb.fi", () => {
+    const now = 1_000_000;
+    const fi = { at: now, list: [ac("aaa111", "adsb_icao"), ac("bbb222")] };
+    const os = { at: now, list: [ac("bbb222", "opensky"), ac("ccc333", "opensky")] };
+    const merged = mergeSourceSnapshots([fi, undefined, os], now);
+    expect(merged.map((a) => a.hex).sort()).toEqual(["aaa111", "bbb222", "ccc333"]);
+    expect(merged.find((a) => a.hex === "bbb222")!.srcType).toBe("adsb_icao");
+  });
+
+  it("descarta snapshots viejos (mas de la TTL) y no devuelve nada si no hay", () => {
+    const now = 1_000_000;
+    const old = { at: now - SOURCE_SNAPSHOT_TTL_MS - 1, list: [ac("ddd444")] };
+    expect(mergeSourceSnapshots([old], now)).toEqual([]);
+    expect(mergeSourceSnapshots([], now)).toEqual([]);
   });
 
   it("builds a bounded OpenSky bbox URL around the airport", () => {

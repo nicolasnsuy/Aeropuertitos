@@ -28,7 +28,8 @@ describe("config de aeropuertos", () => {
       expect(a.name.length).toBeGreaterThan(0);
       expect(Math.abs(a.lat)).toBeLessThanOrEqual(90);
       expect(Math.abs(a.lon)).toBeLessThanOrEqual(180);
-      expect(a.adsbRadiusNm).toBe(25); // el mismo radio que IAD/DCA
+      // 25 nm como IAD/DCA; SUMU va mas amplio por cobertura ADS-B floja.
+      expect([25, 100]).toContain(a.adsbRadiusNm);
       expect(a.timezone).toContain("/");
     }
   });

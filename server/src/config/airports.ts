@@ -57,7 +57,9 @@ export const AIRPORTS: AirportConfig[] = [
     lat: -34.8384,
     lon: -56.0308,
     elevationFt: 105,
-    adsbRadiusNm: 25,
+    // Cobertura ADS-B floja en Uruguay: a 25 nm solo se ven 2 aviones,
+    // a 100 nm unos 5. Radio mayor para que el mapa no quede vacio.
+    adsbRadiusNm: 100,
     timezone: "America/Montevideo",
     atis: false,
   },

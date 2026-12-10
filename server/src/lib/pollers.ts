@@ -15,6 +15,12 @@ let lastLolAt = 0;
 // (1 credit per small bbox <= 25 sq deg), so throttle to >= 20 s per request.
 export const OPENSKY_MIN_MS = 20_000;
 let lastOpenSkyAt = 0;
+// Si adsb.fi ve menos aviones que esto, la cobertura es floja (sur de
+// America): se consultan los respaldos y se suman sus aviones.
+export const SPARSE_PRIMARY_COUNT = 8;
+// Un resultado de fuente vale para la fusion mientras sea reciente: la
+// fuente de respaldo (OpenSky) se pide cada 20 s, no en cada poll.
+export const SOURCE_SNAPSHOT_TTL_MS = 60_000;
 const OPENSKY_USER = process.env.OPENSKY_USER?.trim() || null;
 const OPENSKY_PASS = process.env.OPENSKY_PASS?.trim() || null;
 const OPENSKY_AUTH =
@@ -63,6 +69,20 @@ export function mapOpenSkyState(s: unknown, nowSec: number): LiveAircraft | null
     seenSec,
     srcType: "opensky",
   };
+}
+
+// Une los ultimos resultados de cada fuente (en orden de prioridad): los
+// recientes se suman sin repetir hex; un hex ya visto no se reemplaza.
+export function mergeSourceSnapshots(
+  snaps: ({ at: number; list: LiveAircraft[] } | undefined)[],
+  nowMs: number
+): LiveAircraft[] {
+  const byHex = new Map<string, LiveAircraft>();
+  for (const snap of snaps) {
+    if (!snap || nowMs - snap.at > SOURCE_SNAPSHOT_TTL_MS) continue;
+    for (const a of snap.list) if (a.hex && !byHex.has(a.hex)) byHex.set(a.hex, a);
+  }
+  return [...byHex.values()];
 }
 
 export function openSkyUrl(lat: number, lon: number, radiusNm: number): string {
@@ -159,6 +179,8 @@ interface FeedState<T> {
 
 export class AirportPoller {
   adsb: FeedState<LiveAircraft[]> = { data: null, at: 0, ok: false, fetching: null };
+  // Ultimo resultado exitoso de cada fuente ADS-B (para fusionarlas).
+  private adsbSnaps = new Map<string, { at: number; list: LiveAircraft[] }>();
   atis: FeedState<AtisState> = { data: null, at: 0, ok: false, fetching: null };
   metar: FeedState<MetarState> = { data: null, at: 0, ok: false, fetching: null };
   private timers: NodeJS.Timeout[] = [];
@@ -202,27 +224,31 @@ export class AirportPoller {
     if (this.adsb.fetching) return this.adsb.fetching;
     this.adsb.fetching = (async () => {
       const { lat, lon, adsbRadiusNm } = this.cfg;
-      const sources: { kind: "readsb" | "opensky"; url: string }[] = [
-        { kind: "readsb", url: `https://opendata.adsb.fi/api/v3/lat/${lat}/lon/${lon}/dist/${adsbRadiusNm}` },
-        { kind: "readsb", url: `https://api.adsb.lol/v2/point/${lat}/${lon}/${adsbRadiusNm}` },
-        { kind: "opensky", url: openSkyUrl(lat, lon, adsbRadiusNm) },
+      // Primario: adsb.fi. Respaldos (solo si el primario viene flojo):
+      // adsb.lol y OpenSky. Cada uno tiene su id para su snapshot.
+      const sources: { id: string; kind: "readsb" | "opensky"; fallback: boolean; url: string }[] = [
+        { id: "adsbfi", kind: "readsb", fallback: false, url: `https://opendata.adsb.fi/api/v3/lat/${lat}/lon/${lon}/dist/${adsbRadiusNm}` },
+        { id: "adsblol", kind: "readsb", fallback: true, url: `https://api.adsb.lol/v2/point/${lat}/${lon}/${adsbRadiusNm}` },
+        { id: "opensky", kind: "opensky", fallback: true, url: openSkyUrl(lat, lon, adsbRadiusNm) },
       ];
       let lastErr: unknown = null;
       let anyOk = false;
-      let skippedFallback = false;
+      let primarySparse = true;
       for (const src of sources) {
+        // Primario denso: no hace falta respaldo (ahorra cupo de adsb.lol y OpenSky).
+        if (src.fallback && !primarySparse) continue;
         const host = new URL(src.url).host;
         // Compuerta compartida: un pedido por segundo por host entre todos
         // los aeropuertos, y si el host nos freno, se prueba el otro.
-        if (adsbGate.waitMs(host) > GATE_SKIP_MS) { skippedFallback = true; continue; }
+        if (adsbGate.waitMs(host) > GATE_SKIP_MS) continue;
         // adsb.lol: solo dentro del presupuesto diario (respaldo).
         const lol = host === "api.adsb.lol";
-        if (lol && Date.now() - lastLolAt < ADSBLOL_MIN_MS) { skippedFallback = true; continue; }
-        if (lol && !adsbLolBudget.take()) { skippedFallback = true; continue; }
+        if (lol && Date.now() - lastLolAt < ADSBLOL_MIN_MS) continue;
+        if (lol && !adsbLolBudget.take()) continue;
         if (lol) lastLolAt = Date.now();
         // OpenSky: respaldo para regiones sin cobertura de adsb.fi/lol.
         const os = src.kind === "opensky";
-        if (os && Date.now() - lastOpenSkyAt < OPENSKY_MIN_MS) { skippedFallback = true; continue; }
+        if (os && Date.now() - lastOpenSkyAt < OPENSKY_MIN_MS) continue;
         if (os) lastOpenSkyAt = Date.now();
         try {
           await sleep(adsbGate.reserve(host));
@@ -269,14 +295,9 @@ export class AirportPoller {
                 };
               });
           }
-          // If a provider succeeded with 0 aircraft, keep trying fallbacks
-          // (adsb.fi returns 200 ac:[] in regions without feeders like South America).
-          if (parsed.length === 0) continue;
-          this.adsb.data = parsed;
-          this.adsb.at = Date.now();
-          this.adsb.ok = true;
-          try { this.onAdsb?.(this.adsb.data!); } catch { /* el aviso no tumba el poll */ }
-          return;
+          // Guarda el resultado de la fuente; la fusion decide abajo.
+          this.adsbSnaps.set(src.id, { at: Date.now(), list: parsed });
+          if (!src.fallback) primarySparse = parsed.length < SPARSE_PRIMARY_COUNT;
         } catch (e) {
           if (e instanceof HttpError && isThrottle(e.status)) {
             const wait = adsbGate.penalize(host, e.retryAfterSec);
@@ -285,20 +306,21 @@ export class AirportPoller {
           lastErr = e;
         }
       }
-      if (anyOk) {
-        // Only write an empty list if every fallback was actually queried (or we have
-        // no cached data yet); otherwise keep the previous fallback snapshot until its
-        // cooldown elapses instead of wiping South America traffic between OpenSky polls.
-        if (!skippedFallback || this.adsb.data === null) {
-          this.adsb.data = [];
-          this.adsb.at = Date.now();
-          this.adsb.ok = true;
-          try { this.onAdsb?.(this.adsb.data); } catch { /* el aviso no tumba el poll */ }
-        }
+      if (!anyOk) {
+        this.adsb.ok = false;
+        if (lastErr) throw lastErr;
         return;
       }
-      this.adsb.ok = false;
-      if (lastErr) throw lastErr;
+      // Fusion: los resultados recientes de todas las fuentes, sin repetir
+      // hex. Gana la primera en orden (adsb.fi trae mas datos del tipo).
+      const now = Date.now();
+      this.adsb.data = mergeSourceSnapshots(
+        sources.map((src) => this.adsbSnaps.get(src.id)),
+        now
+      );
+      this.adsb.at = now;
+      this.adsb.ok = true;
+      try { this.onAdsb?.(this.adsb.data); } catch { /* el aviso no tumba el poll */ }
     })().finally(() => { this.adsb.fetching = null; });
     return this.adsb.fetching;
   }
