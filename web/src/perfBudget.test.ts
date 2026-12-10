@@ -45,51 +45,55 @@ describe("nextAutoPerf: bajada por la escalera antes que el escalon", () => {
 
   it("nunca oscila: tras bajar, una ventana buena no alcanza para subir", () => {
     let s = nextAutoPerf(initialAutoPerf("media"), 10, 10000);
-    s = nextAutoPerf(s, 59, 20000);
+    s = nextAutoPerf(s, 55, 20000);
     expect(s.level).toBe(1);
     expect(s.goodStreak).toBe(1);
-    s = nextAutoPerf(s, 59, 24000);
-    expect(s.level).toBe(1);
-    s = nextAutoPerf(s, 59, 28000);
-    // Recien la tercera buena seguida y con dwell de subida baja el alivio.
+    s = nextAutoPerf(s, 55, 24000);
+    // Con dos buenas seguidas y dwell de subida baja el alivio.
     expect(s.level).toBe(0);
   });
 
   it("sin alivio y con racha buena sostenida sube el escalon, sin pasar de Alta", () => {
     let s = initialAutoPerf("media");
-    s = nextAutoPerf(s, 59, 10000);
-    s = nextAutoPerf(s, 59, 14000);
-    s = nextAutoPerf(s, 59, 18000);
+    s = nextAutoPerf(s, 55, 10000);
+    s = nextAutoPerf(s, 55, 14000);
     expect(s.tier).toBe("alta");
     let a = initialAutoPerf("alta");
-    a = nextAutoPerf(a, 59, 10000);
-    a = nextAutoPerf(a, 59, 14000);
-    a = nextAutoPerf(a, 59, 18000);
+    a = nextAutoPerf(a, 55, 10000);
+    a = nextAutoPerf(a, 55, 14000);
     expect(a.tier).toBe("alta");
   });
 
-  it("la zona media (50-57) corta la racha y no cambia nada", () => {
-    let s = { ...initialAutoPerf("media"), level: 2, goodStreak: 2, lastChangeMs: 0 };
-    s = nextAutoPerf(s, 53, 50000);
+  it("en Baja puede recuperarse hasta Media (no queda atrapado)", () => {
+    let s = initialAutoPerf("baja");
+    s = nextAutoPerf(s, 55, 10000);
+    expect(s.goodStreak).toBe(1);
+    s = nextAutoPerf(s, 55, 14000);
+    expect(s.tier).toBe("media");
+  });
+
+  it("la zona media (45-51) corta la racha y no cambia nada", () => {
+    let s = { ...initialAutoPerf("media"), level: 2, goodStreak: 1, lastChangeMs: 0 };
+    s = nextAutoPerf(s, 48, 50000);
     expect(s).toMatchObject({ tier: "media", level: 2, goodStreak: 0 });
   });
 
-  it("Fase 17: el alivio apunta a 60 (entra bajo 50, no entre 50 y 57)", () => {
-    // 49 fps ya es ventana mala: aplica un paso de alivio.
-    const bad = nextAutoPerf(initialAutoPerf("alta"), 49, 10000);
+  it("Fase 17+: el alivio apunta a 60 (entra bajo 45, sube desde 52)", () => {
+    // 44 fps ya es ventana mala: aplica un paso de alivio.
+    const bad = nextAutoPerf(initialAutoPerf("alta"), 44, 10000);
     expect(bad).toMatchObject({ tier: "alta", level: 1 });
-    // 51 fps es zona muerta: ni alivio ni racha.
+    // 48 fps es zona muerta: ni alivio ni racha.
     const mid = nextAutoPerf(
-      { ...initialAutoPerf("alta"), goodStreak: 2 },
-      51,
+      { ...initialAutoPerf("alta"), goodStreak: 1 },
+      48,
       10000
     );
     expect(mid).toMatchObject({ tier: "alta", level: 0, goodStreak: 0 });
-    // 56 tampoco suma racha: subir exige mas de 57.
-    const almost = nextAutoPerf(initialAutoPerf("alta"), 56, 10000);
+    // 51 tampoco suma racha: subir exige >= 52.
+    const almost = nextAutoPerf(initialAutoPerf("alta"), 51, 10000);
     expect(almost.goodStreak).toBe(0);
-    // 58 si suma.
-    const good = nextAutoPerf(initialAutoPerf("alta"), 58, 10000);
+    // 52 si suma.
+    const good = nextAutoPerf(initialAutoPerf("alta"), 52, 10000);
     expect(good.goodStreak).toBe(1);
   });
 
@@ -128,7 +132,7 @@ describe("applyRelief", () => {
     const baja = applyRelief(TIER_PARAMS.baja, 5);
     expect(baja.pixelRatioCap).toBe(TIER_PARAMS.baja.pixelRatioCap);
     expect(baja.fullLodCap).toBe(-1); // Baja: FULL apagado, el paso 4 no lo revive
-    expect(baja.groundTileCap).toBe(0);
+    expect(baja.groundTileCap).toBe(8);
   });
 
   it("niveles fuera de rango se clamplean", () => {

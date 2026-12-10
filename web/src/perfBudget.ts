@@ -46,15 +46,15 @@ import {
 //  4: tope de modelos FULL a 6;
 //  5: sombras apagadas + DPR a 1,0 + sprites de luz al 0,8.
 export const MAX_RELIEF_LEVEL = 5;
-// Fase 17: la Automatica apunta a 60 fps (antes protegia 25, el piso
-// de un navegador clase Pi que no existe). El alivio entra cuando la
-// ventana cae bajo 50 y subir exige ventanas sobre 57: la banda
-// 50-57 es la zona muerta anti-oscilacion, sumada a la permanencia.
-export const RELIEF_STEP_DOWN_FPS = 50;
-export const RELIEF_STEP_UP_FPS = 57;
+// Fase 17+: la Automatica apunta a 60 fps. El alivio entra bajo 45 y
+// subir exige superar 52 (dos ventanas buenas seguidas), con umbrales
+// relativos al fpsCap del escalon activo para que nunca quede atrapada
+// en Baja si el tope fuera menor a 60.
+export const RELIEF_STEP_DOWN_FPS = 45;
+export const RELIEF_STEP_UP_FPS = 52;
 export const RELIEF_MIN_DWELL_MS = 5000;
-export const RELIEF_UP_DWELL_MS = 10000;
-export const RELIEF_GOOD_WINDOWS_TO_STEP_UP = 3;
+export const RELIEF_UP_DWELL_MS = 8000;
+export const RELIEF_GOOD_WINDOWS_TO_STEP_UP = 2;
 
 export interface AutoPerfState {
   tier: QualityTier;
@@ -85,7 +85,11 @@ export function nextAutoPerf(
   nowMs: number
 ): AutoPerfState {
   if (!Number.isFinite(avgFps)) return { ...state, goodStreak: 0 };
-  if (avgFps < RELIEF_STEP_DOWN_FPS) {
+  const tierCap = TIER_PARAMS[state.tier].fpsCap;
+  const targetFps = tierCap > 0 ? Math.min(60, tierCap) : 60;
+  const downFps = Math.min(RELIEF_STEP_DOWN_FPS, targetFps * 0.75);
+  const upFps = Math.min(RELIEF_STEP_UP_FPS, targetFps * 0.87);
+  if (avgFps < downFps) {
     if (nowMs - state.lastChangeMs < RELIEF_MIN_DWELL_MS) {
       return { ...state, goodStreak: 0 };
     }
@@ -98,7 +102,7 @@ export function nextAutoPerf(
     }
     return { tier, level: 0, lastChangeMs: nowMs, goodStreak: 0 };
   }
-  if (avgFps > RELIEF_STEP_UP_FPS) {
+  if (avgFps >= upFps) {
     const goodStreak = state.goodStreak + 1;
     if (
       goodStreak >= RELIEF_GOOD_WINDOWS_TO_STEP_UP &&
@@ -129,7 +133,7 @@ export function applyRelief(params: TierParams, level: number): TierParams {
   const out = { ...params };
   if (lv >= 1) out.pixelRatioCap = Math.min(out.pixelRatioCap, 1.25);
   if (lv >= 2 && out.shadowMapSize > 0) out.shadowMapSize = Math.min(out.shadowMapSize, 1024);
-  if (lv >= 3) out.groundTileCap = Math.ceil(out.groundTileCap / 2);
+  if (lv >= 3 && out.groundTileCap > 0) out.groundTileCap = Math.min(out.groundTileCap, Math.max(8, Math.ceil(out.groundTileCap / 2)));
   if (lv >= 4 && out.fullLodCap > 0) out.fullLodCap = Math.min(out.fullLodCap, 16);
   if (lv >= 5) {
     out.shadowMapSize = 0;

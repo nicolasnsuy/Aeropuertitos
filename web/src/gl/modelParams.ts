@@ -200,18 +200,19 @@ export const PROFILES: Record<string, FamilyProfile> = {
 };
 
 const PROFILE_BY_TYPE: Record<string, string> = {
-  B737: "b737", B738: "b737", B739: "b737", B38M: "b737",
-  A319: "a320fam", A320: "a320fam", A321: "a320fam", A20N: "a320fam", A21N: "a320fam",
-  A223: "a220", BCS3: "a220",
-  E170: "ejet", E190: "ejet", E75L: "ejet", E75S: "ejet",
-  CRJ2: "crj", CRJ7: "crj", CRJ9: "crj",
-  AT76: "atr", AT46: "atr", AT75: "atr", DH8D: "atr",
-  B752: "b757",
-  B762: "b767", B763: "b767",
-  B772: "b777", B773: "b777", B77L: "b777",
+  B737: "b737", B738: "b737", B739: "b737", B37M: "b737", B38M: "b737", B39M: "b737",
+  A318: "a320fam", A319: "a320fam", A320: "a320fam", A321: "a320fam", A20N: "a320fam", A21N: "a320fam",
+  A221: "a220", A223: "a220", BCS1: "a220", BCS3: "a220",
+  E170: "ejet", E175: "ejet", E190: "ejet", E195: "ejet", E290: "ejet", E295: "ejet", E75L: "ejet", E75S: "ejet",
+  CRJ2: "crj", CRJ7: "crj", CRJ9: "crj", CRJX: "crj", B712: "crj", E145: "crj", E135: "crj",
+  GLF5: "crj", GLF6: "crj", CL35: "crj", CL60: "crj", LJ45: "crj", C56X: "crj", C68A: "crj", E55P: "crj",
+  AT76: "atr", AT72: "atr", AT46: "atr", AT45: "atr", AT75: "atr", DH8D: "atr", DH8C: "atr", PC12: "atr", C208: "atr", C172: "atr",
+  B752: "b757", B753: "b757",
+  B762: "b767", B763: "b767", B764: "b767",
+  B772: "b777", B773: "b777", B77W: "b777", B77L: "b777",
   B788: "b787", B789: "b787", B78X: "b787",
-  A332: "a330fam", A333: "a330fam", A339: "a330fam", A346: "a330fam",
-  A359: "a350",
+  A332: "a330fam", A333: "a330fam", A338: "a330fam", A339: "a330fam", A346: "a330fam",
+  A359: "a350", A35K: "a350",
   A388: "a380",
   B744: "b747", B748: "b747",
 };
@@ -221,18 +222,18 @@ const PROFILE_BY_TYPE: Record<string, string> = {
 // winglet vertical (787, 777-300ER/LR, 747-8), fence arriba/abajo
 // (A320ceo, A380), sin nada (757 clasico, regionales chicos).
 const WINGLET_BY_TYPE: Record<string, WingletStyle> = {
-  B737: "blended", B738: "blended", B739: "blended", B38M: "scimitar",
-  A319: "fence", A320: "fence", A321: "sharklet", A20N: "sharklet", A21N: "sharklet",
-  A223: "blended", BCS3: "blended",
-  E170: "blended", E190: "blended", E75L: "blended", E75S: "blended",
-  CRJ2: "blended", CRJ7: "blended", CRJ9: "blended",
-  AT76: "none", AT46: "none", AT75: "none", DH8D: "none",
-  B752: "none",
-  B762: "none", B763: "blended",
-  B772: "none", B773: "raked", B77L: "raked",
+  B737: "blended", B738: "blended", B739: "blended", B37M: "scimitar", B38M: "scimitar", B39M: "scimitar",
+  A318: "fence", A319: "fence", A320: "fence", A321: "sharklet", A20N: "sharklet", A21N: "sharklet",
+  A221: "blended", A223: "blended", BCS1: "blended", BCS3: "blended",
+  E170: "blended", E175: "blended", E190: "blended", E195: "blended", E290: "raked", E295: "raked", E75L: "blended", E75S: "blended",
+  CRJ2: "blended", CRJ7: "blended", CRJ9: "blended", CRJX: "blended", B712: "none", E145: "blended", E135: "blended",
+  AT76: "none", AT72: "none", AT46: "none", AT45: "none", AT75: "none", DH8D: "none", DH8C: "none", PC12: "none", C208: "none", C172: "none",
+  B752: "none", B753: "blended",
+  B762: "none", B763: "blended", B764: "raked",
+  B772: "none", B773: "raked", B77W: "raked", B77L: "raked",
   B788: "raked", B789: "raked", B78X: "raked",
-  A332: "blended", A333: "blended", A339: "blended", A346: "blended",
-  A359: "blended",
+  A332: "blended", A333: "blended", A338: "blended", A339: "blended", A346: "blended",
+  A359: "blended", A35K: "blended",
   A388: "fence",
   B744: "blended", B748: "raked",
 };
@@ -249,17 +250,17 @@ const WINGLET_BY_FAMILY: Record<Family, WingletStyle> = {
 // en servicio; los narrowbody quedan muy por debajo. Es EL rasgo que
 // separa visualmente a un B77W de un A330 o un 787 de un A320.
 const NACELLE_RADIUS: Record<string, number> = {
-  B773: 1.68, B77L: 1.6, B772: 1.42,
+  B77W: 1.68, B773: 1.68, B77L: 1.6, B772: 1.42,
   B788: 1.42, B789: 1.42, B78X: 1.42,
-  A359: 1.4, A339: 1.32, A388: 1.28, B748: 1.32, B744: 1.2,
+  A359: 1.4, A35K: 1.4, A338: 1.32, A339: 1.32, A388: 1.28, B748: 1.32, B744: 1.2,
   A346: 1.05, A332: 1.18, A333: 1.18,
-  B762: 1.05, B763: 1.05, B752: 0.95,
-  A321: 0.92, A21N: 0.95, A320: 0.82, A20N: 0.95, A319: 0.82,
-  B737: 0.78, B738: 0.78, B739: 0.78, B38M: 0.82,
-  BCS3: 0.72, A223: 0.72,
-  E190: 0.62, E170: 0.58, E75L: 0.6, E75S: 0.6,
-  CRJ2: 0.48, CRJ7: 0.52, CRJ9: 0.55,
-  AT76: 0.45,
+  B762: 1.05, B763: 1.05, B764: 1.05, B752: 0.95, B753: 0.95,
+  A321: 0.92, A21N: 0.95, A320: 0.82, A20N: 0.95, A319: 0.82, A318: 0.82,
+  B737: 0.78, B738: 0.78, B739: 0.78, B37M: 0.82, B38M: 0.82, B39M: 0.82,
+  BCS1: 0.72, BCS3: 0.72, A221: 0.72, A223: 0.72, B712: 0.65,
+  E295: 0.72, E290: 0.72, E195: 0.62, E190: 0.62, E175: 0.6, E170: 0.58, E75L: 0.6, E75S: 0.6,
+  CRJX: 0.55, CRJ9: 0.55, CRJ7: 0.52, CRJ2: 0.48, E145: 0.46, E135: 0.46,
+  AT76: 0.45, AT72: 0.45, AT46: 0.42, AT45: 0.42, DH8D: 0.48, DH8C: 0.45,
 };
 
 export interface ModelParams {
@@ -288,18 +289,25 @@ export interface ModelParams {
 
 // Radio de fuselaje por tipo (mitad del ancho real, redondeado).
 const RADIUS_BY_TYPE: Record<string, number> = {
-  A388: 3.6, B748: 3.3, B744: 3.3, A346: 2.8, B773: 3.1, B772: 3.1, B77L: 3.1,
-  A359: 3.0, A339: 2.9, A333: 2.9, A332: 2.9, B78X: 2.9, B789: 2.9, B788: 2.9,
-  B763: 2.5, B762: 2.5,
-  A321: 2.0, A21N: 2.0, A320: 2.0, A20N: 2.0, A319: 2.0, B739: 1.9, B738: 1.9,
-  B38M: 1.9, B737: 1.9, B752: 1.9, BCS3: 1.8, A223: 1.8,
-  E190: 1.5, E75L: 1.45, E75S: 1.45, E170: 1.45, CRJ9: 1.3, CRJ7: 1.3, CRJ2: 1.3,
-  AT76: 1.35,
+  A388: 3.6, B748: 3.3, B744: 3.3, A346: 2.8, B77W: 3.1, B773: 3.1, B772: 3.1, B77L: 3.1,
+  A35K: 3.0, A359: 3.0, A339: 2.9, A338: 2.9, A333: 2.9, A332: 2.9, B78X: 2.9, B789: 2.9, B788: 2.9,
+  B764: 2.5, B763: 2.5, B762: 2.5,
+  A321: 2.0, A21N: 2.0, A320: 2.0, A20N: 2.0, A319: 2.0, A318: 2.0,
+  B739: 1.9, B39M: 1.9, B738: 1.9, B38M: 1.9, B37M: 1.9, B737: 1.9, B753: 1.9, B752: 1.9,
+  BCS3: 1.8, BCS1: 1.8, A223: 1.8, A221: 1.8, B712: 1.65,
+  E295: 1.5, E290: 1.5, E195: 1.5, E190: 1.5, E175: 1.45, E75L: 1.45, E75S: 1.45, E170: 1.45,
+  CRJX: 1.3, CRJ9: 1.3, CRJ7: 1.3, CRJ2: 1.3, E145: 1.15, E135: 1.15,
+  AT76: 1.35, AT72: 1.35, AT46: 1.35, AT45: 1.35, DH8D: 1.35, DH8C: 1.35,
+  GLF6: 1.25, GLF5: 1.15, CL60: 1.2, CL35: 1.1, C68A: 1.0, LJ45: 0.85, C56X: 0.9, E55P: 0.85,
+  PC12: 0.85, C208: 0.85, C172: 0.65,
 };
 
-const REAR_ENGINE_TYPES = new Set(["CRJ2", "CRJ7", "CRJ9"]);
-const TURBOPROP_TYPES = new Set(["AT76", "DH8D", "AT46", "AT75"]);
-const POINTED_NOSE_TYPES = new Set(["B752", "B762", "B763"]);
+const REAR_ENGINE_TYPES = new Set([
+  "CRJ2", "CRJ7", "CRJ9", "CRJX", "B712", "E145", "E135",
+  "GLF5", "GLF6", "CL35", "CL60", "LJ45", "C56X", "C68A", "E55P",
+]);
+const TURBOPROP_TYPES = new Set(["AT76", "AT72", "AT46", "AT45", "AT75", "DH8D", "DH8C", "PC12", "C208", "C172"]);
+const POINTED_NOSE_TYPES = new Set(["B752", "B753", "B762", "B763", "B764"]);
 // Operadores de carga: la variante cargo no lleva banda de ventanillas.
 export const CARGO_PREFIXES = new Set(["FDX", "UPS", "ATI"]);
 

@@ -58,8 +58,21 @@ interface LiveryMaterials {
   winglet: THREE.Material;
 }
 
+const MAX_MATERIAL_CACHE = 128;
 const materialCache = new Map<string, LiveryMaterials>();
 const geometryCache = new Map<string, THREE.BufferGeometry[]>();
+
+function disposeLiveryMaterials(mats: LiveryMaterials): void {
+  mats.fuselage.dispose();
+  mats.decal.dispose();
+  const flip = mats.decalFlip as THREE.MeshStandardMaterial;
+  flip.map?.dispose();
+  flip.emissiveMap?.dispose();
+  mats.decalFlip.dispose();
+  mats.tail.dispose();
+  mats.engine.dispose();
+  mats.winglet.dispose();
+}
 
 const darkMat = surface({ color: "#141c24", roughness: 0.6, metalness: 0.1 });
 const wingMat = surface({
@@ -280,7 +293,12 @@ export function liveryMaterials(
   const key = `${livery.id}|${params.cargo ? "cargo" : "pax"}|${tex.side.uuid}` +
     (lod === "full" ? `|n:${nightSeed}` : "");
   const hit = materialCache.get(key);
-  if (hit) return hit;
+  if (hit) {
+    // LRU touch: move to most-recently-used position.
+    materialCache.delete(key);
+    materialCache.set(key, hit);
+    return hit;
+  }
   const spec = livery.spec;
   const finish = surfaceFinish(spec.fuselageTop);
   // Emisivo nocturno solo en FULL y con cabina (los cargueros no
@@ -348,6 +366,14 @@ export function liveryMaterials(
     liftForNight(m);
     sm.userData.baseEnv = sm.envMapIntensity;
     if (nightWindowsOn) sm.envMapIntensity = sm.envMapIntensity + NIGHT_VIS.fuselageEnvLift;
+  }
+  if (materialCache.size >= MAX_MATERIAL_CACHE) {
+    const oldestKey = materialCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const oldest = materialCache.get(oldestKey);
+      materialCache.delete(oldestKey);
+      if (oldest) disposeLiveryMaterials(oldest);
+    }
   }
   materialCache.set(key, mats);
   return mats;
@@ -968,17 +994,25 @@ function collapse(group: THREE.Group, geos: THREE.BufferGeometry[], tag: string,
   if (!cache) mergedCache.set(geos, (cache = new Map()));
   let merged = cache.get(tag);
   if (!merged) {
-    merged = [...byMat.values()].map((ms) => {
+    const built: (THREE.BufferGeometry | null)[] = [...byMat.values()].map((ms) => {
       const parts = ms.map(bake);
-      const out = mergeGeometries(parts)!;
+      const out = parts.length ? mergeGeometries(parts) : null;
       for (const p of parts) p.dispose();
       return out;
     });
-    cache.set(tag, merged);
+    if (built.every((g): g is THREE.BufferGeometry => g !== null)) {
+      merged = built;
+      cache.set(tag, merged);
+    } else {
+      for (const g of built) g?.dispose();
+      return;
+    }
   }
   let i = 0;
   for (const [mat, ms] of byMat) {
-    const one = new THREE.Mesh(merged[i++], mat);
+    const geo = merged[i++];
+    if (!geo) continue;
+    const one = new THREE.Mesh(geo, mat);
     one.castShadow = ms.some((m) => m.castShadow);
     group.remove(...ms);
     group.add(one);
@@ -1034,8 +1068,10 @@ function flattenFar(g: THREE.Group, geos: THREE.BufferGeometry[], mats: LiveryMa
       part.setAttribute("color", new THREE.BufferAttribute(col, 3));
       parts.push(part);
     }
-    geo = mergeGeometries(parts)!;
+    const mergedFar = parts.length ? mergeGeometries(parts) : null;
     for (const p of parts) p.dispose();
+    if (!mergedFar) return;
+    geo = mergedFar;
     byMats.set(mats, geo);
   }
   g.remove(...meshes);
@@ -1064,9 +1100,13 @@ export interface BuiltAircraft {
 // modelo generico, nunca un avion ausente.
 export function buildAircraft(p: ModelParams, mats: LiveryMaterials, lod: Lod = "simple", far = false): BuiltAircraft {
   if (far && lod === "simple") {
-    const b = buildAircraftInner(p, mats, "simple");
-    flattenFar(b.group, buildGeometries(p, "simple"), mats);
-    return { ...b, props: [], propBlades: [] };
+    try {
+      const b = buildAircraftInner(p, mats, "simple");
+      flattenFar(b.group, buildGeometries(p, "simple"), mats);
+      return { ...b, props: [], propBlades: [] };
+    } catch {
+      return buildAircraftInner(p, mats, "simple");
+    }
   }
   if (lod === "full") {
     try {

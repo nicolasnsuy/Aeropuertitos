@@ -110,7 +110,7 @@ export class RouteRibbon {
 // Nubes desde el borde del mapa hacia afuera. Van con el resto de la escena:
 // los aviones que vuelan mas alto quedan por encima.
 const CLOUD_Y = 130;
-export const CLOUD_START_M = 120;
+export const CLOUD_START_M = -40;
 
 export class CloudRing {
   private mat = new THREE.ShaderMaterial({
@@ -152,13 +152,13 @@ void main() {
   float d = min(rectDist(rectA), rectDist(rectB));
   vec2 p = w + vec2(time * 4.0, time * 1.5);
   float n = fbm(p / 620.0);
-  float edge = d - ${CLOUD_START_M.toFixed(1)} + (n - 0.5) * 900.0;
-  float a = smoothstep(0.0, 260.0, edge);
+  float edge = d - ${CLOUD_START_M.toFixed(1)} + (n - 0.5) * 680.0;
+  float a = smoothstep(0.0, 220.0, edge);
   if (a < 0.01) discard;
   float m = fbm(p / cell), body = fbm(p / cell + vec2(0.29, -0.19));
   // Dos tonos, como el resto de la tinta.
   float t = smoothstep(0.02, 0.06, m - body + 0.05) * 0.55 + 0.25 * smoothstep(0.5, 0.56, m);
-  gl_FragColor = vec4(mix(shade, lit, t), a * 0.96);
+  gl_FragColor = vec4(mix(shade, lit, t), a * 0.98);
 }`,
   });
   private geo = new THREE.PlaneGeometry(140000, 140000);

@@ -87,7 +87,9 @@ app.get("/api/live/:icao", async (req, reply) => {
     const switched = focus?.icao !== cfg.icao;
     focus = { icao: cfg.icao, at: Date.now() };
     // Al cambiar de aeropuerto, el primer dato no espera al proximo tick.
-    if (switched && p.adsb.at && Date.now() - p.adsb.at > 10_000) p.fetchAdsb().catch(() => {});
+    if (switched && p.adsb.at && Date.now() - p.adsb.at > 10_000) {
+      await p.fetchAdsb().catch(() => {});
+    }
   } else if (focus?.icao === cfg.icao) {
     focus.at = Date.now();
   }

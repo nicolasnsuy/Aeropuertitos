@@ -10,6 +10,72 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const ADSBLOL_MIN_MS = 30_000;
 let lastLolAt = 0;
 
+// OpenSky Network fallback for regions with sparse adsb.fi / adsb.lol coverage
+// (e.g., South America: SKBO, SUMU). Anonymous API allows ~400 credits/day
+// (1 credit per small bbox <= 25 sq deg), so throttle to >= 20 s per request.
+export const OPENSKY_MIN_MS = 20_000;
+let lastOpenSkyAt = 0;
+const OPENSKY_USER = process.env.OPENSKY_USER?.trim() || null;
+const OPENSKY_PASS = process.env.OPENSKY_PASS?.trim() || null;
+const OPENSKY_AUTH =
+  OPENSKY_USER && OPENSKY_PASS
+    ? `Basic ${Buffer.from(`${OPENSKY_USER}:${OPENSKY_PASS}`).toString("base64")}`
+    : null;
+
+const MS_TO_KT = 1.943844;
+const M_TO_FT = 3.28084;
+const MS_TO_FPM = 196.8504;
+
+// Maps an OpenSky /api/states/all vector into LiveAircraft (or null if invalid/stale).
+export function mapOpenSkyState(s: unknown, nowSec: number): LiveAircraft | null {
+  if (!Array.isArray(s) || s.length < 14) return null;
+  const hex = typeof s[0] === "string" ? s[0].trim().toLowerCase() : "";
+  const lon = s[5];
+  const lat = s[6];
+  if (!hex || typeof lat !== "number" || typeof lon !== "number") return null;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const lastContact = typeof s[4] === "number" ? s[4] : typeof s[3] === "number" ? s[3] : null;
+  const seenSec = lastContact != null ? Math.max(0, Math.round(nowSec - lastContact)) : null;
+  if (seenSec != null && seenSec > ADSB_MAX_SEEN_SEC) return null;
+  const ground = s[8] === true;
+  const baroM = typeof s[7] === "number" ? s[7] : typeof s[13] === "number" ? s[13] : null;
+  const velMs = typeof s[9] === "number" ? s[9] : null;
+  const track = typeof s[10] === "number" ? s[10] : null;
+  const vrMs = typeof s[11] === "number" ? s[11] : null;
+  const callsign = typeof s[1] === "string" && s[1].trim() ? s[1].trim() : null;
+  const squawk = typeof s[14] === "string" && s[14].trim() ? s[14].trim() : null;
+  return {
+    hex,
+    callsign,
+    reg: null,
+    type: null,
+    desc: null,
+    year: null,
+    category: null,
+    lat,
+    lon,
+    altFt: ground ? null : baroM != null ? Math.round(baroM * M_TO_FT) : null,
+    ground,
+    speedKt: velMs != null ? Math.round(velMs * MS_TO_KT * 10) / 10 : null,
+    track,
+    vertRate: vrMs != null ? Math.round(vrMs * MS_TO_FPM) : null,
+    squawk,
+    seenSec,
+    srcType: "opensky",
+  };
+}
+
+export function openSkyUrl(lat: number, lon: number, radiusNm: number): string {
+  const dLat = radiusNm / 60;
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  const dLon = dLat / cosLat;
+  const lamin = Math.max(-90, lat - dLat).toFixed(4);
+  const lamax = Math.min(90, lat + dLat).toFixed(4);
+  const lomin = Math.max(-180, lon - dLon).toFixed(4);
+  const lomax = Math.min(180, lon + dLon).toFixed(4);
+  return `https://opensky-network.org/api/states/all?lamin=${lamin}&lomin=${lomin}&lamax=${lamax}&lomax=${lomax}`;
+}
+
 // Fase 29: cada cuanto se pide ADS-B (ADSB_POLL_SEC = 5, 10 o 30; por
 // defecto 10). El cliente reproduce con 60 s de retraso e interpola
 // entre fixes reales, asi que 10 o 30 s se siguen viendo fluidos.
@@ -136,50 +202,77 @@ export class AirportPoller {
     if (this.adsb.fetching) return this.adsb.fetching;
     this.adsb.fetching = (async () => {
       const { lat, lon, adsbRadiusNm } = this.cfg;
-      const urls = [
-        `https://opendata.adsb.fi/api/v3/lat/${lat}/lon/${lon}/dist/${adsbRadiusNm}`,
-        `https://api.adsb.lol/v2/point/${lat}/${lon}/${adsbRadiusNm}`,
+      const sources: { kind: "readsb" | "opensky"; url: string }[] = [
+        { kind: "readsb", url: `https://opendata.adsb.fi/api/v3/lat/${lat}/lon/${lon}/dist/${adsbRadiusNm}` },
+        { kind: "readsb", url: `https://api.adsb.lol/v2/point/${lat}/${lon}/${adsbRadiusNm}` },
+        { kind: "opensky", url: openSkyUrl(lat, lon, adsbRadiusNm) },
       ];
       let lastErr: unknown = null;
-      for (const url of urls) {
-        const host = new URL(url).host;
+      let anyOk = false;
+      let skippedFallback = false;
+      for (const src of sources) {
+        const host = new URL(src.url).host;
         // Compuerta compartida: un pedido por segundo por host entre todos
         // los aeropuertos, y si el host nos freno, se prueba el otro.
-        if (adsbGate.waitMs(host) > GATE_SKIP_MS) continue;
+        if (adsbGate.waitMs(host) > GATE_SKIP_MS) { skippedFallback = true; continue; }
         // adsb.lol: solo dentro del presupuesto diario (respaldo).
         const lol = host === "api.adsb.lol";
-        if (lol && Date.now() - lastLolAt < ADSBLOL_MIN_MS) continue;
-        if (lol && !adsbLolBudget.take()) continue;
+        if (lol && Date.now() - lastLolAt < ADSBLOL_MIN_MS) { skippedFallback = true; continue; }
+        if (lol && !adsbLolBudget.take()) { skippedFallback = true; continue; }
         if (lol) lastLolAt = Date.now();
+        // OpenSky: respaldo para regiones sin cobertura de adsb.fi/lol.
+        const os = src.kind === "opensky";
+        if (os && Date.now() - lastOpenSkyAt < OPENSKY_MIN_MS) { skippedFallback = true; continue; }
+        if (os) lastOpenSkyAt = Date.now();
         try {
           await sleep(adsbGate.reserve(host));
-          const data = await this.fetchJson(url, 10000, lol && ADSBLOL_KEY ? { "x-api-key": ADSBLOL_KEY } : {});
+          const extra: Record<string, string> =
+            lol && ADSBLOL_KEY
+              ? { "x-api-key": ADSBLOL_KEY }
+              : os && OPENSKY_AUTH
+                ? { Authorization: OPENSKY_AUTH }
+                : {};
+          const data = await this.fetchJson(src.url, 10000, extra);
           adsbGate.ok(host);
-          const ac = Array.isArray(data?.ac) ? data.ac : [];
-          this.adsb.data = ac
-            .filter((a: any) => isAircraftTarget(a))
-            .map((a: any): LiveAircraft => {
-              const ground = a.alt_baro === "ground" || a.on_ground === true;
-              return {
-                hex: String(a.hex || ""),
-                callsign: a.flight ? String(a.flight).trim() : null,
-                reg: a.r ?? null,
-                type: a.t ?? null,
-                desc: a.desc ?? null,
-                year: a.year ? Number(a.year) : null,
-                category: a.category ?? null,
-                lat: a.lat,
-                lon: a.lon,
-                altFt: ground ? null : typeof a.alt_baro === "number" ? a.alt_baro : null,
-                ground,
-                speedKt: typeof a.gs === "number" ? a.gs : null,
-                track: typeof a.track === "number" ? a.track : null,
-                vertRate: typeof a.baro_rate === "number" ? a.baro_rate : null,
-                squawk: a.squawk ?? null,
-                seenSec: typeof a.seen === "number" ? a.seen : null,
-                srcType: typeof a.type === "string" ? a.type : null,
-              };
-            });
+          anyOk = true;
+          let parsed: LiveAircraft[];
+          if (os) {
+            const nowSec = typeof data?.time === "number" ? data.time : Math.floor(Date.now() / 1000);
+            const states = Array.isArray(data?.states) ? data.states : [];
+            parsed = states
+              .map((s: unknown) => mapOpenSkyState(s, nowSec))
+              .filter((a: LiveAircraft | null): a is LiveAircraft => a !== null);
+          } else {
+            const ac = Array.isArray(data?.ac) ? data.ac : [];
+            parsed = ac
+              .filter((a: any) => isAircraftTarget(a))
+              .map((a: any): LiveAircraft => {
+                const ground = a.alt_baro === "ground" || a.on_ground === true;
+                return {
+                  hex: String(a.hex || ""),
+                  callsign: a.flight ? String(a.flight).trim() : null,
+                  reg: a.r ?? null,
+                  type: a.t ?? null,
+                  desc: a.desc ?? null,
+                  year: a.year ? Number(a.year) : null,
+                  category: a.category ?? null,
+                  lat: a.lat,
+                  lon: a.lon,
+                  altFt: ground ? null : typeof a.alt_baro === "number" ? a.alt_baro : null,
+                  ground,
+                  speedKt: typeof a.gs === "number" ? a.gs : null,
+                  track: typeof a.track === "number" ? a.track : null,
+                  vertRate: typeof a.baro_rate === "number" ? a.baro_rate : null,
+                  squawk: a.squawk ?? null,
+                  seenSec: typeof a.seen === "number" ? a.seen : null,
+                  srcType: typeof a.type === "string" ? a.type : null,
+                };
+              });
+          }
+          // If a provider succeeded with 0 aircraft, keep trying fallbacks
+          // (adsb.fi returns 200 ac:[] in regions without feeders like South America).
+          if (parsed.length === 0) continue;
+          this.adsb.data = parsed;
           this.adsb.at = Date.now();
           this.adsb.ok = true;
           try { this.onAdsb?.(this.adsb.data!); } catch { /* el aviso no tumba el poll */ }
@@ -191,6 +284,18 @@ export class AirportPoller {
           }
           lastErr = e;
         }
+      }
+      if (anyOk) {
+        // Only write an empty list if every fallback was actually queried (or we have
+        // no cached data yet); otherwise keep the previous fallback snapshot until its
+        // cooldown elapses instead of wiping South America traffic between OpenSky polls.
+        if (!skippedFallback || this.adsb.data === null) {
+          this.adsb.data = [];
+          this.adsb.at = Date.now();
+          this.adsb.ok = true;
+          try { this.onAdsb?.(this.adsb.data); } catch { /* el aviso no tumba el poll */ }
+        }
+        return;
       }
       this.adsb.ok = false;
       if (lastErr) throw lastErr;

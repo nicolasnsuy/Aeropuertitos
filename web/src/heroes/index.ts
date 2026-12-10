@@ -1,4 +1,5 @@
 // Que huella lleva modelo propio y con que reglas (Fase 21).
+import type { GroundExtent } from "../gl/groundTexture";
 import type { GeoFeature } from "../types";
 import { ccw, Frame, HeroKit, inside, signedArea, type P2 } from "./kit";
 import {
@@ -54,8 +55,12 @@ export function stationOf(features: GeoFeature[]): { a: P2; b: P2; offs: number[
 }
 
 // Arma los modelos de una placa. `replaced` son las huellas que ya no se
-// extruyen como cajas.
-export function buildHeroes(features: GeoFeature[]): { kit: HeroKit; replaced: Set<GeoFeature> } {
+// extruyen como cajas. Si se pasa `clip`, las casas fuera del perimetro
+// del aeropuerto se omiten (y se marcan en `replaced` para no extruirlas).
+export function buildHeroes(
+  features: GeoFeature[],
+  clip?: GroundExtent | null
+): { kit: HeroKit; replaced: Set<GeoFeature> } {
   const kit = new HeroKit();
   const replaced = new Set<GeoFeature>();
   const parts = features.filter((f) => f.kind === "part" && f.polygon);
@@ -89,13 +94,28 @@ export function buildHeroes(features: GeoFeature[]): { kit: HeroKit; replaced: S
     }
   }
 
-  // Casas de barrio (Fase 30): todas juntas, una malla.
-  const homes = features.filter(isHouse);
-  if (homes.length) {
+  // Casas de barrio (Fase 30): todas juntas, una malla. Cuando hay recorte
+  // de aeropuerto (`clip`), solo se arman las que quedan dentro del borde
+  // interior de nubes y las lejanas se descartan por completo.
+  const allHomes = features.filter(isHouse);
+  const homes = clip
+    ? allHomes.filter((f) => {
+        const p = f.path[0];
+        if (!p) return false;
+        const inset = 40;
+        return (
+          p[0] >= clip.minX + inset &&
+          p[0] <= clip.maxX - inset &&
+          p[1] >= clip.minY + inset &&
+          p[1] <= clip.maxY - inset
+        );
+      })
+    : allHomes;
+  if (allHomes.length) {
     const before = kit.solid.length;
     try {
-      houses(kit, homes);
-      for (const f of homes) replaced.add(f);
+      if (homes.length) houses(kit, homes);
+      for (const f of allHomes) replaced.add(f);
     } catch {
       kit.solid.length = before;
     }

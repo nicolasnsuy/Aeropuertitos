@@ -324,11 +324,11 @@ export function sampleDelayed(
   const u = Math.min(1, Math.max(0, (atMs - a.atMs) / (dtS * 1000)));
 
   endpointVel(fixes, lo);
-  const v0x = evX;
-  const v0y = evY;
+  let v0x = evX;
+  let v0y = evY;
   endpointVel(fixes, hi);
-  const v1x = evX;
-  const v1y = evY;
+  let v1x = evX;
+  let v1y = evY;
 
   // Tramo detenido: ambos extremos en tierra y quietos (reporte o
   // segmento): el avion se ancla en el fix de entrada, como el
@@ -336,7 +336,10 @@ export function sampleDelayed(
   // La velocidad de segmento entre fixes con jitter de ±15 m llega
   // a ~8 m/s sin que el avion se mueva: el corte es el de motion.ts
   // para movimiento inequivoco (12 m/s), no el de detenido.
-  const segSpeed = Math.hypot(b.x - a.x, b.y - a.y) / dtS;
+  const dxSeg = b.x - a.x;
+  const dySeg = b.y - a.y;
+  const segLen = Math.hypot(dxSeg, dySeg);
+  const segSpeed = segLen / dtS;
   const sp0 = Math.hypot(v0x, v0y);
   const sp1 = Math.hypot(v1x, v1y);
   if (
@@ -373,6 +376,41 @@ export function sampleDelayed(
       out.valid = true;
       return out;
     }
+  }
+
+  // Fritsch-Carlson monotone Hermite tangent clamping along the chord (b - a):
+  // prevents deceleration overshoot / backward reversal when endpoint speeds
+  // exceed 3 * segSpeed or oppose the segment direction.
+  if (segLen > 1e-6) {
+    const cx = dxSeg / segLen;
+    const cy = dySeg / segLen;
+    const m0 = v0x * cx + v0y * cy;
+    const m1 = v1x * cx + v1y * cy;
+    let c0 = Math.max(0, m0);
+    let c1 = Math.max(0, m1);
+    const alpha = c0 / segSpeed;
+    const beta = c1 / segSpeed;
+    const h2 = alpha * alpha + beta * beta;
+    if (h2 > 9) {
+      const tau = 3 / Math.sqrt(h2);
+      c0 *= tau;
+      c1 *= tau;
+    }
+    if (c0 !== m0) {
+      const d = c0 - m0;
+      v0x += d * cx;
+      v0y += d * cy;
+    }
+    if (c1 !== m1) {
+      const d = c1 - m1;
+      v1x += d * cx;
+      v1y += d * cy;
+    }
+  } else if (a.ground && b.ground) {
+    v0x = 0;
+    v0y = 0;
+    v1x = 0;
+    v1y = 0;
   }
 
   // Hermite cubica por eje con las velocidades de extremo: con

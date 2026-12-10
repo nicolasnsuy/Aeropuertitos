@@ -27,6 +27,7 @@ import {
   paintedIslands, standBoxes, taxiRuns, type InkGround,
 } from "./inkGround";
 import { offsetPolyline, parkingStripeLines, roadMarkings } from "./roads";
+import { groundExtent, type GroundExtent } from "./gl/groundTexture";
 import {
   SERVICE_ROAD_WIDTH_M,
   distToPolygon,
@@ -582,8 +583,29 @@ export function drawGroundLayer(
     return false;
   };
   const roadW = (f: GeoFeature) => (f.width && f.width > 0 ? f.width : 10);
+  // Skip narrow residential streets outside the tightened airport perimeter
+  // so distant city grids don't slow down base/tile generation.
+  const airportExtents: GroundExtent[] = [];
+  for (const ap of airports) {
+    const ext = groundExtent(ap.features, 260);
+    if (ext) airportExtents.push(ext);
+  }
+  const inAirportExtent = (f: GeoFeature): boolean => {
+    if (!airportExtents.length) return true;
+    for (const p of f.path) {
+      for (const e of airportExtents) {
+        if (p[0] >= e.minX && p[0] <= e.maxX && p[1] >= e.minY && p[1] <= e.maxY) return true;
+      }
+    }
+    return false;
+  };
+  const visibleRoads = byKind(["road"]).filter((f) => {
+    if (isLoopRoad(f)) return true;
+    if (roadW(f) < 10 && !inAirportExtent(f)) return false;
+    return inAirportExtent(f) || roadW(f) >= 12;
+  });
   // Cordon del loop, bajo el asfalto.
-  for (const f of byKind(["road"])) {
+  for (const f of visibleRoads) {
     if (!isLoopRoad(f)) continue;
     tracePath(ctx, f.path, toScreen);
     ctx.strokeStyle = pal.curb;
@@ -593,7 +615,7 @@ export function drawGroundLayer(
     ctx.stroke();
   }
   // Asfalto.
-  for (const f of byKind(["road"])) {
+  for (const f of visibleRoads) {
     const wMeters = roadW(f);
     tracePath(ctx, f.path, toScreen);
     ctx.strokeStyle = pal.road;
@@ -608,7 +630,7 @@ export function drawGroundLayer(
     ctx.lineWidth = Math.max(0.6, 0.35 * s);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    for (const f of byKind(["road"])) {
+    for (const f of visibleRoads) {
       const wMeters = roadW(f);
       if (!roadMarkings(wMeters).edges) continue;
       for (const off of [-(wMeters / 2 - 0.6), wMeters / 2 - 0.6]) {
@@ -622,7 +644,7 @@ export function drawGroundLayer(
     ctx.strokeStyle = pal.roadDash;
     ctx.lineWidth = INK ? Math.max(0.8, 0.25 * s) : 1;
     ctx.setLineDash(INK ? [Math.max(4, 3 * s), Math.max(5, 6 * s)] : [8, 9]);
-    for (const f of byKind(["road"])) {
+    for (const f of visibleRoads) {
       if (!roadMarkings(roadW(f)).dash) continue;
       tracePath(ctx, f.path, toScreen);
       ctx.stroke();

@@ -452,6 +452,7 @@ export default function App() {
   // fpsCountRef: el cociente es el tiempo de frame medio del readout.
   const frameMsSumRef = useRef(0);
   const fpsWindowRef = useRef<number[]>([]);
+  const fpsIgnoreUntilRef = useRef<number>(0);
   const routeOnRef = useRef(true);
   routeOnRef.current = routeOn;
   const frameTickRef = useRef<(frameMs: number) => void>(() => {});
@@ -577,6 +578,7 @@ export default function App() {
     }
   };
   const seenHexScratchRef = useRef(new Set<string>());
+  const prevGroundPosRef = useRef(new Map<string, { x: number; y: number }>());
   const glSnapshotRef = useRef<() => GlAircraftState[]>(() => []);
   glSnapshotRef.current = () => {
     const now = performance.now();
@@ -636,8 +638,39 @@ export default function App() {
       seenHex.add(a.hex);
     }
     applyHolds(out, snapDt);
+    // Forward-progress guard for non-pushback ground aircraft: prevents
+    // separation + taxi snap + hold-short offsets from sliding a plane backward.
+    const prevGround = prevGroundPosRef.current;
+    for (const s of out) {
+      if (!s.ground || s.pushback || s.headingDeg == null || !Number.isFinite(s.headingDeg)) {
+        prevGround.delete(s.hex);
+        continue;
+      }
+      const prev = prevGround.get(s.hex);
+      if (prev) {
+        const dx = s.x - prev.x;
+        const dy = s.y - prev.y;
+        const stepDist = Math.hypot(dx, dy);
+        if (stepDist > 0.05 && stepDist < 400) {
+          const rad = (s.headingDeg * Math.PI) / 180;
+          const hx = Math.sin(rad);
+          const hy = Math.cos(rad);
+          const fwd = dx * hx + dy * hy;
+          if (fwd < -0.25) {
+            s.x -= fwd * hx;
+            s.y -= fwd * hy;
+          }
+        }
+      }
+      prevGround.set(s.hex, { x: s.x, y: s.y });
+    }
     for (const hex of [...pool.byHex.keys()]) {
-      if (!seenHex.has(hex)) { pool.byHex.delete(hex); snapRef.current.off.delete(hex); holdRef.current.delete(hex); }
+      if (!seenHex.has(hex)) {
+        pool.byHex.delete(hex);
+        snapRef.current.off.delete(hex);
+        holdRef.current.delete(hex);
+        prevGround.delete(hex);
+      }
     }
     return out;
   };
@@ -945,6 +978,8 @@ export default function App() {
             // el detalle es opcional: el FPS ya quedo publicado
           }
         }
+        const nowPerf = performance.now();
+        if (nowPerf < fpsIgnoreUntilRef.current) return;
         const win = fpsWindowRef.current;
         win.push(frames);
         if (win.length < 4) return;
@@ -954,7 +989,17 @@ export default function App() {
         // (escalon + escalera de alivio con permanencia minima), no
         // solo el escalon como hasta la Fase 12.1.
         const prev = autoPerfRef.current;
-        const step = nextAutoPerf(prev, avg, performance.now());
+        const step = nextAutoPerf(prev, avg, nowPerf);
+        // En modo TV, no bajar calidad por picos transitorios de tiles durante
+        // el vuelo de camara entre aviones; si permitir recuperacion al estabilizar.
+        const tvInFlight =
+          tvRef.current.from !== null &&
+          nowPerf - tvRef.current.since < TV_MOVE_MS + 1500;
+        const isStepDown =
+          step.tier !== prev.tier
+            ? (prev.tier === "alta" && step.tier !== "alta") || (prev.tier === "media" && step.tier === "baja")
+            : step.level > prev.level;
+        if (tvInFlight && isStepDown) return;
         if (
           step.tier !== prev.tier ||
           step.level !== prev.level ||
@@ -1149,6 +1194,12 @@ export default function App() {
     setFollow(false);
     setTaxiRoute(null);
     tracksRef.current.clear();
+    adsbAtRef.current.clear();
+    prevGroundPosRef.current.clear();
+    fpsWindowRef.current = [];
+    fpsCountRef.current = 0;
+    frameMsSumRef.current = 0;
+    fpsIgnoreUntilRef.current = performance.now() + 2500;
     // Fase 15: el buffer de retraso guarda posiciones en el marco de
     // la escena: al cambiar de escena se resetea igual que los tracks
     // (la profundidad del retraso vuelve a crecer desde cero).

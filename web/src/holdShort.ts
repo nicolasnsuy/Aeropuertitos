@@ -72,6 +72,9 @@ export function assignHolds(
       const dirX = along >= 0 ? s.ux : -s.ux, dirY = along >= 0 ? s.uy : -s.uy;
       if (angDiff(c.headingDeg, headingOf(dirX, dirY)) > FACE_MAX_DEG) continue;
       const dist = Math.abs(along);
+      // Never pull an aircraft backward if its nose has already moved well past the hold stop.
+      const stopBack = noseGearM(c.hex) + HOLD_GAP_M;
+      if (dist < stopBack - 5) continue;
       if (!mine || dist < mine.dist) mine = { stop: s, dirX, dirY, dist };
     }
     if (!mine) continue;

@@ -102,7 +102,7 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
   baja: {
     pixelRatioCap: 1,
     shadowMapSize: 0,
-    fpsCap: 30,
+    fpsCap: 60,
     groundTextureMaxPx: 2048,
     aircraftShadows: false,
     cars: false,
@@ -110,7 +110,7 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     fullLodCap: -1,
     envReflections: false,
     strobes: false,
-    groundTileCap: 0,
+    groundTileCap: 8,
     serviceCap: 0,
     loungeRaise: false,
     lightPointScale: 1,

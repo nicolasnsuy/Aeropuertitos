@@ -23,7 +23,7 @@ describe("TIER_PARAMS (mapeo de escalones)", () => {
     expect(TIER_PARAMS.baja.fullLodCap).toBe(-1);
     expect(TIER_PARAMS.alta.groundTileCap).toBe(40);
     expect(TIER_PARAMS.media.groundTileCap).toBe(20);
-    expect(TIER_PARAMS.baja.groundTileCap).toBe(0);
+    expect(TIER_PARAMS.baja.groundTileCap).toBe(8);
     expect(TIER_PARAMS.alta.textureCacheMB).toBe(256);
     expect(TIER_PARAMS.media.textureCacheMB).toBe(160);
     expect(TIER_PARAMS.baja.textureCacheMB).toBe(48);
@@ -37,11 +37,11 @@ describe("TIER_PARAMS (mapeo de escalones)", () => {
     expect(TIER_PARAMS.media.pixelRatioCap).toBe(1.5);
     expect(TIER_PARAMS.baja.pixelRatioCap).toBe(1);
   });
-  it("baja: pixelRatio 1, sombras APAGADAS, 30 fps, textura 2048, sin autos ni vineta", () => {
+  it("baja: pixelRatio 1, sombras APAGADAS, 60 fps, textura 2048, sin autos ni vineta", () => {
     const p = TIER_PARAMS.baja;
     expect(p.pixelRatioCap).toBe(1);
     expect(p.shadowMapSize).toBe(0);
-    expect(p.fpsCap).toBe(30);
+    expect(p.fpsCap).toBe(60);
     expect(p.groundTextureMaxPx).toBe(2048);
     expect(p.aircraftShadows).toBe(false);
     expect(p.cars).toBe(false);

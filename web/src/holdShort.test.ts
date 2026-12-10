@@ -62,6 +62,15 @@ describe("espera antes de la barra", () => {
     expect([...m.keys()]).toEqual(["primero"]);
   });
 
+  it("no tira hacia atras a un avion cuyo morro ya paso la barra", () => {
+    // Barra en y=100, gear=15, stopBack=17 -> objetivo en y=83.
+    // Un avion en y=95 (dist=5 < 17-5=12) ya cruzo; no debe ser jalado hacia atras.
+    const bigGear = () => 15;
+    expect(assignHolds([cand("cruzo", 0, 95, 0)], stops, bigGear).size).toBe(0);
+    // Uno en y=80 (dist=20 >= 12) todavia esta detras y si se alinea.
+    expect(assignHolds([cand("detras", 0, 80, 0)], stops, bigGear).has("detras")).toBe(true);
+  });
+
   it("IAD: casi todas las lineas de espera cruzan una calle", () => {
     const feats = geo("KIAD");
     const holds = feats.filter((f) => f.kind === "hold").length;

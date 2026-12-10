@@ -294,4 +294,23 @@ describe("playback: con retraso contra tiempo real (misma serie)", () => {
       expect(Math.hypot(out.x - refX, out.y - refY)).toBeLessThanOrEqual(43);
     }
   });
+
+  it("frenada brusca con velocidad de extremo alta: nunca retrocede (Fritsch-Carlson)", () => {
+    // Avion entra rapido (60 kt ~ 30.8 m/s) y frena en 10 s recorriendo solo 40 m
+    // (segSpeed = 4 m/s << v0): una Hermite sin clamping sobrepasaria y volveria atras.
+    const fixes: BufferedFix[] = [
+      bufFix(0, { x: 0, y: 0, altFt: null, ground: true, gsKt: 60, trackDeg: 90, vrFpm: null }),
+      bufFix(10, { x: 40, y: 0, altFt: null, ground: true, gsKt: 0, trackDeg: 90, vrFpm: null }),
+      bufFix(20, { x: 40, y: 0, altFt: null, ground: true, gsKt: 0, trackDeg: 90, vrFpm: null }),
+    ];
+    const out = createMotionSample();
+    let prevX = -Infinity;
+    for (let t = 0; t <= 10; t += 0.1) {
+      sampleDelayed(fixes, Math.round(t * 1000), out);
+      expect(out.valid).toBe(true);
+      expect(out.x).toBeGreaterThanOrEqual(prevX - 1e-9);
+      expect(out.x).toBeLessThanOrEqual(40 + 1e-6);
+      prevX = out.x;
+    }
+  });
 });

@@ -1015,7 +1015,10 @@ export class GlRenderer {
   private rebuildIfNeeded(): void {
     const data = this.bridge.getPlates();
     const night = this.bridge.getNight();
-    const texMax = this.bridge.getQuality().groundTextureMaxPx;
+    // Always bake the base ground plate at sharp alta resolution (regional plates
+    // are capped separately inside buildGround) so a momentary autoPerf dip during
+    // airport switching never leaves a blurry base plate behind.
+    const texMax = TIER_PARAMS.alta.groundTextureMaxPx;
     // Los datos de cada placa se refrescan SIEMPRE (los stands llegan
     // con el poll en vivo y los puentes/vehiculos los leen por frame);
     // la firma de abajo decide solo el rearmado de meshes.
@@ -1563,7 +1566,7 @@ export class GlRenderer {
   // una de vidrio por sector. Devuelve los edificios que siguen siendo caja.
   private heroMat = surface({ vertexColors: true, roughness: 0.9 });
   private buildHeroMeshes(plate: PlateState, buildings: PrecompBuilding[]): PrecompBuilding[] {
-    const { kit, replaced } = buildHeroes(plate.data.features);
+    const { kit, replaced } = buildHeroes(plate.data.features, groundExtent(plate.data.features));
     const left = buildings.filter((b) => !replaced.has(b.feature));
     const stands = plateStandPts(plate.data);
     for (const b of buildings) {
@@ -3008,21 +3011,26 @@ export class GlRenderer {
       ) targetHeading = (targetHeading + 180) % 360;
       const dHead = angleDeltaDeg(node.heading, targetHeading);
       const turnRate = dtN > 0 ? dHead / Math.max(dtN, 0.001) : 0;
-      node.heading += dHead * Math.min(1, dtN * 6);
+      const nextHeading = node.heading + dHead * Math.min(1, dtN * 6);
+      node.heading = Number.isFinite(nextHeading) ? nextHeading : 0;
       const targetBank = ac.ground ? 0 : Math.max(-25, Math.min(25, turnRate * 0.9));
-      node.bank += (targetBank - node.bank) * Math.min(1, dtN * 3);
+      const nextBank = node.bank + (targetBank - node.bank) * Math.min(1, dtN * 3);
+      node.bank = Number.isFinite(nextBank) ? nextBank : 0;
       // Pitch por velocidad vertical
+      const rawVert = Number.isFinite(ac.vertRate) ? (ac.vertRate as number) : 0;
       const targetPitch = ac.ground
         ? 0
-        : Math.max(-12, Math.min(12, ((ac.vertRate ?? 0) / 5000) * 10));
-      node.pitch += (targetPitch - node.pitch) * Math.min(1, dtN * 2);
+        : Math.max(-12, Math.min(12, (rawVert / 5000) * 10));
+      const nextPitch = node.pitch + (targetPitch - node.pitch) * Math.min(1, dtN * 2);
+      node.pitch = Number.isFinite(nextPitch) ? nextPitch : 0;
 
       // Convert MSL barometric altitude to AGL using the nearest plate's field
       // elevation so landing/departing planes touch down on the runway instead
       // of floating 100-900 m sideways over the grass in the tilted ortho view.
       const fieldElevFt = this.plates[0]?.data.elevationFt ?? 0;
-      const aglFt = ac.altFt != null ? Math.max(0, ac.altFt - fieldElevFt) : 0;
-      const altY = ac.ground || aglFt <= 25 ? 0 : Math.min(MAX_ALT_Y_M, aglFt * 0.3048);
+      const aglFt = ac.altFt != null && Number.isFinite(ac.altFt) ? Math.max(0, ac.altFt - fieldElevFt) : 0;
+      const rawAltY = ac.ground || aglFt <= 25 ? 0 : Math.min(MAX_ALT_Y_M, aglFt * 0.3048);
+      const altY = Number.isFinite(rawAltY) ? rawAltY : 0;
       // Fase 10.1: en tierra el modelo NO se centra en el punto ADS-B
       // (el morro terminaba dentro de la terminal): se ancla por el
       // tren de morro, apoyado en el stand si lo ocupa o en el propio
@@ -3048,6 +3056,7 @@ export class GlRenderer {
           xf = { x: xf.x + (at.x - xf.x) * node.park, y: xf.y + (at.y - xf.y) * node.park, snapped: at.snapped };
         }
       }
+      if (!Number.isFinite(xf.x) || !Number.isFinite(xf.y)) continue;
       this.renderXforms.set(ac.hex, { x: xf.x, y: xf.y, headingDeg: node.heading });
       node.outer.position.set(xf.x, altY, -xf.y);
       node.outer.rotation.y = headingToRotY(node.heading);

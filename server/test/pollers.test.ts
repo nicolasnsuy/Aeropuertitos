@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAircraftTarget } from "../src/lib/pollers.js";
+import { isAircraftTarget, mapOpenSkyState, openSkyUrl } from "../src/lib/pollers.js";
 
 const pos = { lat: 38.9445, lon: -77.4558 };
 
@@ -25,5 +25,46 @@ describe("isAircraftTarget (ADS-B vehicle/stale filter)", () => {
     expect(isAircraftTarget({ ...pos, t: "SERV", seen: 2 })).toBe(false);
     expect(isAircraftTarget({ ...pos, category: "A3", t: "B738", seen: 60 })).toBe(false);
     expect(isAircraftTarget({ category: "A3", t: "B738", seen: 2 })).toBe(false);
+  });
+});
+
+describe("OpenSky fallback helpers", () => {
+  it("maps valid OpenSky state vectors into LiveAircraft", () => {
+    const nowSec = 1_796_859_165;
+    const ac = mapOpenSkyState(
+      [
+        "e49c59", "AVA123  ", "Colombia",
+        nowSec - 3, nowSec - 2, -74.1469, 4.7016,
+        3048, false, 100, 135.5, 5.08, null, 3100, "0446", false, 0,
+      ],
+      nowSec
+    );
+    expect(ac).not.toBeNull();
+    expect(ac!.hex).toBe("e49c59");
+    expect(ac!.callsign).toBe("AVA123");
+    expect(ac!.lat).toBeCloseTo(4.7016);
+    expect(ac!.lon).toBeCloseTo(-74.1469);
+    expect(ac!.altFt).toBe(10000);
+    expect(ac!.ground).toBe(false);
+    expect(ac!.speedKt).toBeCloseTo(194.4, 0);
+    expect(ac!.track).toBeCloseTo(135.5);
+    expect(ac!.vertRate).toBe(1000);
+    expect(ac!.squawk).toBe("0446");
+    expect(ac!.srcType).toBe("opensky");
+  });
+
+  it("drops stale or coordinate-less OpenSky states", () => {
+    const nowSec = 1_796_859_165;
+    expect(mapOpenSkyState(["abc123", "AVA1", "CO", nowSec - 90, nowSec - 90, -74.1, 4.7, 1000, false, 50, 90, 0, null, 1000], nowSec)).toBeNull();
+    expect(mapOpenSkyState(["abc123", "AVA1", "CO", nowSec, nowSec, null, 4.7, 1000, false, 50, 90, 0, null, 1000], nowSec)).toBeNull();
+  });
+
+  it("builds a bounded OpenSky bbox URL around the airport", () => {
+    const url = openSkyUrl(4.7016, -74.1469, 25);
+    expect(url).toContain("https://opensky-network.org/api/states/all?");
+    expect(url).toContain("lamin=");
+    expect(url).toContain("lamax=");
+    expect(url).toContain("lomin=");
+    expect(url).toContain("lomax=");
   });
 });
