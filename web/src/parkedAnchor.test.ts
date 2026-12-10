@@ -4,6 +4,7 @@ import {
   noseGearPoint,
   noseTipPoint,
   parkedAnchorTransform,
+  shouldKeepStandLock,
 } from "./parkedAnchor";
 
 // Avion tipo regional (E175): 31,7 m. Factor Grande: 1,35.
@@ -95,5 +96,11 @@ describe("parkedAnchorTransform (Fase 10.1)", () => {
     });
     expect(r.x).toBeCloseTo(50, 6);
     expect(r.y).toBeLessThan(50);
+  });
+
+  it("shouldKeepStandLock: mantiene el anclaje ante picos de jitter y suelta al salir", () => {
+    expect(shouldKeepStandLock(55, 50, 3, 50, 50)).toBe(true); // jitter 3 kt, 5 m
+    expect(shouldKeepStandLock(55, 50, 4.5, 50, 50)).toBe(false); // saliendo (>= 4 kt)
+    expect(shouldKeepStandLock(110, 50, 1, 50, 50)).toBe(false); // lejos (> 45 m)
   });
 });

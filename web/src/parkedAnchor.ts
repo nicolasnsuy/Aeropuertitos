@@ -123,3 +123,23 @@ export function parkedAnchorTransform(inp: ParkedAnchorInput): ParkedAnchorResul
   // Sin stand: el punto reportado se trata como el tren de morro.
   return { x: x - dx * back, y: y - dy * back, snapped: false };
 }
+
+// Histeresis de anclaje en stand: una vez que un avion estacionado queda
+// fijado a una puerta, se mantiene anclado mientras no salga claramente
+// (evita que picos breves de jitter GPS de 2-4 kt lo hagan derivar o
+// retroceder en puertas de cobertura floja como SKBO).
+export const STAND_LOCK_RELEASE_KT = 4;
+export const STAND_LOCK_RELEASE_M = 45;
+
+export function shouldKeepStandLock(
+  x: number,
+  y: number,
+  speedKt: number | null,
+  standX: number,
+  standY: number
+): boolean {
+  if (speedKt != null && Number.isFinite(speedKt) && speedKt >= STAND_LOCK_RELEASE_KT) {
+    return false;
+  }
+  return Math.hypot(x - standX, y - standY) <= STAND_LOCK_RELEASE_M;
+}

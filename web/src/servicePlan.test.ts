@@ -7,6 +7,7 @@ import {
   PushbackTracker,
   SERVICE_BASE_SEC,
   SERVICE_STAGGER_MAX_SEC,
+  isOnRunway,
   pathCrossesAnyBuilding,
   placementsFor,
   roadPosition,
@@ -232,5 +233,20 @@ describe("selectServiceRoads: geometria real (Fase 19)", () => {
     expect(segmentCrossesPolygon([-5, -5], [-1, -1], poly)).toBe(false);
     expect(segmentCrossesPolygon([2, 2], [3, 3], poly)).toBe(true); // dentro
     expect(segmentCrossesPolygon([20, 2], [30, 3], poly)).toBe(false);
+  });
+
+  it("isOnRunway: bloquea servicio sobre la pista y permite stands remotos en plataforma", () => {
+    const rw = {
+      kind: "runway",
+      width: 45,
+      polygon: false,
+      path: [
+        [0, 0],
+        [1000, 0],
+      ] as [number, number][],
+    };
+    expect(isOnRunway(500, 0, [rw])).toBe(true); // eje de pista
+    expect(isOnRunway(500, 30, [rw])).toBe(true); // franja de seguridad (22.5 + 12 = 34.5 m)
+    expect(isOnRunway(500, 120, [rw])).toBe(false); // posicion remota en plataforma
   });
 });

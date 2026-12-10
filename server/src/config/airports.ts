@@ -11,6 +11,9 @@ export interface AirportConfig {
   // devuelve "No results found" para siempre. false = ni se consulta:
   // el feed queda en null sin reintentos eternos cada 60 s.
   atis?: boolean;
+  // Retencion de senales viejas (ms) para aeropuertos con cobertura ADS-B
+  // muy floja y aviones estacionados muchas horas (ej. SUMU: 24 h).
+  retainOldSignalMs?: number;
 }
 
 // Para agregar un aeropuerto: sumar una entrada aca y generar su geometria con
@@ -62,6 +65,7 @@ export const AIRPORTS: AirportConfig[] = [
     adsbRadiusNm: 100,
     timezone: "America/Montevideo",
     atis: false,
+    retainOldSignalMs: 24 * 3600_000,
   },
 ];
 

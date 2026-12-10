@@ -48,7 +48,10 @@ for (const cfg of AIRPORTS) {
       const [x, y] = project(a.lat, a.lon, cfg.lat, cfg.lon);
       return { ...a, x, y };
     });
-    const next = updateParked(prev, pts, statikLoaded.stands, Date.now());
+    const parkedOpts = cfg.retainOldSignalMs
+      ? { minDwellMs: 0, standMaxM: 40, ttlMs: cfg.retainOldSignalMs }
+      : undefined;
+    const next = updateParked(prev, pts, statikLoaded.stands, Date.now(), parkedOpts);
     if (next === prev) return;
     parkedByIcao.set(cfg.icao, next);
     // Escrituras en serie: dos polls seguidos no pisan el temporal.
@@ -110,7 +113,7 @@ app.get("/api/live/:icao", async (req, reply) => {
   // linea. El cliente ancla la nariz a la marca de parada del stand.
   const parkedState = parkedByIcao.get(cfg.icao)!;
   const heard = new Set(rawAircraft.map((a) => a.hex));
-  const parked = remembered(parkedState, heard, now);
+  const parked = remembered(parkedState, heard, now, cfg.retainOldSignalMs);
   const rememberedHex = new Map(parked.map((r) => [r.standKey, r.hex]));
   const heardRecords = [...parkedState.values()].filter((r) => heard.has(r.hex));
   const lineHex = new Map(heardRecords.map((r) => [r.standKey, r.hex]));

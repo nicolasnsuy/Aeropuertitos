@@ -96,4 +96,13 @@ describe("OpenSky fallback helpers", () => {
     expect(url).toContain("lomin=");
     expect(url).toContain("lomax=");
   });
+
+  it("permite senales viejas en tierra cuando maxGroundSeenSec es mayor (SUMU 24h)", () => {
+    const nowSec = 1_700_000_000;
+    const staleGround = ["abc123", "CXU1", "UY", nowSec - 3600, nowSec - 3600, -56.03, -34.84, null, true, 0, 90, 0, null, null];
+    expect(mapOpenSkyState(staleGround, nowSec)).toBeNull();
+    expect(mapOpenSkyState(staleGround, nowSec, 24 * 3600)?.hex).toBe("abc123");
+    expect(isAircraftTarget({ lat: -34.84, lon: -56.03, seen: 3600, alt_baro: "ground" })).toBe(false);
+    expect(isAircraftTarget({ lat: -34.84, lon: -56.03, seen: 3600, alt_baro: "ground" }, 24 * 3600)).toBe(true);
+  });
 });

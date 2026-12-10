@@ -75,9 +75,20 @@ function distToPath(x: number, y: number, p: [number, number][]): number {
   return best;
 }
 
-export function matchStand(x: number, y: number, stands: MemoryStand[]): MemoryStand | null {
+export interface ParkedOptions {
+  minDwellMs?: number;
+  standMaxM?: number;
+  ttlMs?: number;
+}
+
+export function matchStand(
+  x: number,
+  y: number,
+  stands: MemoryStand[],
+  maxM = STAND_LINE_MAX_M
+): MemoryStand | null {
   let best: MemoryStand | null = null;
-  let bestD = STAND_LINE_MAX_M;
+  let bestD = maxM;
   for (const s of stands) {
     const d = distToPath(x, y, s.path);
     if (d <= bestD) {
@@ -94,14 +105,21 @@ const isVehicle = (a: MemoryAircraft) => !!a.category?.toUpperCase().startsWith(
 // Aplica un poll EXITOSO. Un poll vacio no es evidencia de nada (feed caido
 // que igual responde 200) y no cambia el estado.
 export function updateParked(
-  prev: ParkedState, aircraft: MemoryAircraft[], stands: MemoryStand[], now: number
+  prev: ParkedState,
+  aircraft: MemoryAircraft[],
+  stands: MemoryStand[],
+  now: number,
+  opts: ParkedOptions = {}
 ): ParkedState {
   if (!aircraft.length) return prev;
+  const minDwellMs = opts.minDwellMs ?? MIN_DWELL_MS;
+  const standMaxM = opts.standMaxM ?? STAND_LINE_MAX_M;
+  const ttlMs = opts.ttlMs ?? PARKED_TTL_MS;
   const next: ParkedState = new Map(prev);
   for (const a of aircraft) {
     if (!a.hex || isVehicle(a)) continue;
     const stopped = a.ground && a.speedKt !== null && a.speedKt < STOPPED_MAX_KT;
-    const st = stopped ? matchStand(a.x, a.y, stands) : null;
+    const st = stopped ? matchStand(a.x, a.y, stands, standMaxM) : null;
     if (!st) {
       // Escuchado en otro lado (rodando, en vuelo o fuera de stand).
       next.delete(a.hex);
@@ -125,16 +143,21 @@ export function updateParked(
   for (const r of next.values()) if (heard.has(r.hex)) taken.add(r.standKey);
   for (const r of [...next.values()]) {
     if (heard.has(r.hex)) continue;
-    const dwelt = r.lastHeardAt - r.stoppedSince >= MIN_DWELL_MS;
-    if (!dwelt || taken.has(r.standKey) || now - r.lastHeardAt > PARKED_TTL_MS) next.delete(r.hex);
+    const dwelt = r.lastHeardAt - r.stoppedSince >= minDwellMs;
+    if (!dwelt || taken.has(r.standKey) || now - r.lastHeardAt > ttlMs) next.delete(r.hex);
   }
   return next;
 }
 
 // Los recordados: estan en memoria pero no en el feed actual. El vencimiento
 // se vuelve a mirar al leer, por si el feed lleva mucho tiempo caido.
-export function remembered(state: ParkedState, heard: Set<string>, now: number): ParkedRecord[] {
-  return [...state.values()].filter((r) => !heard.has(r.hex) && now - r.lastHeardAt <= PARKED_TTL_MS);
+export function remembered(
+  state: ParkedState,
+  heard: Set<string>,
+  now: number,
+  ttlMs = PARKED_TTL_MS
+): ParkedRecord[] {
+  return [...state.values()].filter((r) => !heard.has(r.hex) && now - r.lastHeardAt <= ttlMs);
 }
 
 function isRecord(r: any): r is ParkedRecord {

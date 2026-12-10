@@ -348,3 +348,49 @@ export function roadPosition(
     headingDeg: (Math.atan2(b[0] - a[0], b[1] - a[1]) * 180) / Math.PI,
   };
 }
+
+// ---------- exclusion de pistas para vehiculos de servicio ----------
+
+export type RunwayLike = Pick<GeoFeature, "kind" | "path" | "width" | "polygon">;
+
+function distToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+// Devuelve true si (x, y) cae sobre una pista (o dentro de su franja de
+// seguridad). Un avion detenido sobre la pista nunca recibe carros de
+// equipaje ni servicio; los stands remotos estan en plataformas fuera de
+// esta franja y si los reciben.
+export function isOnRunway(
+  x: number,
+  y: number,
+  runways: readonly RunwayLike[],
+  marginM = 12
+): boolean {
+  for (const r of runways) {
+    if (r.kind !== "runway" || r.path.length < 2) continue;
+    if (r.polygon && r.path.length >= 3 && pointInPoly(x, y, r.path)) {
+      return true;
+    }
+    const halfW = (r.width != null && r.width > 0 ? r.width : 45) / 2 + marginM;
+    for (let i = 1; i < r.path.length; i++) {
+      const a = r.path[i - 1];
+      const b = r.path[i];
+      if (distToSegment(x, y, a[0], a[1], b[0], b[1]) <= halfW) {
+        return true;
+      }
+    }
+  }
+  return false;
+}

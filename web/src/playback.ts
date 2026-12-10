@@ -342,11 +342,13 @@ export function sampleDelayed(
   const segSpeed = segLen / dtS;
   const sp0 = Math.hypot(v0x, v0y);
   const sp1 = Math.hypot(v1x, v1y);
-  if (
-    a.ground && b.ground &&
-    segSpeed < 12 &&
-    sp0 < MOTION.STOP_SPEED_MS && sp1 < MOTION.STOP_SPEED_MS
-  ) {
+  const bothStopped =
+    segSpeed < 12 && sp0 < MOTION.STOP_SPEED_MS && sp1 < MOTION.STOP_SPEED_MS;
+  const parkedJitter =
+    segLen < 18 &&
+    segSpeed < 4 &&
+    (sp0 < MOTION.STOP_SPEED_MS || sp1 < MOTION.STOP_SPEED_MS);
+  if (a.ground && b.ground && (bothStopped || parkedJitter)) {
     out.valid = true;
     out.x = a.x;
     out.y = a.y;

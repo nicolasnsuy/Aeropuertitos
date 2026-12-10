@@ -33,7 +33,11 @@ const M_TO_FT = 3.28084;
 const MS_TO_FPM = 196.8504;
 
 // Maps an OpenSky /api/states/all vector into LiveAircraft (or null if invalid/stale).
-export function mapOpenSkyState(s: unknown, nowSec: number): LiveAircraft | null {
+export function mapOpenSkyState(
+  s: unknown,
+  nowSec: number,
+  maxGroundSeenSec = ADSB_MAX_SEEN_SEC
+): LiveAircraft | null {
   if (!Array.isArray(s) || s.length < 14) return null;
   const hex = typeof s[0] === "string" ? s[0].trim().toLowerCase() : "";
   const lon = s[5];
@@ -42,8 +46,9 @@ export function mapOpenSkyState(s: unknown, nowSec: number): LiveAircraft | null
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
   const lastContact = typeof s[4] === "number" ? s[4] : typeof s[3] === "number" ? s[3] : null;
   const seenSec = lastContact != null ? Math.max(0, Math.round(nowSec - lastContact)) : null;
-  if (seenSec != null && seenSec > ADSB_MAX_SEEN_SEC) return null;
   const ground = s[8] === true;
+  const limit = ground ? maxGroundSeenSec : ADSB_MAX_SEEN_SEC;
+  if (seenSec != null && seenSec > limit) return null;
   const baroM = typeof s[7] === "number" ? s[7] : typeof s[13] === "number" ? s[13] : null;
   const velMs = typeof s[9] === "number" ? s[9] : null;
   const track = typeof s[10] === "number" ? s[10] : null;
@@ -109,20 +114,27 @@ const NON_AIRCRAFT_TYPES = new Set(["GND", "TWR", "SERV", "VEH"]);
 
 // Filters out ADS-B surface vehicles (category C*), non-aircraft obstacles/transmitters,
 // and stale positions so trucks/tugs are never rendered as airplanes on grass or roads.
-export function isAircraftTarget(a: {
-  lat?: unknown;
-  lon?: unknown;
-  category?: unknown;
-  t?: unknown;
-  seen?: unknown;
-}): boolean {
+export function isAircraftTarget(
+  a: {
+    lat?: unknown;
+    lon?: unknown;
+    category?: unknown;
+    t?: unknown;
+    seen?: unknown;
+    alt_baro?: unknown;
+    on_ground?: unknown;
+  },
+  maxGroundSeenSec = ADSB_MAX_SEEN_SEC
+): boolean {
   if (typeof a?.lat !== "number" || typeof a?.lon !== "number") return false;
   if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
   const cat = typeof a.category === "string" ? a.category.trim().toUpperCase() : "";
   if (cat.startsWith("C") || cat.startsWith("B")) return false;
   const typ = typeof a.t === "string" ? a.t.trim().toUpperCase() : "";
   if (typ && NON_AIRCRAFT_TYPES.has(typ)) return false;
-  if (typeof a.seen === "number" && a.seen > ADSB_MAX_SEEN_SEC) return false;
+  const ground = a.alt_baro === "ground" || a.on_ground === true;
+  const limit = ground ? maxGroundSeenSec : ADSB_MAX_SEEN_SEC;
+  if (typeof a.seen === "number" && a.seen > limit) return false;
   return true;
 }
 
@@ -261,17 +273,20 @@ export class AirportPoller {
           const data = await this.fetchJson(src.url, 10000, extra);
           adsbGate.ok(host);
           anyOk = true;
+          const maxGroundSeenSec = this.cfg.retainOldSignalMs
+            ? Math.max(ADSB_MAX_SEEN_SEC, Math.floor(this.cfg.retainOldSignalMs / 1000))
+            : ADSB_MAX_SEEN_SEC;
           let parsed: LiveAircraft[];
           if (os) {
             const nowSec = typeof data?.time === "number" ? data.time : Math.floor(Date.now() / 1000);
             const states = Array.isArray(data?.states) ? data.states : [];
             parsed = states
-              .map((s: unknown) => mapOpenSkyState(s, nowSec))
+              .map((s: unknown) => mapOpenSkyState(s, nowSec, maxGroundSeenSec))
               .filter((a: LiveAircraft | null): a is LiveAircraft => a !== null);
           } else {
             const ac = Array.isArray(data?.ac) ? data.ac : [];
             parsed = ac
-              .filter((a: any) => isAircraftTarget(a))
+              .filter((a: any) => isAircraftTarget(a, maxGroundSeenSec))
               .map((a: any): LiveAircraft => {
                 const ground = a.alt_baro === "ground" || a.on_ground === true;
                 return {

@@ -34,12 +34,14 @@ import {
   PUSHBACK_MAX_KT,
   PushbackTracker,
   SERVICE_BASE_SEC,
+  isOnRunway,
   roadPosition,
   selectServiceRoads,
   selectServiceSets,
   serviceKindVisible,
   serviceKindsFor,
   vehiclePlacement,
+  type RunwayLike,
   type ServiceKind,
   type ServiceRoad,
 } from "../servicePlan";
@@ -734,8 +736,9 @@ export class ServiceLayer {
     nowMs: number;
     // Fase 15: escala parcial de vehiculos (vehicleModels.ts).
     vehicleScale?: number;
+    runways?: readonly RunwayLike[];
   }): void {
-    const { stands, byHex, nowMs } = args;
+    const { stands, byHex, nowMs, runways } = args;
     const vehF = args.vehicleScale ?? 1;
     // 1) Presencia continua por stand (para los tiempos de aparicion).
     const nowParked = new Map<string, { stand: StandInfo; ac: GlAircraftState }>();
@@ -744,6 +747,10 @@ export class ServiceLayer {
       const ac = byHex.get(s.hex);
       // Un recordado puede llevar horas apagado: sin camiones alrededor.
       if (!ac || !ac.ground || ac.remembered || (ac.speedKt ?? 0) >= 2) continue;
+      // Debe estar realmente cerca del stand y nunca sobre una pista
+      // (los stands remotos estan en plataformas fuera de la pista).
+      if (Math.hypot(ac.x - s.x, ac.y - s.y) > 45) continue;
+      if (runways?.length && isOnRunway(ac.x, ac.y, runways)) continue;
       nowParked.set(standKey(s), { stand: s, ac });
     }
     for (const [key, v] of nowParked) {

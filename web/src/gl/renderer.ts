@@ -141,7 +141,7 @@ import {
   standBridgeAnchor,
   type Pt,
 } from "./jetBridge";
-import { parkedAnchorTransform } from "../parkedAnchor";
+import { parkedAnchorTransform, shouldKeepStandLock } from "../parkedAnchor";
 import { createLoungeFleet, type LoungeFleet } from "../lounges";
 import { LoungeLayer, SERVICE_MIN_SCALE, ServiceLayer, VansLayer } from "./vehicles";
 import { PUSHBACK_MAX_KT } from "../servicePlan";
@@ -2521,8 +2521,21 @@ export class GlRenderer {
         if (!this.serviceLayer) this.serviceLayer = new ServiceLayer(this.scene);
         const stands = this.svcStandsScratch;
         stands.length = 0;
+        const isDelayed = this.bridge.getDelayed?.() === true;
+        if (isDelayed) {
+          for (const [hex, stop] of this.standByHexScratch) {
+            stands.push({ ref: null, x: stop.x, y: stop.y, occupied: true, hex });
+          }
+        } else {
+          for (const p of this.plates) {
+            for (const s of p.data.stands) stands.push(s);
+          }
+        }
+        const runways = [];
         for (const p of this.plates) {
-          for (const s of p.data.stands) stands.push(s);
+          for (const f of p.data.features) {
+            if (f.kind === "runway") runways.push(f);
+          }
         }
         // Fase 10.1: los sets (y el tractor de pushback) se ubican
         // contra la posicion DIBUJADA del avion (anclaje por tren de
@@ -2547,6 +2560,7 @@ export class GlRenderer {
           cap: quality.serviceCap,
           nowMs,
           vehicleScale: vehF,
+          runways,
         });
         this.serviceLayer.setVisible(view.scale >= SERVICE_MIN_SCALE);
       } else {
@@ -2843,7 +2857,7 @@ export class GlRenderer {
           if (!ac.ground || ac.pushback || (ac.speedKt ?? 0) >= 2) continue;
           if (standByHex.has(ac.hex)) continue;
           let bestKey: string | null = null;
-          let bestD = 32;
+          let bestD = 40;
           let bestStop: { x: number; y: number; room?: number } | null = null;
           let bestHeading: number | null = null;
           for (const s of p.data.stands) {
@@ -2995,7 +3009,16 @@ export class GlRenderer {
       // derivada, el rumbo objetivo es el de la puerta (el suavizado
       // del nodo lo gira en unos frames, sin saltos); en cualquier
       // otro caso manda el ADS-B, como siempre.
-      const stopMark = ac.ground && !ac.pushback ? standByHex.get(ac.hex) ?? null : null;
+      let stopMark = ac.ground && !ac.pushback ? standByHex.get(ac.hex) ?? null : null;
+      if (
+        !stopMark &&
+        ac.ground &&
+        !ac.pushback &&
+        node.stop &&
+        shouldKeepStandLock(ac.x, ac.y, ac.speedKt, node.stop.x, node.stop.y)
+      ) {
+        stopMark = node.stop;
+      }
       let targetHeading =
         renderedParkedHeading(
           ac.headingDeg,

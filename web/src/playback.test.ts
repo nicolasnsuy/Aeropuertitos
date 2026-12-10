@@ -313,4 +313,17 @@ describe("playback: con retraso contra tiempo real (misma serie)", () => {
       prevX = out.x;
     }
   });
+
+  it("jitter en puerta con pico breve de gsKt: queda anclado sin derivar ni retroceder", () => {
+    const fixes: BufferedFix[] = [
+      bufFix(0, { x: 100, y: 200, altFt: null, ground: true, gsKt: 0, trackDeg: 90, vrFpm: null }),
+      bufFix(10, { x: 92, y: 204, altFt: null, ground: true, gsKt: 3, trackDeg: 270, vrFpm: null }),
+    ];
+    const out = createMotionSample();
+    sampleDelayed(fixes, 5000, out);
+    expect(out.valid).toBe(true);
+    expect(out.stopped).toBe(true);
+    expect(out.x).toBe(100);
+    expect(out.y).toBe(200);
+  });
 });
