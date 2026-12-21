@@ -25,6 +25,7 @@ import {
   type MotionState,
 } from "./motion";
 import { PlaybackBuffer, sampleDelayed } from "./playback";
+import { createFixGateState, gateFix, type FixGateState } from "./fixGate";
 import {
   applyDeparture,
   createDepartureState,
@@ -112,6 +113,9 @@ interface Track {
   // ajusta render.x/y en los pases visuales antes de dibujar.
   render: MotionSample;
   departure: DepartureState;
+  // Fase 40: puerta de cordura de fixes en tierra (fixGate.ts): un
+  // spike solitario de posicion no entra ni al modelo ni al buffer.
+  gate: FixGateState;
   data: SourcedAircraft;
 }
 
@@ -1468,11 +1472,21 @@ export default function App() {
           altFt: a.altFt, ground: a.ground,
           gsKt: a.speedKt, trackDeg: a.track, vrFpm: a.vertRate,
         };
+        const t = map.get(a.hex);
+        // Fase 40: puerta de cordura (fixGate.ts) ANTES de los dos
+        // consumidores: un spike solitario de posicion en tierra no
+        // entra ni al modelo ni al buffer (los dos modos heredaban
+        // el mismo fix malo). El dato del track (ficha, etiquetas)
+        // se actualiza igual; lo que se retiene es solo la posicion.
+        const gate = t ? t.gate : createFixGateState();
+        if (!gateFix(gate, fix, now)) {
+          if (t) t.data = a;
+          continue;
+        }
         // Fase 15: el mismo fix alimenta el buffer rodante del modo
         // con retraso (siempre, en los dos modos), con la hora de
         // recepcion de este snapshot como su timestamp.
         pb.push(a.hex, fix, now);
-        const t = map.get(a.hex);
         if (t) {
           motionOnFix(t.motion, fix, now);
           t.data = a;
@@ -1483,6 +1497,7 @@ export default function App() {
             motion,
             render: createMotionSample(),
             departure: createDepartureState(),
+            gate,
             data: a,
           });
         }
