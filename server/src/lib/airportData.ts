@@ -14,9 +14,25 @@ export interface GeoFeature {
   polygon: boolean;
 }
 
+export interface PavementSeg {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface RunwaySeg extends PavementSeg {
+  width: number | null;
+}
+
 export interface AirportStaticData {
   stands: { ref: string | null; x: number; y: number; path: [number, number][] }[];
   runways: { ref: string; start: [number, number]; end: [number, number] }[];
+  // Fase 36: centerlines de calles de rodaje y de pistas, para el
+  // veto de pavimento de la ocupacion (stands.ts): un avion detenido
+  // SOBRE una calle o una pista no esta estacionado en un stand.
+  taxiSegs: PavementSeg[];
+  runwaySegs: RunwaySeg[];
   apronCentroid: [number, number] | null;
   taxiGraph: TaxiGraph | null;
   taxiComponent: Set<number> | null;
@@ -38,6 +54,8 @@ export async function loadAirportStatic(geometryDir: string, icao: string): Prom
   const data: AirportStaticData = {
     stands: [],
     runways: [],
+    taxiSegs: [],
+    runwaySegs: [],
     apronCentroid: null,
     taxiGraph: null,
     taxiComponent: null,
@@ -57,6 +75,22 @@ export async function loadAirportStatic(geometryDir: string, icao: string): Prom
           start: f.path[0],
           end: f.path[f.path.length - 1],
         });
+        if (!f.polygon) {
+          for (let i = 1; i < f.path.length; i++) {
+            data.runwaySegs.push({
+              x1: f.path[i - 1][0], y1: f.path[i - 1][1],
+              x2: f.path[i][0], y2: f.path[i][1],
+              width: f.width,
+            });
+          }
+        }
+      } else if (f.kind === "taxiway" && !f.polygon && f.path.length >= 2) {
+        for (let i = 1; i < f.path.length; i++) {
+          data.taxiSegs.push({
+            x1: f.path[i - 1][0], y1: f.path[i - 1][1],
+            x2: f.path[i][0], y2: f.path[i][1],
+          });
+        }
       } else if ((f.kind === "apron" || f.kind === "terminal") && f.path.length) {
         for (const [x, y] of f.path) { ax += x; ay += y; an++; }
       }

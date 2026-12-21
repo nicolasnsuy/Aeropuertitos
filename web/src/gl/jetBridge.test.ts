@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  BRIDGE_DOOR_REACH_M,
   JetBridgeFSM,
   bridgePlan,
   doorPosition,
+  expectedDoorAtStand,
+  minDoorDeviation,
   nearestPointOnPolygon,
   standBridgeAnchor,
   type Pt,
@@ -150,5 +153,49 @@ describe("doorPosition con el factor de tamano de aviones (Fase 8.3)", () => {
       expect(dist).toBeGreaterThan(baseDist * f - 0.4);
       expect(dist).toBeLessThan(baseDist * f + 0.01);
     }
+  });
+});
+
+describe("alcance fisico del puente (Fase 36)", () => {
+  // Un A321 (44,5 m, radio 2) con el factor Grande (1,35): la puerta
+  // esperada sale de la pose del stand; la real, de donde el avion
+  // esta de verdad. La guarda compara ambas.
+  const L = 44.5;
+  const RAD = 2;
+  const SF = 1.35;
+  const poses = [{ x: -20, y: 0, headingDeg: 270 }];
+
+  it("la puerta esperada es la del avion bien estacionado en la pose", () => {
+    const out: Pt = [0, 0];
+    expectedDoorAtStand(-20, 0, 270, L, RAD, SF, out);
+    // Centro = marca - dir(270)*0,36*L*SF: dir = (-1, 0) -> centro a
+    // 21,6 m al ESTE de la marca; la puerta va 0,32*L*SF hacia el
+    // morro (oeste) y el radio+0,4 a la izquierda (sur, rumbo oeste).
+    const door = doorPosition(-20 + 0.36 * L * SF, 0, 270, L * SF, RAD * SF);
+    expect(out[0]).toBeCloseTo(door[0]);
+    expect(out[1]).toBeCloseTo(door[1]);
+  });
+
+  it("avion en la pose: desviacion ~0, el puente puede conectar", () => {
+    const door = doorPosition(-20 + 0.36 * L * SF, 0, 270, L * SF, RAD * SF);
+    const dev = minDoorDeviation(door, poses, L, RAD, SF);
+    expect(dev).toBeLessThan(0.01);
+    expect(dev).toBeLessThanOrEqual(BRIDGE_DOOR_REACH_M);
+  });
+
+  it("avion detenido en la taxilane (58 m al este, rumbo norte): desviacion enorme", () => {
+    // Centro dibujado del avion en la lane: su punto reportado (38,0)
+    // es el tren de morro; el centro va 0,36*L*SF atras del rumbo 0.
+    const cx = 38;
+    const cy = 0 - 0.36 * L * SF;
+    const door = doorPosition(cx, cy, 0, L * SF, RAD * SF);
+    const dev = minDoorDeviation(door, poses, L, RAD, SF);
+    expect(dev).toBeGreaterThan(40);
+    expect(dev).toBeGreaterThan(BRIDGE_DOOR_REACH_M);
+  });
+
+  it("poses sin rumbo no prueban alcance: desviacion infinita", () => {
+    const door = doorPosition(0, 0, 270, L * SF, RAD * SF);
+    expect(minDoorDeviation(door, [{ x: -20, y: 0, headingDeg: null }], L, RAD, SF)).toBe(Infinity);
   });
 });

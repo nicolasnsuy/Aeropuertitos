@@ -141,7 +141,13 @@ app.get("/api/live/:icao", async (req, reply) => {
       const [x, y] = project(a.lat, a.lon, cfg.lat, cfg.lon);
       return { hex: a.hex, x, y };
     });
-  const occ = computeOccupancy(statik.stands, groundPts);
+  // Fase 36: la ocupacion recibe la geometria de pavimento para el
+  // veto de stands.ts (un detenido sobre una calle o pista no ocupa
+  // el stand de enfrente).
+  const occ = computeOccupancy(statik.stands, groundPts, undefined, {
+    taxiSegs: statik.taxiSegs,
+    runwaySegs: statik.runwaySegs,
+  });
   // Ocupacion por memoria: los recordados y los escuchados que matchean por
   // linea. El cliente ancla la nariz a la marca de parada del stand.
   const parkedState = parkedByIcao.get(cfg.icao)!;

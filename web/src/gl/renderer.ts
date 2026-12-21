@@ -136,11 +136,18 @@ import {
   strobesActive,
 } from "./lights";
 import {
+  BRIDGE_DOOR_REACH_M,
   JetBridgeFSM,
   doorPositionInto,
+  minDoorDeviation,
   standBridgeAnchor,
   type Pt,
 } from "./jetBridge";
+import {
+  aircraftAtStand,
+  groundGeometryFor,
+  type StandPose,
+} from "../standMatch";
 import {
   parkedAnchorTransformInto,
   shouldKeepStandLock,
@@ -1659,6 +1666,56 @@ export class GlRenderer {
     return table;
   }
 
+  // Fase 36: poses de un stand (la marca de parada de la caja y el
+  // punto del stand con su orientacion derivada) en un scratch de 2
+  // huecos siempre poblado (sin asignaciones por frame, Fase 35): si
+  // no hay marca, los dos huecos llevan la pose del punto. El
+  // veredicto de "en el stand" es el compartido de standMatch.ts y
+  // lo usan el anclaje, el matching con retraso, los puentes y los
+  // servicios: un avion detenido sobre una calle de rodaje ya no es
+  // un estacionado aunque la ocupacion del server lo haya asignado
+  // por cercania (40 m) a un stand.
+  private poseScratch: StandPose[] = [
+    { x: 0, y: 0, headingDeg: null },
+    { x: 0, y: 0, headingDeg: null },
+  ];
+
+  private fillStandPoses(
+    standX: number,
+    standY: number,
+    stops: Map<string, { x: number; y: number; headingDeg: number; room: number }> | null,
+    orientations: Map<string, StandOrientation>
+  ): StandPose[] {
+    const poses = this.poseScratch;
+    const key = standPointKey(standX, standY);
+    const stop = stops?.get(key);
+    const standHeading = orientations.get(key)?.headingDeg ?? stop?.headingDeg ?? null;
+    poses[0].x = stop ? stop.x : standX;
+    poses[0].y = stop ? stop.y : standY;
+    poses[0].headingDeg = stop ? stop.headingDeg : standHeading;
+    poses[1].x = standX;
+    poses[1].y = standY;
+    poses[1].headingDeg = standHeading;
+    return poses;
+  }
+
+  private atStandVerdict(
+    plate: PlateState,
+    ac: { x: number; y: number; headingDeg: number | null },
+    standX: number,
+    standY: number,
+    stops: Map<string, { x: number; y: number; headingDeg: number; room: number }> | null,
+    orientations: Map<string, StandOrientation>
+  ): boolean {
+    return aircraftAtStand({
+      x: ac.x,
+      y: ac.y,
+      headingDeg: ac.headingDeg,
+      poses: this.fillStandPoses(standX, standY, stops, orientations),
+      geo: groundGeometryFor(plate.data.features),
+    });
+  }
+
   // Detalle de techo (Fase 12.1, R4): unidades de techo (cajas bajas)
   // y parapetos (tiras perimetrales de 0,45 m) segun el plan puro de
   // buildingStyle (topes duros por placa, prioridad por superficie).
@@ -2433,8 +2490,38 @@ export class GlRenderer {
       }
       const stand = standByKey.get(def.key);
       const ac = stand?.hex ? byHex.get(stand.hex) : undefined;
-      const present =
+      let present =
         !!stand?.occupied && !!ac && ac.ground && (ac.speedKt ?? 0) < 2;
+      // Fase 36: "presente" para el puente exige estar EN el stand
+      // (veredicto compartido de standMatch.ts) y con la puerta al
+      // alcance fisico del puente (BRIDGE_DOOR_REACH_M). La ocupacion
+      // por cercania del server (40 m al punto del stand) asignaba
+      // las puertas B/C de KDCA a aviones detenidos sobre la taxilane
+      // K, a 37,8 m, y el puente se estiraba sin tope hasta su puerta
+      // real (mas de 80 m, cruzando la plataforma): la captura de
+      // Nico del 2026-12-21. Con el avion bien estacionado, el
+      // veredicto y el alcance pasan como siempre y el puente sale
+      // identico.
+      if (present && ac) {
+        const stops = INK ? this.standStopsFor(plate.data) : null;
+        const orientations = this.standOrientationsFor(plate.data);
+        present = this.atStandVerdict(plate, ac, def.standPt[0], def.standPt[1], stops, orientations);
+        if (present) {
+          const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
+          const sizeF = this.bridge.getAircraftSizeFactor();
+          const xf = this.renderXforms.get(ac.hex);
+          doorPositionInto(
+            xf?.x ?? ac.x, xf?.y ?? ac.y, xf?.headingDeg ?? ac.headingDeg ?? 0,
+            params.length * sizeF, params.fuselageRadius * sizeF, door
+          );
+          const poses = this.fillStandPoses(def.standPt[0], def.standPt[1], stops, orientations);
+          const deviation = minDoorDeviation(door, poses, params.length, params.fuselageRadius, sizeF);
+          // Sin ninguna pose con rumbo no hay puerta esperada contra
+          // la que medir: no se veta por alcance (ya mando el
+          // veredicto de posicion y rumbo).
+          present = !Number.isFinite(deviation) || deviation <= BRIDGE_DOOR_REACH_M;
+        }
+      }
       node.fsm.update(dt, present, nowMs);
       const ext = node.fsm.extension;
       // Retraido: en la clasica no se dibuja; en la tinta queda recogido.
@@ -2568,8 +2655,25 @@ export class GlRenderer {
             stands.push({ ref: null, x: stop.x, y: stop.y, occupied: true, hex });
           }
         } else {
+          // Fase 36: en vivo los sets heredan el veredicto compartido
+          // (standMatch.ts): un stand cuyo ocupante asignado por
+          // cercania no esta EN el stand (detenido en la taxilane de
+          // enfrente) entra como libre y no recibe servicios. Con el
+          // avion bien estacionado el veredicto pasa y el set es el
+          // de siempre; la copia solo se asigna en el caso vetado.
           for (const p of this.plates) {
-            for (const s of p.data.stands) stands.push(s);
+            const stops = INK ? this.standStopsFor(p.data) : null;
+            const orientations = this.standOrientationsFor(p.data);
+            for (const s of p.data.stands) {
+              if (s.occupied && s.hex) {
+                const ac = byHex.get(s.hex);
+                if (ac && !this.atStandVerdict(p, ac, s.x, s.y, stops, orientations)) {
+                  stands.push({ ...s, occupied: false, hex: null });
+                  continue;
+                }
+              }
+              stands.push(s);
+            }
           }
         }
         // Fase 35: la lista de pistas se cachea por identidad de los
@@ -2941,7 +3045,7 @@ export class GlRenderer {
           if (!ac.ground || ac.pushback || (ac.speedKt ?? 0) >= 2) continue;
           if (standByHex.has(ac.hex)) continue;
           let bestKey: string | null = null;
-          let bestD = 40;
+          let bestD = Infinity;
           let bestStop: { x: number; y: number; room?: number } | null = null;
           let bestHeading: number | null = null;
           for (const s of p.data.stands) {
@@ -2952,6 +3056,12 @@ export class GlRenderer {
             const sy = stop ? stop.y : s.y;
             const d = Math.hypot(sx - ac.x, sy - ac.y);
             if (d >= bestD) continue;
+            // Fase 36: la cercania a la marca (antes 40 m pelados) no
+            // alcanza: manda el veredicto compartido de standMatch.ts
+            // (captura a la pose, rumbo y veto de pavimento). Un avion
+            // detenido sobre la taxilane ya no matchea el stand de
+            // enfrente.
+            if (!this.atStandVerdict(p, ac, s.x, s.y, stops, orientations)) continue;
             bestD = d;
             bestKey = sk;
             bestStop = stop ?? { x: s.x, y: s.y };
@@ -2973,12 +3083,20 @@ export class GlRenderer {
             // todavia entra, o ya sale, lo mueve el ADS-B.
             const ac = this.byHex.get(s.hex);
             if (!stop || !ac || (ac.speedKt ?? 0) >= 2) continue;
-            const reach = Math.max(45, Math.hypot(stop.x - s.x, stop.y - s.y) + 10);
-            if (Math.hypot(stop.x - ac.x, stop.y - ac.y) > reach) continue;
+            // Fase 36: el "reach" viejo (max(45, |marca - punto| + 10),
+            // hasta ~65 m) dejaba anclar como estacionado a un avion
+            // detenido en la taxilane frente a la terminal; manda el
+            // veredicto compartido de standMatch.ts (captura a las
+            // poses del stand, rumbo y veto de pavimento).
+            if (!this.atStandVerdict(p, ac, s.x, s.y, stops, orientations)) continue;
             standByHex.set(s.hex, stop);
             standHeadingByHex.set(s.hex, stop.headingDeg);
             continue;
           }
+          // Sin marcas (clasica): el mismo veredicto contra el punto
+          // del stand y su orientacion derivada.
+          const ac = this.byHex.get(s.hex);
+          if (!ac || !this.atStandVerdict(p, ac, s.x, s.y, stops, orientations)) continue;
           standByHex.set(s.hex, { x: s.x, y: s.y });
           const o = orientations.get(standPointKey(s.x, s.y));
           if (o) standHeadingByHex.set(s.hex, o.headingDeg);

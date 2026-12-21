@@ -52,7 +52,14 @@ import GlView from "./gl/GlView";
 import type { GlAircraftState, GlBridge, GlPlateData } from "./gl/renderer";
 import { offsetStands } from "./gl/plates";
 import { groundExtent, texturePlan, type GroundExtent } from "./gl/groundTexture";
-import { deriveStandOrientations, standPointKey, type StandOrientation } from "./standOrientation";
+import { angleDeltaDeg, deriveStandOrientations, standPointKey, type StandOrientation } from "./standOrientation";
+import {
+  STAND_HEADING_TOL_DEG,
+  STAND_TIGHT_CAPTURE_M,
+  STAND_TIGHT_HEADING_TOL_DEG,
+  groundGeometryFor,
+  onPavement,
+} from "./standMatch";
 import { TIER_LABEL, TIER_PARAMS, type QualityTier, type TierParams, type TimeMode } from "./quality";
 import {
   collectDeviceSignals,
@@ -306,7 +313,7 @@ export default function App() {
     // maniobra no esta ya armada (el armado persiste en el estado).
     let ctx: DepartureStand | null = null;
     if (out.valid && out.stopped && t.departure.phase !== "armed") {
-      ctx = standContextNear(out.x, out.y);
+      ctx = standContextNear(out.x, out.y, out.headingDeg);
     }
     applyDeparture(t.departure, out, ctx, now);
     return out;
@@ -317,13 +324,15 @@ export default function App() {
   // Vale para los dos modos: en tiempo real coincide con la
   // ocupacion del vivo y con retraso sale de la posicion corrida
   // (la ocupacion del vivo es de AHORA, no del instante corrido).
-  const standContextNear = (x: number, y: number): DepartureStand | null => {
+  const standContextNear = (x: number, y: number, headingDeg: number | null): DepartureStand | null => {
     let bestD = 30;
     let best: DepartureStand | null = null;
     for (const ap of sceneAirportsRef.current) {
       const list = liveMapRef.current[ap.icao]?.stands?.list ?? [];
       if (!list.length) continue;
       const orientations = orientationTableFor(ap);
+      const geo = groundGeometryFor(ap.features);
+      const paved = onPavement(x, y, geo);
       for (const s of list) {
         const sx = s.x + ap.offset[0];
         const sy = s.y + ap.offset[1];
@@ -331,6 +340,20 @@ export default function App() {
         if (d > bestD) continue;
         const o = orientations.get(standPointKey(sx, sy));
         if (!o) continue;
+        // Fase 36: el contexto de pushback tambien exige estar EN el
+        // stand (mismos criterios que standMatch.ts): rumbo alineado
+        // con el de la puerta y, si la muestra cae sobre una calle o
+        // pista, solo la excepcion ajustada. Sin esto, un avion
+        // detenido en la taxilane frente a un stand se armaba y al
+        // salir rodando recibia un pushback sintetizado hacia atras.
+        const delta =
+          headingDeg != null ? Math.abs(angleDeltaDeg(headingDeg, o.headingDeg)) : null;
+        if (paved) {
+          if (d > STAND_TIGHT_CAPTURE_M) continue;
+          if (delta == null || delta > STAND_TIGHT_HEADING_TOL_DEG) continue;
+        } else if (delta != null && delta > STAND_HEADING_TOL_DEG) {
+          continue;
+        }
         bestD = d;
         best = departureStandFromOrientation(o);
       }

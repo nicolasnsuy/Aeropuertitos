@@ -1,5 +1,6 @@
 // Jet bridges por puerta (Fase 5, solo vista WebGL): matematica pura y
 // maquina de estados, sin three.js, para poder testear sin navegador.
+import { NOSE_GEAR_FROM_CENTER_FRAC } from "../parkedAnchor";
 //
 // Reglas:
 //  - Cada stand con ref busca su punto de rotonda: el punto mas cercano
@@ -18,6 +19,15 @@ export const BRIDGE_ANIMATE_SEC = 1.5;
 export const BRIDGE_HEIGHT_M = 4.2; // altura del tunel (piso ~3,4 m + techo)
 export const DOOR_FORWARD_FRAC = 0.32;
 export const DOOR_EXTRA_M = 0.4;
+// Alcance fisico del puente (Fase 36): la cabina solo puede llegar a
+// una puerta que este a esta distancia de donde estaria la puerta
+// con el avion BIEN estacionado en el stand. Hasta la Fase 35 el
+// puente se estiraba sin tope hasta la puerta real del avion: con la
+// ocupacion por cercania de la Fase 2, un avion detenido en la
+// taxilane frente a la terminal recibia un puente de mas de 80 m
+// cruzando la plataforma (la desviacion sana de un estacionado real
+// es el error GPS, unos pocos metros).
+export const BRIDGE_DOOR_REACH_M = 15;
 
 export type Pt = [number, number];
 
@@ -97,6 +107,51 @@ export function doorPositionInto(
   out[0] = x + dx * fwd + lx * side;
   out[1] = y + dy * fwd + ly * side;
   return out;
+}
+
+// Donde estaria la puerta delantera izquierda con el avion BIEN
+// estacionado en una pose del stand: el tren de morro apoyado en el
+// punto de la pose y el rumbo de la pose; el centro sale de ahi hacia
+// atras (la misma cuenta del anclaje de la Fase 10.1).
+export function expectedDoorAtStand(
+  poseX: number,
+  poseY: number,
+  poseHeadingDeg: number,
+  length: number,
+  fuselageRadius: number,
+  sizeF: number,
+  out: Pt
+): Pt {
+  const h = (poseHeadingDeg * Math.PI) / 180;
+  const back = NOSE_GEAR_FROM_CENTER_FRAC * length * sizeF;
+  const cx = poseX - Math.sin(h) * back;
+  const cy = poseY - Math.cos(h) * back;
+  return doorPositionInto(cx, cy, poseHeadingDeg, length * sizeF, fuselageRadius * sizeF, out);
+}
+
+// Desviacion de la puerta real respecto de la mejor pose (la menor
+// distancia a cualquiera de las puertas esperadas). Las poses sin
+// rumbo conocido no generan puerta esperada y se saltan; sin ninguna
+// pose con rumbo, la desviacion es infinita (no se puede probar el
+// alcance). Si supera BRIDGE_DOOR_REACH_M, el puente NO puede
+// conectar: es la guarda dura de alcance, independiente de como haya
+// salido la ocupacion.
+const expectedDoorScratch: Pt = [0, 0];
+export function minDoorDeviation(
+  door: Pt,
+  poses: { x: number; y: number; headingDeg: number | null }[],
+  length: number,
+  fuselageRadius: number,
+  sizeF: number
+): number {
+  let best = Infinity;
+  for (const p of poses) {
+    if (p.headingDeg == null) continue;
+    expectedDoorAtStand(p.x, p.y, p.headingDeg, length, fuselageRadius, sizeF, expectedDoorScratch);
+    const d = Math.hypot(door[0] - expectedDoorScratch[0], door[1] - expectedDoorScratch[1]);
+    if (d < best) best = d;
+  }
+  return best;
 }
 
 // Plan del puente entre rotonda y puerta: rumbo (grados, 0 = norte) y
