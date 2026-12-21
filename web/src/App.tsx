@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AIRPORT_FORCE, DEMO, DEMO_TIME, TIME_FORCE, DEMO_VIEW, VIEW_FORCE, demoLive } from "./mode";
 import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData, WxData, WxPirep, WxSigmet } from "./types";
 import { buildWxScene, formatWxAltitude, formatWxBand, pirepId, type WxLayers, type WxScene } from "./wx";
-import { loadWxLayers, saveWxLayers } from "./wxPrefs";
+import { loadRadarLayer, loadWxLayers, saveRadarLayer, saveWxLayers } from "./wxPrefs";
+import { parseRadarBbox, radarAppliesToScene, radarRect, RADAR_REFRESH_MS, type RadarSceneData } from "./radar";
 import { airlineForCallsign } from "./airlines";
 import { buildAirfieldLights } from "./airfieldLights";
 import { lightingProfileFor } from "./lightingProfiles";
@@ -222,6 +223,10 @@ export default function App() {
   // seleccion de clima (un aviso o un PIREP tocado en el mapa).
   const [wxMap, setWxMap] = useState<Record<string, WxData>>({});
   const [wxLayers, setWxLayers] = useState<WxLayers>(() => loadWxLayers());
+  // Fase 43: radar NEXRAD (toggle persistido, apagado por defecto)
+  // y la hora de la imagen vigente para la linea del panel.
+  const [radarOn, setRadarOn] = useState<boolean>(() => loadRadarLayer());
+  const [radarAt, setRadarAt] = useState<number | null>(null);
   const [wxSel, setWxSel] = useState<
     | { kind: "sigmet"; data: WxSigmet }
     | { kind: "pirep"; data: WxPirep }
@@ -801,6 +806,11 @@ export default function App() {
   // Fase 38: escena de clima vigente para el bridge (identidad
   // estable entre polls: la capa GL no reconstruye si no cambio).
   const wxSceneRef = useRef<WxScene | null>(null);
+  // Fase 43: imagen de radar vigente para el bridge (identidad
+  // estable entre frames: la capa GL solo rehace la textura
+  // cuando llega una imagen nueva) y su object URL a revocar.
+  const radarRef = useRef<RadarSceneData | null>(null);
+  const radarUrlRef = useRef<string | null>(null);
   if (!glBridgeRef.current) {
     glBridgeRef.current = {
       anchors: new Map<string, [number, number]>(),
@@ -938,6 +948,8 @@ export default function App() {
       // wxScene mas abajo via wxSceneRef) y picking de clima, que
       // GlView conecta con el renderer vivo como hace con pick.
       getWeather: () => wxSceneRef.current,
+      // Fase 43: radar vigente (lo llena el efecto de radar).
+      getRadar: () => radarRef.current,
       pickWeather: null,
       getPerfStats: null,
       // La textura de suelo GL es ESTE mismo render 2D de la capa de
@@ -1617,6 +1629,60 @@ export default function App() {
     saveWxLayers(wxLayers);
   }, [wxLayers]);
 
+  // Fase 43: persistencia del toggle de radar.
+  useEffect(() => {
+    saveRadarLayer(radarOn);
+  }, [radarOn]);
+
+  // Fase 43: radar NEXRAD. Con la capa encendida y una escena con
+  // cobertura (EEUU o Regional) se lee /api/radar/<escena> al
+  // montar y cada 5 min (la cadencia del mosaico y del TTL del
+  // proxy): el cliente nunca le pega a IEM directo. La imagen se
+  // decodifica una vez y viaja al renderer por el bridge con su
+  // rectangulo ya proyectado desde la caja que devolvio el server
+  // (X-Radar-Bbox), asi la alineacion no depende del marco local.
+  // Un fallo deja la imagen anterior (o ninguna): la escena sigue.
+  useEffect(() => {
+    radarRef.current = null;
+    setRadarAt(null);
+    if (!radarOn || !radarAppliesToScene(scene) || !frameCfg) return;
+    const origin = { lat: frameCfg.lat, lon: frameCfg.lon };
+    let alive = true;
+    const load = async () => {
+      try {
+        const res = await fetch(`/api/radar/${scene}`);
+        if (!res.ok || !alive) return;
+        const bbox = parseRadarBbox(res.headers.get("x-radar-bbox"));
+        const at = Date.parse(res.headers.get("x-radar-time") ?? "");
+        const blob = await res.blob();
+        if (!alive || !bbox || !Number.isFinite(at)) return;
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          if (!alive) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          if (radarUrlRef.current) URL.revokeObjectURL(radarUrlRef.current);
+          radarUrlRef.current = url;
+          radarRef.current = { image: img, at, rect: radarRect(bbox, origin.lat, origin.lon) };
+          setRadarAt(at);
+        };
+        img.onerror = () => URL.revokeObjectURL(url);
+        img.src = url;
+      } catch {
+        // sin radar esta vuelta: la escena sigue como esta
+      }
+    };
+    void load();
+    const id = setInterval(() => void load(), RADAR_REFRESH_MS);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [radarOn, scene, frameCfg]);
+
   // Fase 17: salud del servidor cada 10 s — solo cuando el overlay de
   // rendimiento esta activo (?perf=1), para no generar trafico innecesario.
   useEffect(() => {
@@ -2078,6 +2144,7 @@ export default function App() {
           focus={focus} regionalIcaos={REGIONAL_ICAOS} onFocus={setFocus}
           live={focusLive} localTime={focusCfg ? localTime(focusCfg) : null}
           wx={focusWx} wxLayers={wxLayers} onWxLayers={setWxLayers}
+          radarOn={radarOn} onRadar={setRadarOn} radarAt={radarAt}
           delaySec={timeMode === "retraso" ? delaySec : null}
           light={mode} onLight={setMode}
           aircraft={sceneAircraft}

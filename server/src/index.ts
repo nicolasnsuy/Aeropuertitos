@@ -16,6 +16,7 @@ import { AirframesService, loadAcarsStore, saveAcarsStore } from "./lib/airframe
 import { RoutesService, loadRouteStore, saveRouteStore } from "./lib/routes.js";
 import { airportBbox, filterSigmets, SigmetPoller } from "./lib/weather.js";
 import { eventsForAirport, nasApplies, NasPoller } from "./lib/nas.js";
+import { loadRadarFrames, radarApplies, RadarService, RADAR_REGIONAL_KEY } from "./lib/radar.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // En dev el server corre desde server/src (tsx); en prod desde server/dist.
@@ -172,6 +173,38 @@ app.get("/api/weather/:icao", async (req, reply) => {
       nas: { ageSec: age(nasPoller.state.at), ok: nasPoller.state.ok },
     },
   };
+});
+
+// Fase 43: radar NEXRAD (IEM) como UNA imagen georreferenciada
+// por escena que cubre la caja lat/lon del marco (Fase 39). El
+// proxy cachea 5 min en memoria y el cliente nunca le pega a IEM
+// directo. La caja pedida viaja en X-Radar-Bbox y la hora de la
+// imagen en X-Radar-Time: el cliente coloca el plano desde la
+// caja, no desde su propio marco, y la alineacion se sostiene.
+// Solo EEUU: SKBO/SUMU responden radar-no-disponible sin gastar
+// pedidos. La escena regional usa la clave REGIONAL (union de los
+// marcos de IAD y DCA en el marco comun).
+const radarService = new RadarService();
+const radarFrames = await loadRadarFrames(geometryDir, AIRPORTS);
+
+app.get("/api/radar/:icao", async (req, reply) => {
+  const key = ((req.params as { icao: string }).icao ?? "").toUpperCase();
+  if (key !== RADAR_REGIONAL_KEY) {
+    const cfg = getAirport(key);
+    if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
+    if (!radarApplies(cfg.icao)) return reply.code(404).send({ error: "radar-no-disponible" });
+  }
+  const def = radarFrames.get(key);
+  if (!def) return reply.code(404).send({ error: "radar-no-disponible" });
+  const img = await radarService.getImage(def);
+  if (!img) return reply.code(503).send({ error: "radar-no-disponible" });
+  reply.header("X-Radar-Time", new Date(img.at).toISOString());
+  reply.header(
+    "X-Radar-Bbox",
+    `${img.bbox.minLon},${img.bbox.minLat},${img.bbox.maxLon},${img.bbox.maxLat}`
+  );
+  reply.header("Cache-Control", "no-cache");
+  return reply.type(img.contentType).send(img.bytes);
 });
 
 app.get("/api/geometry/:icao", async (req, reply) => {

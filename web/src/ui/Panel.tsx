@@ -20,6 +20,7 @@ import { formatRouteLine, routeForAircraft } from "../route";
 import type { SelectedInfo } from "../selectedInfo";
 import type { AirportConfig, LiveAircraft, LiveData, NasStatus, WxData, WxTaf, WxWinds } from "../types";
 import { formatTafVisib, nasEventDetail, splitWxString, type WxLayers } from "../wx";
+import { radarAppliesToAirport } from "../radar";
 import Preview from "./Preview";
 
 type Page = "inicio" | "coleccion" | "creditos" | "detalle";
@@ -40,6 +41,10 @@ export interface PanelProps {
   wx: WxData | null;
   wxLayers: WxLayers;
   onWxLayers: (layers: WxLayers) => void;
+  // Fase 43: radar NEXRAD (toggle, y hora de la imagen vigente).
+  radarOn: boolean;
+  onRadar: (on: boolean) => void;
+  radarAt: number | null;
   // Segundos de retraso vigentes, o null en tiempo real.
   delaySec: number | null;
   light: LightMode;
@@ -416,7 +421,7 @@ function CollectionPage({ bridge, collection, onResetCollection }: PanelProps) {
   );
 }
 
-function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, onFocus, airports, fmtAge, light, onLight, wx, wxLayers, onWxLayers }: PanelProps) {
+function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, onFocus, airports, fmtAge, light, onLight, wx, wxLayers, onWxLayers, radarOn, onRadar, radarAt }: PanelProps) {
   const lang = useLang();
   const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const air = live?.aircraft.filter((a) => !a.ground).length ?? 0;
@@ -465,8 +470,16 @@ function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, on
         <button aria-pressed={wxLayers.pirep} onClick={() => onWxLayers({ ...wxLayers, pirep: !wxLayers.pirep })}>
           {tr("wx.layerPirep")}
         </button>
+        <button aria-pressed={radarOn} onClick={() => onRadar(!radarOn)}>
+          {tr("wx.layerRadar")}
+        </button>
       </div>
       <p className="p-wx-note">{tr("wx.coverage")}</p>
+      {!radarAppliesToAirport(focus)
+        ? <p className="p-wx-note">{tr("wx.radarUnavailable")}</p>
+        : radarOn && radarAt != null
+          ? <p className="p-wx-note">{tr("wx.radarAt", { time: wxUtcFmt.format(radarAt) })}</p>
+          : null}
       {wx && wx.sigmets.length > 0 && <p>{tr("wx.activeSigmets", { n: wx.sigmets.length })}</p>}
       {wx && wx.pireps.length > 0 && <p>{tr("wx.activePireps", { n: wx.pireps.length })}</p>}
       <h2>{tr("detail.light")}</h2>
@@ -630,6 +643,7 @@ const Credits = () => {
       <p>{tr("credits.atis")}</p>
       <p>{tr("credits.wx")}</p>
       <p>{tr("credits.nas")}</p>
+      <p>{tr("credits.radar")}</p>
       <p>{tr("credits.acars")}</p>
       <p>{tr("credits.routes")}</p>
       <p>{tr("credits.simulated")}</p>

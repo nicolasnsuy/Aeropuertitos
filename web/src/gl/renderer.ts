@@ -199,6 +199,8 @@ import { EggLayer } from "./eggLayer";
 import { CloudRing, HoldLamps, RouteRibbon } from "./fieldMarks";
 import { WxLayer } from "./wxLayer";
 import type { WxScene } from "../wx";
+import { RadarLayer } from "./radarLayer";
+import type { RadarSceneData } from "../radar";
 import { buildRunwayMeshes, type RunwayMeshHandle } from "./runwayMesh";
 import { buildHolds, occupiedRunways, type HoldModel } from "../holdLights";
 import { standBoxes } from "../inkGround";
@@ -280,6 +282,11 @@ export interface GlBridge {
   // capa compara por identidad: devolver el mismo objeto entre
   // polls es lo que evita reconstruir geometria por frame.
   getWeather(): WxScene | null;
+  // Fase 43: imagen de radar ya decodificada con su rectangulo en
+  // metros de la escena, o null si la capa esta apagada o todavia
+  // no llego ninguna imagen. Mismo trato que getWeather: la capa
+  // compara por identidad y no reconstruye si nada cambio.
+  getRadar(): RadarSceneData | null;
   // Fase 38: picking de clima por raycast (poligonos SIGMET y marcas
   // PIREP). GlView escribe aca la funcion del renderer vivo; App la
   // usa cuando el click no acierta ningun avion. Devuelve el id
@@ -637,6 +644,8 @@ export class GlRenderer {
   private clouds: CloudRing | null = null;
   // Fase 38: capa de clima (SIGMET/PIREP), se crea siempre.
   private wx: WxLayer | null = null;
+  // Fase 43: capa de radar NEXRAD (plano georreferenciado), idem.
+  private radar: RadarLayer | null = null;
   private ring: THREE.Mesh;
   private aircraft = new Map<string, AircraftNode>();
   private sceneSig = "";
@@ -756,6 +765,7 @@ export class GlRenderer {
       this.setupEnvironment();
     }
     this.wx = new WxLayer(this.scene);
+    this.radar = new RadarLayer(this.scene);
 
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 100, 26000);
     this.camera.layers.enable(NO_OUTLINE_LAYER);
@@ -895,6 +905,7 @@ export class GlRenderer {
     this.route?.dispose();
     this.clouds?.dispose();
     this.wx?.dispose();
+    this.radar?.dispose();
     this.disposePlates(true);
     this.clearVehicles();
     this.clearTiles();
@@ -2683,6 +2694,9 @@ export class GlRenderer {
     this.clouds?.update(tSec);
     // Fase 38: clima; el set es no-op si los datos no cambiaron.
     this.wx?.set(this.bridge.getWeather());
+    // Fase 43: radar; idem, la textura solo se rehace cuando
+    // llega una imagen nueva (cada ~5 min con la capa encendida).
+    this.radar?.set(this.bridge.getRadar());
   }
 
   private clearVehicles(): void {

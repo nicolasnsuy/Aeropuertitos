@@ -173,6 +173,10 @@ export const DICT_ES: Dict = {
   "wx.layers": "Capas de clima",
   "wx.layerSigmet": "Avisos SIGMET",
   "wx.layerPirep": "Reportes PIREP",
+  "wx.layerRadar": "Radar",
+  "wx.radarAt": (p) => `Radar ${p.time} UTC`,
+  "wx.radarUnavailable":
+    "Radar: el mosaico NEXRAD cubre solo EEUU; no hay imagen para este aeropuerto.",
   "wx.coverage":
     "SIGMET: mundial. G-AIRMET: solo EEUU continental. PIREP: sobre todo EEUU.",
   "wx.activeSigmets": (p) => `${p.n} avisos en el mapa`,
@@ -253,6 +257,8 @@ export const DICT_ES: Dict = {
   "credits.wx":
     "Clima: NOAA Aviation Weather Center (METAR, TAF, SIGMET, G-AIRMET, PIREP).",
   "credits.nas": "Estado NAS: FAA (nasstatus.faa.gov), solo EEUU.",
+  "credits.radar":
+    "Radar: Iowa Environmental Mesonet (IEM), Iowa State University / NOAA NEXRAD, solo EEUU.",
   "credits.acars": "ACARS: Airframes.io, solo cuando tocás «Ver ACARS» en la ficha de un avión.",
   "credits.routes":
     "Rutas de vuelo: bases comunitarias de adsb.lol y adsbdb (orientativas; un mismo callsign puede cubrir más de un par de ciudades).",
@@ -402,6 +408,10 @@ export const DICT_EN: Dict = {
   "wx.layers": "Weather layers",
   "wx.layerSigmet": "SIGMET advisories",
   "wx.layerPirep": "PIREP reports",
+  "wx.layerRadar": "Radar",
+  "wx.radarAt": (p) => `Radar ${p.time} UTC`,
+  "wx.radarUnavailable":
+    "Radar: the NEXRAD mosaic covers the US only; no image for this airport.",
   "wx.coverage":
     "SIGMET: worldwide. G-AIRMET: CONUS only. PIREP: mostly US.",
   "wx.activeSigmets": (p) => `${p.n} advisories on the map`,
@@ -481,6 +491,8 @@ export const DICT_EN: Dict = {
   "credits.wx":
     "Weather: NOAA Aviation Weather Center (METAR, TAF, SIGMET, G-AIRMET, PIREP).",
   "credits.nas": "NAS status: FAA (nasstatus.faa.gov), US only.",
+  "credits.radar":
+    "Radar: Iowa Environmental Mesonet (IEM), Iowa State University / NOAA NEXRAD, US only.",
   "credits.acars": "ACARS: Airframes.io, only when you tap “View ACARS” on an aircraft card.",
   "credits.routes":
     "Flight routes: community databases at adsb.lol and adsbdb (indicative only; one callsign can cover more than one city pair).",

@@ -8,6 +8,10 @@ import type { WxLayers } from "./wx";
 
 export const WX_SIGMET_KEY = "aeropuertitos-capa-sigmet";
 export const WX_PIREP_KEY = "aeropuertitos-capa-pirep";
+// Fase 43: toggle del radar NEXRAD. Al reves que SIGMET/PIREP,
+// arranca APAGADO: es un overlay que cambia el aspecto del mapa y
+// solo se ve si el usuario lo enciende.
+export const WX_RADAR_KEY = "aeropuertitos-capa-radar";
 
 function defaultStorage(): StorageLike | null {
   try {
@@ -39,6 +43,22 @@ export function saveWxLayers(layers: WxLayers, storage: StorageLike | null = def
   try {
     storage?.setItem(WX_SIGMET_KEY, layers.sigmet ? "1" : "0");
     storage?.setItem(WX_PIREP_KEY, layers.pirep ? "1" : "0");
+  } catch {
+    // sin persistencia no pasa nada
+  }
+}
+
+export function loadRadarLayer(storage: StorageLike | null = defaultStorage()): boolean {
+  try {
+    return storage?.getItem(WX_RADAR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveRadarLayer(on: boolean, storage: StorageLike | null = defaultStorage()): void {
+  try {
+    storage?.setItem(WX_RADAR_KEY, on ? "1" : "0");
   } catch {
     // sin persistencia no pasa nada
   }
