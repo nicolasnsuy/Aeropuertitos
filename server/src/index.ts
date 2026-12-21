@@ -12,6 +12,7 @@ import { project } from "./lib/projection.js";
 import { loadParked, remembered, saveParked, standKey, updateParked, type ParkedState } from "./lib/parkedMemory.js";
 import { healthSnapshot } from "./lib/health.js";
 import { registerStaticWeb } from "./lib/staticServing.js";
+import { AirframesService, loadAcarsStore, saveAcarsStore } from "./lib/airframes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // En dev el server corre desde server/src (tsx); en prod desde server/dist.
@@ -63,7 +64,39 @@ for (const cfg of AIRPORTS) {
   pollers.set(cfg.icao, p);
 }
 
+// Fase 33: ACARS de Airframes, solo a pedido desde la ficha del
+// avion (ver lib/airframes.ts: store local cache-first con TTL de
+// 5 min, tope diario propio de 400 y throttle de 6/min; jamas se
+// pollea). La clave vive solo en el servidor (AIRFRAMES_API_KEY);
+// sin clave, el endpoint responde que falta configurarla.
+const acarsFile = path.join(dataDir, "acars.json");
+let acarsSaving: Promise<void> = Promise.resolve();
+const airframes = new AirframesService({
+  apiKey: process.env.AIRFRAMES_API_KEY || null,
+  store: await loadAcarsStore(acarsFile),
+  persist: (store) => {
+    acarsSaving = acarsSaving
+      .then(() => saveAcarsStore(acarsFile, store))
+      .catch((err) => app.log.warn({ err }, "No se pudo guardar el store de ACARS"));
+  },
+});
+
 app.get("/api/airports", async () => AIRPORTS);
+
+// Fase 33: mensajes ACARS del avion seleccionado.
+// GET /api/acars/:icao?callsign=UAL123&tail=N123UA
+app.get("/api/acars/:icao", async (req, reply) => {
+  const { icao } = req.params as { icao: string };
+  const cfg = getAirport(icao);
+  if (!cfg) return reply.code(404).send({ error: "Aeropuerto no configurado" });
+  const q = req.query as { callsign?: string; tail?: string };
+  const callsign = (q.callsign ?? "").trim();
+  const tail = (q.tail ?? "").trim();
+  if (!callsign && !tail) {
+    return reply.code(400).send({ error: "Falta callsign o tail para buscar ACARS" });
+  }
+  return airframes.getAcars({ callsign: callsign || null, tail: tail || null });
+});
 
 // Fase 17: salud del proceso (para el detalle de rendimiento del
 // panel). Sin auth como el resto de la app, sin cache: es una lectura

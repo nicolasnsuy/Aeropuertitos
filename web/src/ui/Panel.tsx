@@ -1,6 +1,15 @@
 // Tarjeta unica de la vista de tinta (Fase 23): inicio, paginas internas y
 // ficha del avion. En el celular es una hoja inferior.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  acarsBody,
+  acarsRaw,
+  acarsStateText,
+  acarsUrl,
+  acarsUsageText,
+  formatAcarsTime,
+  type AcarsResponse,
+} from "../acars";
 import { collectionCards } from "../collectionInk";
 import type { CollectionState } from "../collection";
 import type { GlBridge } from "../gl/renderer";
@@ -173,6 +182,72 @@ function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, airports, scene, 
       <button className="p-main" aria-pressed={follow} onClick={() => onFollow(!follow)}>
         {follow ? "Siguiendo" : "Seguir"}
       </button>
+      <AcarsSection icao={sel.srcIcao} callsign={a?.callsign ?? null} tail={sel.reg} hex={sel.hex} />
+    </>
+  );
+}
+
+// Fase 33: ACARS a pedido. Nada se carga solo: el boton es el unico
+// gatillo, porque del otro lado hay un cupo free de Airframes que
+// cuidar (el server ademas guarda en un store local con TTL 5 min).
+type AcarsUi =
+  | { phase: "idle" }
+  | { phase: "loading" }
+  | { phase: "error" }
+  | { phase: "done"; data: AcarsResponse };
+
+function AcarsSection({ icao, callsign, tail, hex }: { icao: string; callsign: string | null; tail: string | null; hex: string }) {
+  const [ui, setUi] = useState<AcarsUi>({ phase: "idle" });
+  const hexRef = useRef(hex);
+  hexRef.current = hex;
+  useEffect(() => { setUi({ phase: "idle" }); }, [hex]);
+
+  const load = async () => {
+    const forHex = hex;
+    setUi({ phase: "loading" });
+    try {
+      const res = await fetch(acarsUrl(icao, callsign, tail));
+      if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json()) as AcarsResponse;
+      if (hexRef.current === forHex) setUi({ phase: "done", data });
+    } catch {
+      if (hexRef.current === forHex) setUi({ phase: "error" });
+    }
+  };
+
+  return (
+    <>
+      <h2>ACARS</h2>
+      {ui.phase === "done" && <AcarsResult data={ui.data} />}
+      {ui.phase === "error" && <p>No se pudo consultar el servidor.</p>}
+      <button className="p-main" disabled={ui.phase === "loading"} onClick={load}>
+        {ui.phase === "loading" ? "Buscando…" : ui.phase === "done" ? "Actualizar ACARS" : "Ver ACARS"}
+      </button>
+    </>
+  );
+}
+
+function AcarsResult({ data }: { data: AcarsResponse }) {
+  const note = acarsStateText(data);
+  return (
+    <>
+      {note && <p>{note}</p>}
+      {data.messages.length > 0 && (
+        <ul className="p-acars-list">
+          {data.messages.map((m, i) => (
+            <li key={m.id ?? i} className="p-acars-msg">
+              <div className="p-acars-meta">
+                <span>{formatAcarsTime(m.timestamp)}</span>
+                {m.label && <b>{m.label}</b>}
+                {m.station && <span>{m.station}</span>}
+              </div>
+              {acarsBody(m) && <p className="p-acars-text">{acarsBody(m)}</p>}
+              {acarsRaw(m) && <p className="p-acars-raw">{acarsRaw(m)}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="p-acars-note">{acarsUsageText(data)}</p>
     </>
   );
 }
@@ -265,6 +340,7 @@ const Credits = () => (
     <p>Mapa: © OpenStreetMap contributors (ODbL).</p>
     <p>Aviones: adsb.fi (uso personal, no comercial), con respaldo de adsb.lol.</p>
     <p>ATIS: atis.info. Pistas y luces: FAA NASR. METAR: aviationweather.gov.</p>
+    <p>ACARS: Airframes.io, solo cuando tocás «Ver ACARS» en la ficha de un avión.</p>
     <p>El tren, los autos, los camiones y los mobile lounges son simulados.</p>
     <p>Inspirado en Tiny SFO. Proyecto de fan, sin afiliación con IAD, DCA, MWAA ni ninguna de las fuentes.</p>
   </>

@@ -149,6 +149,13 @@ a { color: #1565c0; }
 .p-grid figcaption b, .p-grid figcaption span { display: block; overflow-wrap: anywhere; line-height: 1.3; }
 .p-grid figcaption span, .p-grid figure:not(.seen) figcaption { color: #5b6180; font-size: 12px; }
 .ink-panel .p-atis { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ink-panel .p-acars-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
+.ink-panel .p-acars-msg { border: 1px solid #e0dcc9; border-radius: 8px; padding: 6px 8px; }
+.ink-panel .p-acars-meta { display: flex; gap: 8px; flex-wrap: wrap; font-size: 11px; color: #5b6180; }
+.ink-panel .p-acars-meta b { color: #2b3150; }
+.ink-panel .p-acars-text { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; color: #2b3150; }
+.ink-panel .p-acars-raw { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; color: #5b6180; }
+.ink-panel .p-acars-note { font-size: 11px; }
 
 /* Modo TV: la capa recibe el toque de salida; el aviso se va solo. */
 .tv-exit { position: fixed; inset: 0; z-index: 5; cursor: none; }

@@ -1253,6 +1253,28 @@ Argentinas (ARG), GOL (GLO), Azul (AZU), Air Europa (AEA) y Paranair
 - Los lounges no se vieron moverse en pantalla; la ruta se verificó con tests sobre la geometría de IAD.
 - Rendimiento en iPad: lo medís vos.
 
+## Fase 33: ACARS de Airframes.io, a pedido y con cupo cuidado
+
+La ficha del avión suma una sección **ACARS** con un botón «Ver ACARS»: recién ahí el server consulta Airframes.io y trae los últimos mensajes del vuelo (hasta 10, con hora UTC, etiqueta, estación y texto/decodificado). Nada se pide solo: no hay polling de Airframes en ningún momento, ni al abrir la app ni al seleccionar un avión.
+
+El plan free de Airframes es el límite que manda (10 pedidos/min, 100/hora, **500 por día UTC**, historial de 7 días; la propia documentación advierte que un trabajo de 1 pedido por minuto ya haría 1.440/día). El diseño entero es ahorrar pedidos:
+
+- **Store local cache-first** (`server/src/lib/airframes.ts`): los mensajes que devuelve un pedido se guardan en un repositorio del server, por vuelo/matricula, y toda consulta sirve **primero del store**. Solo se va a la API si no hay datos guardados o si tienen más de **5 minutos**; al refrescar, el store se pisa/extiende. La respuesta marca la fuente: `local` (0 pedidos) o `airframes`.
+- **La lista de vivos también es cache-first**: resolver un avión exige primero encontrarlo en `GET /v1/flights/live` (por callsign, si no por matricula) para obtener su `dbId` y después pedir `GET /v1/flights/{dbId}/messages`. La lista se guarda con la misma regla de 5 minutos, así que resolver varios aviones seguidos cuesta un solo pedido de lista.
+- **Negativos guardados**: un vuelo que no aparece en la lista de vivos queda marcado no-encontrado por 3 minutos; insistir con el mismo avión no quema pedidos.
+- **Tope diario propio de 400** pedidos (margen bajo los 500 reales), contado en el server y con vencimiento a la medianoche UTC. Al llegar, el endpoint responde «presupuesto diario alcanzado» y no pide más; si había mensajes guardados, los muestra igual.
+- **Throttle propio de 6 pedidos/min** (bajo los 10/min del plan): el excedente no sale a la red y la respuesta dice cuánto esperar. Ante un **429** se respeta `Retry-After` y se abre un circuit breaker hasta esa hora.
+- La **clave** (`AIRFRAMES_API_KEY`, de solo lectura) vive únicamente en el server: nunca llega al cliente ni entra al repo. Sin la variable, la función queda apagada y la ficha lo dice en claro («Falta configurar AIRFRAMES_API_KEY en el servidor»); la app anda igual sin ACARS.
+- El store es **en memoria + un JSON en `DATA_DIR`** (`acars.json`, mismo patrón atómico que la memoria de estacionados): sobrevive a un reinicio del server, se poda a las 24 h y guarda también el contador diario, para que un redeploy no reinicie el presupuesto. Sin base de datos ni nada nuevo que operar.
+- La ficha muestra al pie «Airframes hoy: X/500» (y «datos del servidor local» cuando la respuesta salió del store), para que el gasto se vea desde la propia app.
+
+Verificación: tests del server con fetch mockeado y reloj falso (la suite no hace ningún pedido real): primera búsqueda = 2 pedidos, segunda dentro de los 5 min = 0 pedidos y fuente local, vencido el TTL refresca; negativos, tope diario, throttle y breaker del 429 cubiertos. Chequeo en vivo local con la clave real: ver «No verificado».
+
+### No verificado
+
+- La vista final en el iPad/PC de Nico (cómo se leen los mensajes en la ficha) se confirma tras el despliegue, como siempre.
+- El chequeo en vivo gastó un puñado de pedidos reales (el número exacto va en el reporte de la fase); la densidad de mensajes ACARS por vuelo depende de la cobertura de estaciones de Airframes en cada zona y hora: un vuelo sin mensajes en cobertura es un resultado normal, no un error.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).
