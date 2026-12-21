@@ -150,14 +150,24 @@ function fmtAge(sec: number | null | undefined): string {
   return `hace ${Math.round(sec / 3600)} h`;
 }
 
+// Fase 35: el formateador se construye una vez por zona horaria (la
+// funcion se llama en cada render de App y construir un
+// Intl.DateTimeFormat es de lo mas caro de la Intl API).
+const timeFormatters = new Map<string, Intl.DateTimeFormat | null>();
+
 function localTime(cfg: AirportConfig): string {
-  try {
-    return new Intl.DateTimeFormat("es-ES", {
-      timeZone: cfg.timezone, hour: "2-digit", minute: "2-digit", hour12: false,
-    }).format(new Date());
-  } catch {
-    return "";
+  let fmt = timeFormatters.get(cfg.timezone);
+  if (fmt === undefined) {
+    try {
+      fmt = new Intl.DateTimeFormat("es-ES", {
+        timeZone: cfg.timezone, hour: "2-digit", minute: "2-digit", hour12: false,
+      });
+    } catch {
+      fmt = null;
+    }
+    timeFormatters.set(cfg.timezone, fmt);
   }
+  return fmt ? fmt.format(new Date()) : "";
 }
 
 export default function App() {
@@ -535,8 +545,21 @@ export default function App() {
   // la linea: cur = [dx, dy, peso, rumbo de la calle].
   const holdStopsRef = useRef(new WeakMap<GeoFeature[], HoldStop[]>());
   const holdRef = useRef(new Map<string, [number, number, number, number]>());
+  // Fase 35: applyHolds corre por frame (desde el snapshot GL) y
+  // asignaba un Set, un Map, el array de paradas y el de candidatos en
+  // cada llamada. Ahora: Set y candidatos en scratches reutilizables,
+  // las paradas concatenadas se cachean por identidad de la escena
+  // (solo cambian al cambiar de escena o de geometria) y el mapa por
+  // hex es el pool del propio snapshot (los mismos objetos).
+  const holdOccupantsRef = useRef(new Set<string>());
+  const holdCandsRef = useRef<GlAircraftState[]>([]);
+  const holdStopsCacheRef = useRef<{ src: SceneAirport[] | null; stops: HoldStop[] }>({
+    src: null,
+    stops: [],
+  });
   const applyHolds = (list: GlAircraftState[], dt: number) => {
-    const occupants = new Set<string>();
+    const occupants = holdOccupantsRef.current;
+    occupants.clear();
     if (timeModeRef.current === "retraso") {
       for (const t of tracksRef.current.values()) {
         if (t.departure.phase === "armed") occupants.add(t.data.hex);
@@ -546,14 +569,27 @@ export default function App() {
         for (const st of live?.stands?.list ?? []) if (st.hex) occupants.add(st.hex);
       }
     }
-    const stops: HoldStop[] = [];
-    for (const ap of sceneAirportsRef.current) {
-      let got = holdStopsRef.current.get(ap.features);
-      if (!got) holdStopsRef.current.set(ap.features, (got = holdStops(ap.features)));
-      stops.push(...got);
+    const sceneAps = sceneAirportsRef.current;
+    const stopsCache = holdStopsCacheRef.current;
+    if (stopsCache.src !== sceneAps) {
+      const stops: HoldStop[] = [];
+      for (const ap of sceneAps) {
+        let got = holdStopsRef.current.get(ap.features);
+        if (!got) holdStopsRef.current.set(ap.features, (got = holdStops(ap.features)));
+        stops.push(...got);
+      }
+      stopsCache.src = sceneAps;
+      stopsCache.stops = stops;
     }
-    const byHex = new Map(list.map((s) => [s.hex, s]));
-    const cands = stops.length ? list.filter((s) => s.ground && !s.pushback && !s.remembered && !occupants.has(s.hex)) : [];
+    const stops = stopsCache.stops;
+    const byHex = glPoolRef.current.byHex;
+    const cands = holdCandsRef.current;
+    cands.length = 0;
+    if (stops.length) {
+      for (const s of list) {
+        if (s.ground && !s.pushback && !s.remembered && !occupants.has(s.hex)) cands.push(s);
+      }
+    }
     const placed = assignHolds(cands, stops, (hex) => {
       const s = byHex.get(hex);
       return NOSE_GEAR_FROM_NOSE_FRAC * aircraftSize(s?.type, s?.category).length;
@@ -661,10 +697,17 @@ export default function App() {
             s.y -= fwd * hy;
           }
         }
+        // Fase 35: la posicion previa se muta en el lugar (antes se
+        // asignaba un objeto {x, y} nuevo por avion y por frame).
+        prev.x = s.x;
+        prev.y = s.y;
+      } else {
+        prevGround.set(s.hex, { x: s.x, y: s.y });
       }
-      prevGround.set(s.hex, { x: s.x, y: s.y });
     }
-    for (const hex of [...pool.byHex.keys()]) {
+    // Fase 35: borrar durante la iteracion del Map es seguro y evita
+    // el array intermedio de claves por frame.
+    for (const hex of pool.byHex.keys()) {
       if (!seenHex.has(hex)) {
         pool.byHex.delete(hex);
         snapRef.current.off.delete(hex);

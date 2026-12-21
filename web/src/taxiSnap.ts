@@ -234,10 +234,27 @@ export function groundSegmentPath(
 }
 
 // Arc-length parameterized sampling along a polyline for u in [0, 1].
+export interface PolylineSample {
+  x: number;
+  y: number;
+  headingDeg: number;
+  totalLen: number;
+}
+
 export function samplePolyline(
   pts: readonly [number, number][],
   u: number
-): { x: number; y: number; headingDeg: number; totalLen: number } {
+): PolylineSample {
+  return samplePolylineInto(pts, u, { x: 0, y: 0, headingDeg: 0, totalLen: 0 });
+}
+
+// Fase 35: la misma muestra escribiendo en un objeto reutilizable
+// (el muestreo con retraso la llama por avion en tierra y frame).
+export function samplePolylineInto(
+  pts: readonly [number, number][],
+  u: number,
+  out: PolylineSample
+): PolylineSample {
   let totalLen = 0;
   for (let i = 1; i < pts.length; i++) {
     totalLen += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
@@ -251,16 +268,18 @@ export function samplePolyline(
     if (len < 1e-6) continue;
     if (acc + len >= t || i === pts.length - 1) {
       const f = Math.min(1, Math.max(0, (t - acc) / len));
-      const headingDeg = ((Math.atan2(bx - ax, by - ay) * 180) / Math.PI + 360) % 360;
-      return {
-        x: ax + (bx - ax) * f,
-        y: ay + (by - ay) * f,
-        headingDeg,
-        totalLen,
-      };
+      out.x = ax + (bx - ax) * f;
+      out.y = ay + (by - ay) * f;
+      out.headingDeg = ((Math.atan2(bx - ax, by - ay) * 180) / Math.PI + 360) % 360;
+      out.totalLen = totalLen;
+      return out;
     }
     acc += len;
   }
   const last = pts[pts.length - 1];
-  return { x: last[0], y: last[1], headingDeg: 0, totalLen };
+  out.x = last[0];
+  out.y = last[1];
+  out.headingDeg = 0;
+  out.totalLen = totalLen;
+  return out;
 }

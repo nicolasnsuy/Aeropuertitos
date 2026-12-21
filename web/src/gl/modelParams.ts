@@ -360,7 +360,30 @@ export function surfaceFinish(fuselageTopHex: string): { metalness: number; roug
 
 // Resuelve los parametros completos de modelo para un avion concreto.
 // callsignPrefix: prefijo ICAO de 3 letras del callsign (para cargo).
+// Fase 35: cache de identidad acotada. Es una funcion pura de
+// (tipo, categoria, prefijo) y el loop de render la llama por avion y
+// por frame (mas puentes, sets de servicio y el anillo): sin cache
+// cada llamada asignaba un ModelParams nuevo. Nadie muta el resultado
+// (los consumidores solo leen campos), asi que compartir la instancia
+// es seguro. Al superar el tope se vacia entera.
+const PARAMS_CACHE_MAX = 512;
+const paramsCache = new Map<string, ModelParams>();
+
 export function modelParams(
+  type: string | null | undefined,
+  category: string | null | undefined,
+  callsignPrefix: string | null | undefined
+): ModelParams {
+  const key = `${type ?? ""}|${category ?? ""}|${callsignPrefix ?? ""}`;
+  const hit = paramsCache.get(key);
+  if (hit) return hit;
+  const out = modelParamsUncached(type, category, callsignPrefix);
+  if (paramsCache.size >= PARAMS_CACHE_MAX) paramsCache.clear();
+  paramsCache.set(key, out);
+  return out;
+}
+
+function modelParamsUncached(
   type: string | null | undefined,
   category: string | null | undefined,
   callsignPrefix: string | null | undefined

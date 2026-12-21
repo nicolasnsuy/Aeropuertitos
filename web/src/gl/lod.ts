@@ -51,12 +51,28 @@ export function desiredLod(item: LodItem): Lod {
 // el renderer pasa cap negativo para forzar SIMPLE incluso a el (ver
 // resolveLods con cap = -1: ni el seleccionado).
 export function resolveLods(items: LodItem[], cap: number): Map<string, Lod> {
-  const out = new Map<string, Lod>();
+  return resolveLodsInto(items, cap, new Map<string, Lod>());
+}
+
+// Fase 35: la misma resolucion escribiendo en un Map reutilizable
+// (el renderer la corre por frame sobre toda la flota: el Map nuevo y
+// el array de candidatos por llamada eran asignacion por frame). El
+// array de candidatos tambien es scratch de modulo; la funcion no es
+// reentrante. El contenido resultante es identico.
+const wantFullScratch: LodItem[] = [];
+
+export function resolveLodsInto(
+  items: readonly LodItem[],
+  cap: number,
+  out: Map<string, Lod>
+): Map<string, Lod> {
+  out.clear();
   if (cap < 0) {
     for (const it of items) out.set(it.hex, "simple");
     return out;
   }
-  const wantFull: LodItem[] = [];
+  const wantFull = wantFullScratch;
+  wantFull.length = 0;
   for (const it of items) {
     if (desiredLod(it) === "full") wantFull.push(it);
     else out.set(it.hex, "simple");

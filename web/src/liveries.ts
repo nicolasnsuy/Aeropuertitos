@@ -246,10 +246,27 @@ export const PLAIN_LIVERY: LiverySpec = spec({
   cheatline: "#54626e",
 });
 
+// Fase 35: caches de identidad acotadas. resolveLivery y
+// prefixForCallsign son funciones puras de sus argumentos y el loop
+// de render las llama por avion y por frame (~100 aviones a 60 fps):
+// sin cache cada llamada asignaba un objeto Livery nuevo (y una copia
+// de la spec), basura constante para el GC. Con cache, la misma
+// entrada devuelve EL MISMO objeto. Los consumidores solo leen la
+// livery (las ramas especiales y PLAIN ya compartian la spec entre
+// aviones); nadie la muta. Al superar el tope se vacia la cache
+// entera: el costo es un frame de recalculo, no una fuga.
+const PREFIX_CACHE_MAX = 1024;
+const prefixCache = new Map<string, string | null>();
+
 export function prefixForCallsign(callsign: string | null | undefined): string | null {
   if (!callsign) return null;
+  const hit = prefixCache.get(callsign);
+  if (hit !== undefined) return hit;
   const m = callsign.toUpperCase().match(/^([A-Z]{3})\d/);
-  return m ? m[1] : null;
+  const out = m ? m[1] : null;
+  if (prefixCache.size >= PREFIX_CACHE_MAX) prefixCache.clear();
+  prefixCache.set(callsign, out);
+  return out;
 }
 
 function hashString(s: string): number {
@@ -265,7 +282,23 @@ function hashString(s: string): number {
 // la aerolinea del callsign; si no, blanco/gris generico. Frontier varia el
 // tono de cola por matricula (sus colas llevan animales distintos por avion)
 // y se etiqueta generico "cola animal".
+const LIVERY_CACHE_MAX = 1024;
+const liveryCache = new Map<string, Livery>();
+
 export function resolveLivery(
+  callsign: string | null | undefined,
+  reg: string | null | undefined
+): Livery {
+  const key = `${callsign ?? ""}|${reg?.toUpperCase() ?? ""}`;
+  const hit = liveryCache.get(key);
+  if (hit) return hit;
+  const out = resolveLiveryUncached(callsign, reg);
+  if (liveryCache.size >= LIVERY_CACHE_MAX) liveryCache.clear();
+  liveryCache.set(key, out);
+  return out;
+}
+
+function resolveLiveryUncached(
   callsign: string | null | undefined,
   reg: string | null | undefined
 ): Livery {

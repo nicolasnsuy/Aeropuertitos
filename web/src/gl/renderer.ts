@@ -125,7 +125,7 @@ import {
   type AircraftLights,
 } from "./aircraftModel";
 import { gearVisible, propMode } from "./modelDetails";
-import { resolveLods, wantFar, type Lod, type LodItem } from "./lod";
+import { resolveLodsInto, wantFar, type Lod, type LodItem } from "./lod";
 import {
   NIGHT_VIS,
   beaconIntensity,
@@ -137,11 +137,16 @@ import {
 } from "./lights";
 import {
   JetBridgeFSM,
-  doorPosition,
+  doorPositionInto,
   standBridgeAnchor,
   type Pt,
 } from "./jetBridge";
-import { parkedAnchorTransform, shouldKeepStandLock } from "../parkedAnchor";
+import {
+  parkedAnchorTransformInto,
+  shouldKeepStandLock,
+  type ParkedAnchorInput,
+  type ParkedAnchorResult,
+} from "../parkedAnchor";
 import { createLoungeFleet, type LoungeFleet } from "../lounges";
 import { LoungeLayer, SERVICE_MIN_SCALE, ServiceLayer, VansLayer } from "./vehicles";
 import { PUSHBACK_MAX_KT } from "../servicePlan";
@@ -450,6 +455,9 @@ interface PlateState {
   bridgeDefs: { key: string; standPt: Pt; anchorPt: Pt }[];
   bridges: Map<string, BridgeNode>;
   bridgeLayer: JetBridgeLayer | null;
+  // Fase 35: cache del mapa de stands por clave de ESTA placa (la
+  // lista de stands solo cambia con el poll; ver updatePlateBridges).
+  standByKeyCache: { stands: StandInfo[] | null; map: Map<string, StandInfo> } | null;
   loungeFleet: LoungeFleet | null;
   loungeLayer: LoungeLayer | null;
   vansLayer: VansLayer | null;
@@ -624,6 +632,26 @@ export class GlRenderer {
   private standByKeyScratch = new Map<string, StandInfo>();
   private svcByHexScratch = new Map<string, GlAircraftState>();
   private svcStandsScratch: StandInfo[] = [];
+  // Fase 35: mas scratches del loop de frame (la auditoria de la fase
+  // marco las asignaciones por frame que quedaban): items de LOD en
+  // pool por indice, el Map de LODs reutilizado, el Set de stands
+  // reclamados del modo con retraso, los resultados del anclaje por
+  // tren de morro, las tuplas de puente, la cache del mapa de stands
+  // por clave (solo se rearma si la lista de stands cambia, es decir
+  // en un poll), la cache de pistas por placa y el pool de copias de
+  // estado para la capa de servicio.
+  private lodsScratch = new Map<string, Lod>();
+  private claimedStandsScratch = new Set<string>();
+  private anchorScratchA: ParkedAnchorResult = { x: 0, y: 0, snapped: false };
+  private anchorScratchB: ParkedAnchorResult = { x: 0, y: 0, snapped: false };
+  private anchorInputScratch: ParkedAnchorInput = {
+    x: 0, y: 0, headingDeg: null, ground: true, lengthM: 0, sizeF: 1, stand: null,
+  };
+  private bridgeParkedScratch: Pt = [0, 0];
+  private bridgeHeadScratch: Pt = [0, 0];
+  private bridgeDoorScratch: Pt = [0, 0];
+  private runwaysCache: { srcFeatures: GeoFeature[][]; list: GeoFeature[] } = { srcFeatures: [], list: [] };
+  private svcCopyPool = new Map<string, GlAircraftState>();
   private raycaster = new THREE.Raycaster();
   private pickNdc = new THREE.Vector2();
   private qualitySig = "";
@@ -1127,6 +1155,7 @@ export class GlRenderer {
       bridgeDefs: [],
       bridges: new Map(),
       bridgeLayer: null,
+      standByKeyCache: null,
       loungeFleet: null,
       loungeLayer: null,
       vansLayer: null,
@@ -2372,14 +2401,30 @@ export class GlRenderer {
       if (stands.some((s) => s.ref)) this.buildBridgeDefs(plate);
       if (!plate.bridgeDefs.length) return;
     }
-    const standByKey = this.standByKeyScratch;
-    standByKey.clear();
-    for (const s of stands) {
-      if (!s.ref) continue;
-      standByKey.set(`${s.ref}|${Math.round(s.x)}|${Math.round(s.y)}`, s);
+    // Fase 35: el mapa por clave se rearma solo cuando cambia la
+    // lista de stands (llega con el poll, cada 5 s o mas): antes se
+    // reconstruia por frame con una clave de string por stand. La
+    // cache vive en la placa (en Regional cada placa tiene la suya).
+    if (!plate.standByKeyCache) {
+      plate.standByKeyCache = { stands: null, map: new Map<string, StandInfo>() };
     }
+    const cache = plate.standByKeyCache;
+    if (cache.stands !== stands) {
+      cache.stands = stands;
+      cache.map.clear();
+      for (const s of stands) {
+        if (!s.ref) continue;
+        cache.map.set(`${s.ref}|${Math.round(s.x)}|${Math.round(s.y)}`, s);
+      }
+    }
+    const standByKey = cache.map;
     if (!plate.bridgeLayer) plate.bridgeLayer = new JetBridgeLayer(this.scene, plate.bridgeDefs.length, makeRibbedMaterial());
     const layer = plate.bridgeLayer;
+    // Fase 35: tuplas de trabajo reutilizables (layer.set solo las lee
+    // en el acto): antes, dos tuplas nuevas por puente y frame.
+    const parked = this.bridgeParkedScratch;
+    const head = this.bridgeHeadScratch;
+    const door = this.bridgeDoorScratch;
     for (const def of plate.bridgeDefs) {
       let node = plate.bridges.get(def.key);
       if (!node) {
@@ -2393,10 +2438,8 @@ export class GlRenderer {
       node.fsm.update(dt, present, nowMs);
       const ext = node.fsm.extension;
       // Retraido: en la clasica no se dibuja; en la tinta queda recogido.
-      const parked: Pt = [
-        def.anchorPt[0] + (def.standPt[0] - def.anchorPt[0]) * 0.22,
-        def.anchorPt[1] + (def.standPt[1] - def.anchorPt[1]) * 0.22,
-      ];
+      parked[0] = def.anchorPt[0] + (def.standPt[0] - def.anchorPt[0]) * 0.22;
+      parked[1] = def.anchorPt[1] + (def.standPt[1] - def.anchorPt[1]) * 0.22;
       if (ext <= 0.02 || !ac) {
         if (INK) layer.set(node.index, def.anchorPt, parked, 13);
         else layer.hide(node.index);
@@ -2410,14 +2453,12 @@ export class GlRenderer {
       // tren de morro), no el punto crudo del ADS-B.
       const sizeF = this.bridge.getAircraftSizeFactor();
       const xf = this.renderXforms.get(ac.hex);
-      const door = doorPosition(
+      doorPositionInto(
         xf?.x ?? ac.x, xf?.y ?? ac.y, xf?.headingDeg ?? ac.headingDeg ?? 0,
-        params.length * sizeF, params.fuselageRadius * sizeF
+        params.length * sizeF, params.fuselageRadius * sizeF, door
       );
-      const head: Pt = [
-        parked[0] + (door[0] - parked[0]) * ext,
-        parked[1] + (door[1] - parked[1]) * ext,
-      ];
+      head[0] = parked[0] + (door[0] - parked[0]) * ext;
+      head[1] = parked[1] + (door[1] - parked[1]) * ext;
       layer.set(node.index, def.anchorPt, head, 2);
     }
     layer.commit();
@@ -2531,26 +2572,61 @@ export class GlRenderer {
             for (const s of p.data.stands) stands.push(s);
           }
         }
-        const runways = [];
-        for (const p of this.plates) {
-          for (const f of p.data.features) {
-            if (f.kind === "runway") runways.push(f);
+        // Fase 35: la lista de pistas se cachea por identidad de los
+        // arrays de features de cada placa (solo cambian al cargar
+        // geometria nueva): antes se rearmaba el array por frame.
+        const rwCache = this.runwaysCache;
+        let rwDirty = rwCache.srcFeatures.length !== this.plates.length;
+        if (!rwDirty) {
+          for (let i = 0; i < this.plates.length; i++) {
+            if (rwCache.srcFeatures[i] !== this.plates[i].data.features) { rwDirty = true; break; }
           }
         }
+        if (rwDirty) {
+          const list: GeoFeature[] = [];
+          const srcs: GeoFeature[][] = [];
+          for (const p of this.plates) {
+            srcs.push(p.data.features);
+            for (const f of p.data.features) {
+              if (f.kind === "runway") list.push(f);
+            }
+          }
+          rwCache.srcFeatures = srcs;
+          rwCache.list = list;
+        }
+        const runways = rwCache.list;
         // Fase 10.1: los sets (y el tractor de pushback) se ubican
         // contra la posicion DIBUJADA del avion (anclaje por tren de
         // morro), no contra el punto crudo: se pasa una vista del
         // mapa con x/y/rumbo ya corregidos para los aviones en tierra.
+        // Fase 35: las copias corregidas salen de un pool por hex que
+        // se muta en el lugar (antes, un spread {...ac} nuevo por
+        // avion en tierra y frame). La capa de servicio solo lee el
+        // mapa durante su update sincrono: compartir la copia es
+        // seguro. Las entradas de aviones que ya no estan se podan al
+        // final del barrido.
         const svcByHex = this.svcByHexScratch;
         svcByHex.clear();
         for (const [hex, ac] of byHex) {
           const xf = this.renderXforms.get(hex);
-          svcByHex.set(
-            hex,
-            xf && ac.ground
-              ? { ...ac, x: xf.x, y: xf.y, headingDeg: xf.headingDeg }
-              : ac
-          );
+          if (xf && ac.ground) {
+            let copy = this.svcCopyPool.get(hex);
+            if (!copy) {
+              copy = { ...ac };
+              this.svcCopyPool.set(hex, copy);
+            } else {
+              Object.assign(copy, ac);
+            }
+            copy.x = xf.x;
+            copy.y = xf.y;
+            copy.headingDeg = xf.headingDeg;
+            svcByHex.set(hex, copy);
+          } else {
+            svcByHex.set(hex, ac);
+          }
+        }
+        for (const hex of this.svcCopyPool.keys()) {
+          if (!byHex.has(hex)) this.svcCopyPool.delete(hex);
         }
         this.serviceLayer.update({
           stands,
@@ -2811,8 +2887,10 @@ export class GlRenderer {
     const paramsByHex = this.paramsByHexScratch;
     paramsByHex.clear();
     const lodItems = this.lodItemsScratch;
-    lodItems.length = 0;
-    for (const ac of snapshot) {
+    // Fase 35: los items tambien salen de un pool por indice (antes se
+    // asignaba un objeto por avion y frame solo para resolver el LOD).
+    for (let i = 0; i < snapshot.length; i++) {
+      const ac = snapshot[i];
       const params = modelParams(ac.type, ac.category, prefixForCallsign(ac.callsign));
       paramsByHex.set(ac.hex, params);
       // Fase 16: un avion fuera de vista no consume cupo FULL: su
@@ -2823,14 +2901,18 @@ export class GlRenderer {
       // actualiza). Al reentrar en vista, el avion recupera su px y
       // vuelve a competir por el cupo en el frame siguiente.
       const visible = ac.hex === selectedHex || inViewOf(ac);
-      lodItems.push({
-        hex: ac.hex,
-        px: visible ? params.length * view.scale * sizeF : 0,
-        selected: ac.hex === selectedHex,
-        current: this.aircraft.get(ac.hex)?.lod ?? "simple",
-      });
+      let item = lodItems[i];
+      if (!item) {
+        item = { hex: "", px: 0, selected: false, current: "simple" };
+        lodItems[i] = item;
+      }
+      item.hex = ac.hex;
+      item.px = visible ? params.length * view.scale * sizeF : 0;
+      item.selected = ac.hex === selectedHex;
+      item.current = this.aircraft.get(ac.hex)?.lod ?? "simple";
     }
-    const lods = resolveLods(lodItems, quality.fullLodCap);
+    lodItems.length = snapshot.length;
+    const lods = resolveLodsInto(lodItems, quality.fullLodCap, this.lodsScratch);
     let fulls = 0;
     for (const l of lods.values()) if (l === "full") fulls++;
     this.fullCount = fulls;
@@ -2852,7 +2934,9 @@ export class GlRenderer {
       if (isDelayed) {
         // Delayed playback: match parked ground aircraft by their delayed
         // rendered position against stand stop marks rather than live T=now occupancy.
-        const claimedStands = new Set<string>();
+        // Fase 35: el Set de reclamados es un scratch (antes, uno nuevo por frame).
+        const claimedStands = this.claimedStandsScratch;
+        claimedStands.clear();
         for (const ac of snapshot) {
           if (!ac.ground || ac.pushback || (ac.speedKt ?? 0) >= 2) continue;
           if (standByHex.has(ac.hex)) continue;
@@ -3060,23 +3144,32 @@ export class GlRenderer {
       // punto reportado si no (ver parkedAnchor.ts). El rumbo de la
       // correccion es el suavizado del nodo, el mismo con el que se
       // dibuja. En el aire, la posicion es la reportada, sin tocar.
-      const anchorAt = (stand: { x: number; y: number } | null) => parkedAnchorTransform({
-        x: ac.x,
-        y: ac.y,
-        headingDeg: ac.headingDeg == null && !stand ? null : node.heading,
-        ground: ac.ground,
-        lengthM: params.length,
-        sizeF,
-        stand,
-      });
-      let xf = anchorAt(INK ? null : stopMark);
+      // Fase 35: el anclaje escribe en scratches (entrada y dos
+      // resultados): antes asignaba el objeto de entrada y 1-2
+      // resultados por avion y frame.
+      const anchorIn = this.anchorInputScratch;
+      const anchorAt = (stand: { x: number; y: number } | null, out: ParkedAnchorResult) => {
+        anchorIn.x = ac.x;
+        anchorIn.y = ac.y;
+        anchorIn.headingDeg = ac.headingDeg == null && !stand ? null : node.heading;
+        anchorIn.ground = ac.ground;
+        anchorIn.lengthM = params.length;
+        anchorIn.sizeF = sizeF;
+        anchorIn.stand = stand;
+        return parkedAnchorTransformInto(anchorIn, out);
+      };
+      let xf = anchorAt(INK ? null : stopMark, this.anchorScratchA);
       if (INK) {
         if (stopMark) node.stop = stopMark;
         node.park += ((stopMark ? 1 : 0) - node.park) * Math.min(1, dtN * 0.9);
         if (node.park < 0.005 || !ac.ground) { node.park = 0; node.stop = null; }
         if (node.stop) {
-          const at = anchorAt(node.stop);
-          xf = { x: xf.x + (at.x - xf.x) * node.park, y: xf.y + (at.y - xf.y) * node.park, snapped: at.snapped };
+          const at = anchorAt(node.stop, this.anchorScratchB);
+          const bx = xf.x + (at.x - xf.x) * node.park;
+          const by = xf.y + (at.y - xf.y) * node.park;
+          xf.x = bx;
+          xf.y = by;
+          xf.snapped = at.snapped;
         }
       }
       if (!Number.isFinite(xf.x) || !Number.isFinite(xf.y)) continue;
@@ -3113,7 +3206,9 @@ export class GlRenderer {
     }
     this.lastAircraftUpdated = updatedCount;
     this.lastAircraftTotal = snapshot.length;
-    for (const [hex, node] of [...this.aircraft]) {
+    // Fase 35: borrar durante la iteracion (antes se copiaba el Map
+    // entero a un array por frame solo para este barrido).
+    for (const [hex, node] of this.aircraft) {
       if (!seen.has(hex)) {
         this.scene.remove(node.outer);
         disposeAircraftLights(node.lights);
@@ -3142,17 +3237,34 @@ export class GlRenderer {
 
   private updateAnchors(W: number, H: number): void {
     const anchors = this.bridge.anchors;
-    anchors.clear();
     const v = this.scratchV;
+    // Fase 35: las tuplas de ancla se reusan por hex (antes, un array
+    // [x, y] nuevo por avion y frame, y un clear() que los tiraba
+    // todos). Los hex que salen de pantalla o de la escena se borran
+    // al final del barrido, durante la propia iteracion.
     for (const [hex, node] of this.aircraft) {
       v.copy(node.outer.position);
       v.y += 4;
       v.project(this.camera);
-      if (v.z > 1) continue;
-      const sx = (v.x * 0.5 + 0.5) * W;
-      const sy = (-v.y * 0.5 + 0.5) * H;
-      if (sx < -90 || sy < -90 || sx > W + 90 || sy > H + 90) continue;
-      anchors.set(hex, [sx, sy]);
+      let keep = false;
+      if (v.z <= 1) {
+        const sx = (v.x * 0.5 + 0.5) * W;
+        const sy = (-v.y * 0.5 + 0.5) * H;
+        if (sx >= -90 && sy >= -90 && sx <= W + 90 && sy <= H + 90) {
+          let tuple = anchors.get(hex);
+          if (!tuple) {
+            tuple = [0, 0];
+            anchors.set(hex, tuple);
+          }
+          tuple[0] = sx;
+          tuple[1] = sy;
+          keep = true;
+        }
+      }
+      if (!keep) anchors.delete(hex);
+    }
+    for (const hex of anchors.keys()) {
+      if (!this.aircraft.has(hex)) anchors.delete(hex);
     }
     this.bridge.onAnchorsUpdated?.();
   }

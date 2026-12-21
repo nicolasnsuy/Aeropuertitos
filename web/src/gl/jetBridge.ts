@@ -74,6 +74,19 @@ export function doorPosition(
   length: number,
   fuselageRadius: number
 ): Pt {
+  return doorPositionInto(x, y, headingDeg, length, fuselageRadius, [0, 0]);
+}
+
+// Fase 35: la misma puerta escrita en una tupla reutilizable (el
+// renderer la calcula por puente y por frame).
+export function doorPositionInto(
+  x: number,
+  y: number,
+  headingDeg: number,
+  length: number,
+  fuselageRadius: number,
+  out: Pt
+): Pt {
   const h = (headingDeg * Math.PI) / 180;
   const dx = Math.sin(h);
   const dy = Math.cos(h);
@@ -81,7 +94,9 @@ export function doorPosition(
   const ly = dx;
   const fwd = length * DOOR_FORWARD_FRAC;
   const side = fuselageRadius + DOOR_EXTRA_M;
-  return [x + dx * fwd + lx * side, y + dy * fwd + ly * side];
+  out[0] = x + dx * fwd + lx * side;
+  out[1] = y + dy * fwd + ly * side;
+  return out;
 }
 
 // Plan del puente entre rotonda y puerta: rumbo (grados, 0 = norte) y

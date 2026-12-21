@@ -424,7 +424,25 @@ function scanTextPosition(text: string): ParsedPosition | null {
 
 const METAR_LIKE = /\bMETAR\b|\bSPECI\b|^[A-Z]{4} \d{6}Z \d{3}\d{2}(G\d{2})?KT/m;
 
+// Fase 35: cache por identidad del mensaje. El parseo es puro y el
+// resultado inmutable para el consumidor (la ficha solo lo lee), pero
+// la lista ACARS de la ficha se re-renderiza con cada poll y cada
+// tick ajeno a ella: sin cache, los hasta 100 mensajes se volvian a
+// parsear enteros en cada re-render. Con WeakMap por objeto mensaje,
+// el mismo objeto devuelve EL MISMO resultado y la entrada muere con
+// el mensaje. Los mensajes que llegan del fetch son objetos estables
+// mientras vive la respuesta en el estado de React.
+const parseCache = new WeakMap<AcarsMessage, ParsedAcars>();
+
 export function parseAcarsMessage(m: AcarsMessage): ParsedAcars {
+  const hit = parseCache.get(m);
+  if (hit) return hit;
+  const out = parseAcarsMessageUncached(m);
+  parseCache.set(m, out);
+  return out;
+}
+
+function parseAcarsMessageUncached(m: AcarsMessage): ParsedAcars {
   // Las etiquetas son en mayusculas, salvo las especiales de enlace
   // "_d"/"_j", que la convencion escribe en minuscula: se conserva
   // el original y se prueba tambien la forma en mayusculas.

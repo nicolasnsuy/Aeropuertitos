@@ -698,8 +698,17 @@ function buildWalker(): THREE.Group {
   return g;
 }
 
+// Fase 35: la clave se cachea por identidad del stand (la lista se
+// reconstruye en cada poll, pero entre polls el mismo objeto se
+// consulta por frame desde el update de la capa).
+const standKeyCache = new WeakMap<StandInfo, string>();
+
 function standKey(s: StandInfo): string {
-  return `${s.ref}|${Math.round(s.x)}|${Math.round(s.y)}`;
+  const hit = standKeyCache.get(s);
+  if (hit !== undefined) return hit;
+  const key = `${s.ref}|${Math.round(s.x)}|${Math.round(s.y)}`;
+  standKeyCache.set(s, key);
+  return key;
 }
 
 // Fase 32: debajo de esta escala (px por metro) los sets de servicio no
@@ -713,6 +722,14 @@ export class ServiceLayer {
   private sets = new Map<string, SetNode>();
   private parked = new Map<string, { hex: string; sinceMs: number }>();
   private tugs = new Map<string, TugNode>();
+  // Fase 35: scratches del update por frame (antes: un Map nuevo con
+  // una entrada por stand ocupado, el array de candidatos con sus
+  // objetos, tres spreads de claves y un array de valores por
+  // remolcador, todo por frame).
+  private nowParkedScratch = new Map<string, { stand: StandInfo; ac: GlAircraftState }>();
+  private nowParkedPool = new Map<string, { stand: StandInfo; ac: GlAircraftState }>();
+  private candidatesScratch: { key: string; distM: number }[] = [];
+  private setHexesScratch = new Set<string>();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -741,7 +758,10 @@ export class ServiceLayer {
     const { stands, byHex, nowMs, runways } = args;
     const vehF = args.vehicleScale ?? 1;
     // 1) Presencia continua por stand (para los tiempos de aparicion).
-    const nowParked = new Map<string, { stand: StandInfo; ac: GlAircraftState }>();
+    // Fase 35: el mapa del frame es un scratch y sus entradas salen
+    // de un pool por clave (se mutan stand/ac en el lugar).
+    const nowParked = this.nowParkedScratch;
+    nowParked.clear();
     for (const s of stands) {
       if (!s.occupied || !s.hex) continue;
       const ac = byHex.get(s.hex);
@@ -751,7 +771,16 @@ export class ServiceLayer {
       // (los stands remotos estan en plataformas fuera de la pista).
       if (Math.hypot(ac.x - s.x, ac.y - s.y) > 45) continue;
       if (runways?.length && isOnRunway(ac.x, ac.y, runways)) continue;
-      nowParked.set(standKey(s), { stand: s, ac });
+      const key = standKey(s);
+      let entry = this.nowParkedPool.get(key);
+      if (!entry) {
+        entry = { stand: s, ac };
+        this.nowParkedPool.set(key, entry);
+      } else {
+        entry.stand = s;
+        entry.ac = ac;
+      }
+      nowParked.set(key, entry);
     }
     for (const [key, v] of nowParked) {
       const prev = this.parked.get(key);
@@ -759,23 +788,32 @@ export class ServiceLayer {
         this.parked.set(key, { hex: v.ac.hex, sinceMs: nowMs });
       }
     }
-    for (const key of [...this.parked.keys()]) {
+    // Fase 35: borrar durante la iteracion, sin el array de claves.
+    for (const key of this.parked.keys()) {
       if (!nowParked.has(key)) this.parked.delete(key);
     }
     // 2) Candidatos y tope: los mas cercanos al centro de la vista.
-    const candidates: { key: string; distM: number }[] = [];
+    // Los objetos candidato tambien son de pool por indice
+    // (selectServiceSets los lee en el acto y devuelve claves).
+    const candidates = this.candidatesScratch;
+    let candN = 0;
     for (const [key, v] of nowParked) {
       const pk = this.parked.get(key);
       if (!pk) continue;
       if ((nowMs - pk.sinceMs) / 1000 < SERVICE_BASE_SEC) continue;
-      candidates.push({
-        key,
-        distM: Math.hypot(v.stand.x - args.viewCx, v.stand.y - args.viewCy),
-      });
+      let cand = candidates[candN];
+      if (!cand) {
+        cand = { key: "", distM: 0 };
+        candidates[candN] = cand;
+      }
+      cand.key = key;
+      cand.distM = Math.hypot(v.stand.x - args.viewCx, v.stand.y - args.viewCy);
+      candN++;
     }
+    candidates.length = candN;
     const chosen = selectServiceSets(candidates, args.cap);
     // 3) Crear/actualizar los sets elegidos; soltar los demas.
-    for (const key of [...this.sets.keys()]) {
+    for (const key of this.sets.keys()) {
       if (!chosen.has(key)) this.removeSet(key);
     }
     for (const key of chosen) {
@@ -825,9 +863,15 @@ export class ServiceLayer {
       }
       this.tugs.get(node.hex)!.tracker.update(true, false, nowMs);
     }
-    for (const [hex, tug] of [...this.tugs]) {
+    // Fase 35: el conjunto de hexes con set se arma una vez por
+    // update (antes: un array de valores nuevo por remolcador), y el
+    // barrido de remolcadores borra durante la iteracion, sin spread.
+    const setHexes = this.setHexesScratch;
+    setHexes.clear();
+    for (const n of this.sets.values()) setHexes.add(n.hex);
+    for (const [hex, tug] of this.tugs) {
       const ac = byHex.get(hex);
-      const hasSet = [...this.sets.values()].some((n) => n.hex === hex);
+      const hasSet = setHexes.has(hex);
       if (!ac) {
         this.removeCrew(tug);
         this.tugs.delete(hex);
@@ -883,7 +927,9 @@ export class ServiceLayer {
   }
 
   clear(): void {
-    for (const key of [...this.sets.keys()]) this.removeSet(key);
+    // Fase 35: removeSet borra la clave en curso; iterar el Map
+    // directamente es seguro y no copia las claves.
+    for (const key of this.sets.keys()) this.removeSet(key);
     for (const tug of this.tugs.values()) this.removeCrew(tug);
     this.tugs.clear();
     this.parked.clear();

@@ -31,7 +31,7 @@ import {
   type MotionFix,
   type MotionSample,
 } from "./motion";
-import { samplePolyline } from "./taxiSnap";
+import { samplePolylineInto, type PolylineSample } from "./taxiSnap";
 
 export const PLAYBACK = {
   // Objetivo del retraso: se mira 60 s hacia atras.
@@ -268,6 +268,10 @@ function endpointVert(fixes: readonly BufferedFix[], k: number): number {
   return 0;
 }
 
+// Fase 35: muestra de polilinea en scratch de modulo (el muestreo no
+// es reentrante, como las velocidades de extremo de arriba).
+const polyScratch: PolylineSample = { x: 0, y: 0, headingDeg: 0, totalLen: 0 };
+
 // Muestrea la serie de un avion en el instante de render (modo con
 // retraso): interpolacion Hermite entre los dos fixes que lo
 // encuadran, con las velocidades de extremo de endpointVel. Nunca
@@ -366,7 +370,7 @@ export function sampleDelayed(
   if (a.ground && b.ground && resolveGroundPath) {
     const corner = resolveGroundPath(a, b);
     if (corner && corner.length >= 2) {
-      const pt = samplePolyline(corner, u);
+      const pt = samplePolylineInto(corner, u, polyScratch);
       out.x = pt.x;
       out.y = pt.y;
       out.headingDeg = pt.headingDeg;

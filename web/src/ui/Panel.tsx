@@ -1,6 +1,6 @@
 // Tarjeta unica de la vista de tinta (Fase 23): inicio, paginas internas y
 // ficha del avion. En el celular es una hoja inferior.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   acarsStateText,
   acarsUrl,
@@ -255,7 +255,13 @@ function acarsMetaBits(m: AcarsMessage): string[] {
   return bits;
 }
 
-function AcarsMsg({ m }: { m: AcarsMessage }) {
+// Fase 35: memo. La ficha se re-renderiza por causas ajenas (poll de
+// 5 s, tick de 1 Hz del retraso, refresco de la ficha a 2 Hz) y sin
+// memo los hasta 100 mensajes se re-renderizaban (y re-parseaban)
+// enteros en cada uno. El objeto mensaje es estable mientras vive la
+// respuesta en el estado, asi que la comparacion por identidad basta;
+// el parseo ademas tiene cache por identidad en acarsParse.ts.
+const AcarsMsg = memo(function AcarsMsg({ m }: { m: AcarsMessage }) {
   const parsed = parseAcarsMessage(m);
   const raw = (m.text ?? "").trim();
   const showRaw = raw !== "" && raw !== (parsed.summary ?? "").trim();
@@ -289,9 +295,9 @@ function AcarsMsg({ m }: { m: AcarsMessage }) {
       )}
     </li>
   );
-}
+});
 
-function AcarsResult({ data }: { data: AcarsResponse }) {
+const AcarsResult = memo(function AcarsResult({ data }: { data: AcarsResponse }) {
   const note = acarsStateText(data);
   const flight = useMemo(() => summarizeAcarsFlight(data.messages), [data.messages]);
   const oooiParts = flight?.oooi
@@ -330,7 +336,7 @@ function AcarsResult({ data }: { data: AcarsResponse }) {
       <p className="p-acars-note">{acarsUsageText(data)}</p>
     </>
   );
-}
+});
 
 function CollectionPage({ bridge, collection, onResetCollection }: PanelProps) {
   const cards = useMemo(() => collectionCards(collection), [collection]);

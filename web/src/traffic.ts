@@ -25,7 +25,7 @@
 // hasta que nada cambia (tope PASSES), sin asignaciones (muta los
 // items en el lugar: x/y son las posiciones renderizadas).
 
-import { headingDir } from "./parkedAnchor";
+import { headingDirInto, type DirPair } from "./parkedAnchor";
 import { motionAngleDelta } from "./motion";
 
 export const SEPARATION = {
@@ -69,6 +69,12 @@ function eligible(it: SeparationItem): boolean {
   );
 }
 
+// Fase 35: direccion del avion "a" en un scratch de modulo (la
+// pasada corre por frame sobre todos los pares: la tupla por avion y
+// pasada era asignacion pura). Se copia a locales antes del doble
+// loop, asi el scratch nunca se pisa en uso.
+const dirScratch: DirPair = { x: 0, y: 0 };
+
 // Retiene a los seguidores. Devuelve cuantas retenciones aplico
 // (para tests y diagnostico).
 export function enforceGroundSeparation(
@@ -83,7 +89,9 @@ export function enforceGroundSeparation(
     for (let i = 0; i < n; i++) {
       const a = items[i];
       if (!eligible(a)) continue;
-      const [dax, day] = headingDir(a.headingDeg!);
+      headingDirInto(a.headingDeg!, dirScratch);
+      const dax = dirScratch.x;
+      const day = dirScratch.y;
       for (let j = 0; j < n; j++) {
         if (j === i) continue;
         const b = items[j];

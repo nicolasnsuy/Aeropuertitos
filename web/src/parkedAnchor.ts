@@ -69,6 +69,21 @@ export function headingDir(headingDeg: number): [number, number] {
   return [Math.sin(h), Math.cos(h)];
 }
 
+// Fase 35: la misma direccion escrita en un par reutilizable (los
+// caminos por frame — separacion en tierra, anclaje — no asignan una
+// tupla por avion y pasada).
+export interface DirPair {
+  x: number;
+  y: number;
+}
+
+export function headingDirInto(headingDeg: number, out: DirPair): DirPair {
+  const h = (headingDeg * Math.PI) / 180;
+  out.x = Math.sin(h);
+  out.y = Math.cos(h);
+  return out;
+}
+
 // Donde queda el tren de morro de un avion cuyo centro dibujado es
 // (cx, cy): el punto que la regla de anclaje fija al stand o al
 // punto reportado.
@@ -98,6 +113,15 @@ export function noseTipPoint(
 }
 
 export function parkedAnchorTransform(inp: ParkedAnchorInput): ParkedAnchorResult {
+  return parkedAnchorTransformInto(inp, { x: 0, y: 0, snapped: false });
+}
+
+// Fase 35: la misma transformacion escribiendo en un resultado
+// reutilizable (el renderer la llama 1-2 veces por avion y frame).
+export function parkedAnchorTransformInto(
+  inp: ParkedAnchorInput,
+  out: ParkedAnchorResult
+): ParkedAnchorResult {
   const { x, y, headingDeg, ground, lengthM, sizeF, stand } = inp;
   if (
     !ground ||
@@ -108,7 +132,10 @@ export function parkedAnchorTransform(inp: ParkedAnchorInput): ParkedAnchorResul
     !Number.isFinite(sizeF) ||
     sizeF <= 0
   ) {
-    return { x, y, snapped: false };
+    out.x = x;
+    out.y = y;
+    out.snapped = false;
+    return out;
   }
   const [dx, dy] = headingDir(headingDeg);
   const back = NOSE_GEAR_FROM_CENTER_FRAC * lengthM * sizeF;
@@ -118,10 +145,16 @@ export function parkedAnchorTransform(inp: ParkedAnchorInput): ParkedAnchorResul
     // fisica morro-tren (0,14 L dibujados), como en un avion real.
     const nose = NOSE_GEAR_FROM_NOSE_FRAC * lengthM * sizeF;
     const short = stand.room != null && Number.isFinite(stand.room) ? Math.max(0, nose + NOSE_CLEAR_M - stand.room) : 0;
-    return { x: stand.x - dx * (back + short), y: stand.y - dy * (back + short), snapped: true };
+    out.x = stand.x - dx * (back + short);
+    out.y = stand.y - dy * (back + short);
+    out.snapped = true;
+    return out;
   }
   // Sin stand: el punto reportado se trata como el tren de morro.
-  return { x: x - dx * back, y: y - dy * back, snapped: false };
+  out.x = x - dx * back;
+  out.y = y - dy * back;
+  out.snapped = false;
+  return out;
 }
 
 // Histeresis de anclaje en stand: una vez que un avion estacionado queda
