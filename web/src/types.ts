@@ -113,10 +113,30 @@ export interface TaxiRouteData {
   target: { type: string; runway?: string };
 }
 
+// Fase 41: ruta resuelta por el server para un callsign (origen y
+// destino) desde las bases comunitarias adsb.lol / adsbdb. Espeja
+// server/src/lib/routes.ts. Solo vienen las resueltas y plausibles
+// para la posicion del avion; un vuelo sin ruta no trae entrada.
+export interface RouteAirport {
+  icao: string;
+  iata: string | null;
+  name: string | null;
+  municipality: string | null;
+  lat: number | null;
+  lon: number | null;
+}
+
+export interface FlightRoute {
+  origin: RouteAirport;
+  destination: RouteAirport;
+  source: "adsb.lol" | "adsbdb";
+}
+
 export interface LiveData {
   now: number;
   airport: AirportConfig;
   aircraft: LiveAircraft[];
+  routes?: Record<string, FlightRoute>;
   stands?: { total: number; occupied: number; list: StandInfo[] };
   parked?: ParkedAircraft[];
   atis: {

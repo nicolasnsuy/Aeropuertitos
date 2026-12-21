@@ -16,6 +16,7 @@ import { useLang } from "../useLang";
 import type { CollectionState } from "../collection";
 import type { GlBridge } from "../gl/renderer";
 import { resolveLivery } from "../liveries";
+import { formatRouteLine, routeForAircraft } from "../route";
 import type { SelectedInfo } from "../selectedInfo";
 import type { AirportConfig, LiveAircraft, LiveData, WxData, WxTaf, WxWinds } from "../types";
 import { formatTafVisib, splitWxString, type WxLayers } from "../wx";
@@ -171,10 +172,14 @@ export default function Panel(p: PanelProps) {
   return <section className="ink-panel" aria-label="Aeropuertitos">{content}</section>;
 }
 
-function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, airports, scene, regional, aircraft }: PanelProps & { sel: SelectedInfo }) {
+function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, airports, scene, regional, aircraft, live }: PanelProps & { sel: SelectedInfo }) {
   const lang = useLang();
   const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const a = aircraft.find((x) => x.hex === sel.hex);
+  // Fase 41: ruta resuelta por el server (viene en el payload de
+  // /api/live solo si existe y es plausible para este avion). Sin
+  // ruta no se muestra nada: ni error ni marcador vacio.
+  const route = routeForAircraft(live, a?.callsign ?? null);
   const livery = resolveLivery(a?.callsign, sel.reg);
   const age = sel.year ? new Date().getFullYear() - sel.year : null;
   return (
@@ -196,6 +201,8 @@ function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, airports, scene, 
       {sel.ground
         ? <Row k={tr("card.stand")}>{sel.stand ?? tr("card.taxiing")}</Row>
         : <Row k={tr("card.altitude")}>{sel.altFt != null ? `${sel.altFt.toLocaleString(intlLocale(lang))} ft` : "?"}</Row>}
+      {route && <Row k={tr("card.route")}>{formatRouteLine(route)}</Row>}
+      {route && <p className="p-acars-note">{tr("card.routeSource", { source: route.source })}</p>}
       {sel.lastHeardSec == null && <Row k={tr("card.speed")}>{sel.speedKt != null ? `${sel.speedKt} kt` : "?"}</Row>}
       <Row k={tr("card.lastSignal")}>{sel.lastHeardSec != null ? fmtAge(sel.lastHeardSec) : tr("card.live")}</Row>
       <button className="p-main" aria-pressed={follow} onClick={() => onFollow(!follow)}>
@@ -595,6 +602,7 @@ const Credits = () => {
       <p>{tr("credits.atis")}</p>
       <p>{tr("credits.wx")}</p>
       <p>{tr("credits.acars")}</p>
+      <p>{tr("credits.routes")}</p>
       <p>{tr("credits.simulated")}</p>
       <p>{tr("credits.fan")}</p>
     </>

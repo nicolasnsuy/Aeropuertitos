@@ -13,6 +13,7 @@ import { loadParked, remembered, saveParked, standKey, updateParked, type Parked
 import { healthSnapshot } from "./lib/health.js";
 import { registerStaticWeb } from "./lib/staticServing.js";
 import { AirframesService, loadAcarsStore, saveAcarsStore } from "./lib/airframes.js";
+import { RoutesService, loadRouteStore, saveRouteStore } from "./lib/routes.js";
 import { airportBbox, filterSigmets, SigmetPoller } from "./lib/weather.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -79,6 +80,23 @@ const airframes = new AirframesService({
     acarsSaving = acarsSaving
       .then(() => saveAcarsStore(acarsFile, store))
       .catch((err) => app.log.warn({ err }, "No se pudo guardar el store de ACARS"));
+  },
+});
+
+// Fase 41: rutas (origen -> destino) por callsign desde las bases
+// comunitarias adsb.lol (lote) y adsbdb (respaldo). El servicio
+// resuelve perezoso desde /api/live, con store persistente (24 h
+// por resuelta, 4 h por negativo) y rondas con throttle por
+// escena; el cliente solo recibe el mapa de rutas ya resueltas y
+// plausibles para la posicion de cada avion (ver lib/routes.ts).
+const routesFile = path.join(dataDir, "routes.json");
+let routesSaving: Promise<void> = Promise.resolve();
+const routes = new RoutesService({
+  store: await loadRouteStore(routesFile),
+  persist: (store) => {
+    routesSaving = routesSaving
+      .then(() => saveRouteStore(routesFile, store))
+      .catch((err) => app.log.warn({ err }, "No se pudo guardar el store de rutas"));
   },
 });
 
@@ -205,10 +223,16 @@ app.get("/api/live/:icao", async (req, reply) => {
     ...a,
     stand: a.ground ? lineStand.get(a.hex) ?? occ.byHex.get(a.hex) ?? null : null,
   }));
+  // Fase 41: rutas por callsign. kick() es en segundo plano y con
+  // throttle (no frena esta respuesta); routesFor solo trae las ya
+  // resueltas y plausibles para la posicion actual de cada avion.
+  routes.kick(cfg.icao, rawAircraft);
+  const routesMap = routes.routesFor(rawAircraft);
   return {
     now,
     airport: cfg,
     aircraft,
+    routes: routesMap,
     stands: {
       total: statik.stands.length,
       occupied: standList.filter((s) => s.occupied).length,

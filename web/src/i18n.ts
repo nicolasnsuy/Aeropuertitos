@@ -82,6 +82,8 @@ export const DICT_ES: Dict = {
   "card.live": "en vivo",
   "card.follow": "Seguir",
   "card.following": "Siguiendo",
+  "card.route": "Ruta",
+  "card.routeSource": (p) => `Ruta según bases comunitarias ADS-B (${p.source}).`,
   // ACARS (ficha)
   "acars.serverError": "No se pudo consultar el servidor.",
   "acars.searching": "Buscando…",
@@ -239,6 +241,8 @@ export const DICT_ES: Dict = {
   "credits.wx":
     "Clima: NOAA Aviation Weather Center (METAR, TAF, SIGMET, G-AIRMET, PIREP).",
   "credits.acars": "ACARS: Airframes.io, solo cuando tocás «Ver ACARS» en la ficha de un avión.",
+  "credits.routes":
+    "Rutas de vuelo: bases comunitarias de adsb.lol y adsbdb (orientativas; un mismo callsign puede cubrir más de un par de ciudades).",
   "credits.simulated": "El tren, los autos, los camiones y los mobile lounges son simulados.",
   "credits.fan":
     "Inspirado en Tiny SFO. Proyecto de fan, sin afiliación con IAD, DCA, MWAA ni ninguna de las fuentes.",
@@ -298,6 +302,8 @@ export const DICT_EN: Dict = {
   "card.live": "live",
   "card.follow": "Follow",
   "card.following": "Following",
+  "card.route": "Route",
+  "card.routeSource": (p) => `Route from community ADS-B databases (${p.source}).`,
   "acars.serverError": "Could not query the server.",
   "acars.searching": "Searching…",
   "acars.refresh": "Refresh ACARS",
@@ -450,6 +456,8 @@ export const DICT_EN: Dict = {
   "credits.wx":
     "Weather: NOAA Aviation Weather Center (METAR, TAF, SIGMET, G-AIRMET, PIREP).",
   "credits.acars": "ACARS: Airframes.io, only when you tap “View ACARS” on an aircraft card.",
+  "credits.routes":
+    "Flight routes: community databases at adsb.lol and adsbdb (indicative only; one callsign can cover more than one city pair).",
   "credits.simulated": "The train, cars, trucks and mobile lounges are simulated.",
   "credits.fan":
     "Inspired by Tiny SFO. A fan project, not affiliated with IAD, DCA, MWAA or any of the sources.",
