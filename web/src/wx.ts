@@ -4,7 +4,7 @@
 // y decodificacion chica de los codigos de tiempo presente del TAF.
 // Sin idioma: los textos salen del diccionario (i18n.ts) en la UI.
 import { projectLatLon } from "./view";
-import type { WxData, WxHazardKind, WxPirep, WxSigmet } from "./types";
+import type { NasEvent, WxData, WxHazardKind, WxPirep, WxSigmet } from "./types";
 
 // Color plano por familia, en la paleta de la vista de tinta.
 export const HAZARD_COLORS: Record<WxHazardKind, string> = {
@@ -183,4 +183,29 @@ export function formatWxBand(baseFt: number | null, topFt: number | null): strin
   if (t) return `≤ ${t}`;
   if (b) return `≥ ${b}`;
   return null;
+}
+
+// Fase 42: linea de detalle de un evento NAS. Las etiquetas salen
+// del diccionario via `tr`; los valores (tiempos, promedios, la
+// tendencia) son texto de la FAA y pasan tal como se publicaron,
+// sin inventar precision ni traducir datos de la fuente.
+export function nasEventDetail(
+  e: NasEvent,
+  tr: (k: string, p?: Record<string, string | number>) => string
+): string {
+  const parts: string[] = [];
+  if (e.kind === "ground-stop") {
+    if (e.end) parts.push(tr("nas.until", { v: e.end }));
+  } else if (e.kind === "ground-delay") {
+    if (e.avg) parts.push(tr("nas.avg", { v: e.avg }));
+    if (e.max) parts.push(tr("nas.max", { v: e.max }));
+  } else if (e.kind === "closure") {
+    if (e.start) parts.push(e.start);
+    if (e.end) parts.push(tr("nas.reopen", { v: e.end }));
+  } else {
+    const range = e.min && e.max ? `${e.min} – ${e.max}` : e.max ?? e.min;
+    if (range) parts.push(range);
+    if (e.trend) parts.push(e.trend);
+  }
+  return parts.join(" · ");
 }

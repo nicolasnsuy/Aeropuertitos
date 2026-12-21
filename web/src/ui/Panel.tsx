@@ -18,8 +18,8 @@ import type { GlBridge } from "../gl/renderer";
 import { resolveLivery } from "../liveries";
 import { formatRouteLine, routeForAircraft } from "../route";
 import type { SelectedInfo } from "../selectedInfo";
-import type { AirportConfig, LiveAircraft, LiveData, WxData, WxTaf, WxWinds } from "../types";
-import { formatTafVisib, splitWxString, type WxLayers } from "../wx";
+import type { AirportConfig, LiveAircraft, LiveData, NasStatus, WxData, WxTaf, WxWinds } from "../types";
+import { formatTafVisib, nasEventDetail, splitWxString, type WxLayers } from "../wx";
 import Preview from "./Preview";
 
 type Page = "inicio" | "coleccion" | "creditos" | "detalle";
@@ -455,6 +455,8 @@ function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, on
       {wx?.taf ? <TafBlock taf={wx.taf} /> : <p>{tr("wx.tafNone")}</p>}
       <h2>{tr("wx.winds")}</h2>
       {wx?.winds ? <WindsBlock winds={wx.winds} /> : <p>{tr("wx.windsNone")}</p>}
+      <h2>{tr("nas.title")}</h2>
+      {wx?.nas ? <NasBlock nas={wx.nas} /> : <p>{tr("nas.none")}</p>}
       <h2>{tr("wx.layers")}</h2>
       <div className="p-scenes" role="group" aria-label={tr("wx.layers")}>
         <button aria-pressed={wxLayers.sigmet} onClick={() => onWxLayers({ ...wxLayers, sigmet: !wxLayers.sigmet })}>
@@ -592,6 +594,32 @@ function WindsBlock({ winds }: { winds: WxWinds }) {
   );
 }
 
+// Fase 42: estado NAS de la FAA para el aeropuerto en foco. Fuera
+// de EEUU la seccion muestra la nota de alcance (patron de estados
+// honestos de la Fase 38); sin eventos activos, el estado calmo.
+// El motivo y los tiempos son texto de la FAA y van tal cual; solo
+// las etiquetas de tipo y los conectores salen del diccionario.
+function NasBlock({ nas }: { nas: NasStatus }) {
+  const lang = useLang();
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
+  if (!nas.applicable) return <p>{tr("nas.notApplicable")}</p>;
+  if (nas.events.length === 0) return <p>{tr("nas.none")}</p>;
+  return (
+    <div className="p-nas">
+      {nas.events.map((e, i) => {
+        const detail = nasEventDetail(e, tr);
+        return (
+          <div key={`${e.kind}:${e.airport}:${i}`} className="p-nas-event">
+            <div className="p-nas-kind">{tr(`nas.kind.${e.kind}`)}</div>
+            {detail && <div className="p-nas-line">{detail}</div>}
+            {e.reason && <div className="p-nas-line">{e.reason}</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 const Credits = () => {
   const lang = useLang();
   const tr = (k: string) => translate(lang, k);
@@ -601,6 +629,7 @@ const Credits = () => {
       <p>{tr("credits.aircraft")}</p>
       <p>{tr("credits.atis")}</p>
       <p>{tr("credits.wx")}</p>
+      <p>{tr("credits.nas")}</p>
       <p>{tr("credits.acars")}</p>
       <p>{tr("credits.routes")}</p>
       <p>{tr("credits.simulated")}</p>

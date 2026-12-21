@@ -15,6 +15,7 @@ import { registerStaticWeb } from "./lib/staticServing.js";
 import { AirframesService, loadAcarsStore, saveAcarsStore } from "./lib/airframes.js";
 import { RoutesService, loadRouteStore, saveRouteStore } from "./lib/routes.js";
 import { airportBbox, filterSigmets, SigmetPoller } from "./lib/weather.js";
+import { eventsForAirport, nasApplies, NasPoller } from "./lib/nas.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // En dev el server corre desde server/src (tsx); en prod desde server/dist.
@@ -132,6 +133,13 @@ app.get("/api/health", async () => healthSnapshot());
 const sigmetPoller = new SigmetPoller();
 sigmetPoller.start();
 
+// Fase 42: estado NAS de la FAA. Otro poller global compartido
+// (5 min): el documento es nacional y cada aeropuerto filtra sus
+// eventos por IATA al servir. Solo aplica a EEUU (nasApplies);
+// para SKBO/SUMU el bloque viaja con applicable=false.
+const nasPoller = new NasPoller();
+nasPoller.start();
+
 app.get("/api/weather/:icao", async (req, reply) => {
   const { icao } = req.params as { icao: string };
   const cfg = getAirport(icao);
@@ -139,9 +147,11 @@ app.get("/api/weather/:icao", async (req, reply) => {
   const p = pollers.get(cfg.icao)!;
   await p.ensureWxFresh();
   if (!sigmetPoller.state.at) await sigmetPoller.fetchSigmets().catch(() => {});
+  if (!nasPoller.state.at) await nasPoller.fetchNas().catch(() => {});
   const now = Date.now();
   const age = (at: number) => (at ? Math.round((now - at) / 1000) : null);
   const bbox = airportBbox(cfg);
+  const applicable = nasApplies(cfg.icao);
   return {
     now,
     airport: cfg,
@@ -149,11 +159,17 @@ app.get("/api/weather/:icao", async (req, reply) => {
     sigmets: sigmetPoller.state.data ? filterSigmets(sigmetPoller.state.data, bbox) : [],
     pireps: p.pireps.data ?? [],
     winds: p.winds.data,
+    nas: {
+      applicable,
+      updateTime: nasPoller.state.data?.updateTime ?? null,
+      events: applicable ? eventsForAirport(nasPoller.state.data, cfg.iata) : [],
+    },
     feeds: {
       taf: { ageSec: age(p.taf.at), ok: p.taf.ok },
       sigmet: { ageSec: age(sigmetPoller.state.at), ok: sigmetPoller.state.ok },
       pirep: { ageSec: age(p.pireps.at), ok: p.pireps.ok },
       winds: { ageSec: age(p.winds.at), ok: p.winds.ok },
+      nas: { ageSec: age(nasPoller.state.at), ok: nasPoller.state.ok },
     },
   };
 });

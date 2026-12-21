@@ -224,6 +224,35 @@ export interface WxWinds {
   fetchedAt: number;
 }
 
+// Fase 42: estado NAS de la FAA (server/src/lib/nas.ts). Los
+// textos de motivo y tiempos son datos de la fuente, tal como los
+// publica la FAA; las etiquetas de tipo salen del diccionario.
+export type NasEventKind =
+  | "ground-stop"
+  | "ground-delay"
+  | "closure"
+  | "arrival-delay"
+  | "departure-delay";
+
+export interface NasEvent {
+  kind: NasEventKind;
+  airport: string;
+  reason: string;
+  start: string | null;
+  end: string | null;
+  avg: string | null;
+  max: string | null;
+  min: string | null;
+  trend: string | null;
+  raw: string;
+}
+
+export interface NasStatus {
+  applicable: boolean; // false fuera de EEUU (SKBO/SUMU)
+  updateTime: string | null;
+  events: NasEvent[];
+}
+
 export interface WxData {
   now: number;
   airport: AirportConfig;
@@ -231,5 +260,6 @@ export interface WxData {
   sigmets: WxSigmet[];
   pireps: WxPirep[];
   winds: WxWinds | null;
+  nas: NasStatus;
   feeds: Record<string, { ageSec: number | null; ok: boolean }>;
 }

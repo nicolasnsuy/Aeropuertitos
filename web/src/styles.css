@@ -176,6 +176,10 @@ a { color: #1565c0; }
 .ink-panel .p-winds th, .ink-panel .p-winds td { border: 1px solid #e0dcc9; padding: 2px 8px; text-align: left; color: #2b3150; }
 .ink-panel .p-winds th { color: #5b6180; font-weight: 600; }
 .ink-panel .p-wx-note { font-size: 11px; color: #5b6180; }
+.ink-panel .p-nas { display: grid; gap: 6px; margin: 4px 0 8px; }
+.ink-panel .p-nas-event { border: 1px solid #e0dcc9; border-radius: 8px; padding: 5px 8px; }
+.ink-panel .p-nas-kind { font-size: 12px; font-weight: 600; color: #2b3150; }
+.ink-panel .p-nas-line { font-size: 12px; color: #2b3150; margin-top: 1px; overflow-wrap: anywhere; }
 
 /* Fase 38: lectura de clima al tocar un aviso o un PIREP en el mapa. */
 .wx-card {

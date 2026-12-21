@@ -168,6 +168,7 @@ describe("buildWxScene", () => {
     sigmets: [],
     pireps: [],
     winds: null,
+    nas: { applicable: true, updateTime: null, events: [] },
     feeds: {},
     ...over,
   });
