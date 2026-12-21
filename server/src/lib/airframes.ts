@@ -140,6 +140,10 @@ export interface AcarsResponse {
   storedAt: number | null;
   usage: AcarsUsage;
   retryAfterSec: number | null;
+  // Codigo estable de detalle (Fase 37), nunca prosa: el cliente lo
+  // traduce si algun dia lo muestra. Valores: "sin-identificador"
+  // (falta callsign y tail), "presupuesto-diario", "error-airframes".
+  // El estado principal ya viaja en `state`, tambien como codigo.
   detail: string | null;
 }
 
@@ -522,7 +526,7 @@ export class AirframesService {
       return this.base({ state: "sin-configurar", callsign, tail });
     }
     const key = storeKey(callsign, tail);
-    if (!key) return this.base({ state: "error", callsign, tail, detail: "Falta callsign o tail" });
+    if (!key) return this.base({ state: "error", callsign, tail, detail: "sin-identificador" });
 
     // 1) Store primero: entrada fresca (o negativo fresco) = 0 pedidos.
     const entry = this.freshEntry(key, callsign, tail);
@@ -602,8 +606,8 @@ export class AirframesService {
       return this.fromEntry(entry, "ok", src());
     } catch (err) {
       if (err instanceof BudgetError) {
-        if (stale) return { ...this.fromEntry(stale, "presupuesto", "local"), detail: "Presupuesto diario alcanzado" };
-        return this.base({ state: "presupuesto", callsign, tail, detail: "Presupuesto diario alcanzado" });
+        if (stale) return { ...this.fromEntry(stale, "presupuesto", "local"), detail: "presupuesto-diario" };
+        return this.base({ state: "presupuesto", callsign, tail, detail: "presupuesto-diario" });
       }
       if (err instanceof RateLimitError || err instanceof ThrottleError) {
         const retryAfterSec = err.retryAfterSec;
@@ -614,7 +618,9 @@ export class AirframesService {
         state: "error",
         callsign,
         tail,
-        detail: err instanceof Error ? err.message : "Error consultando Airframes",
+        // El mensaje crudo del error queda en el log del server; a la
+        // API solo sale el codigo (Fase 37).
+        detail: "error-airframes",
       });
     }
   }

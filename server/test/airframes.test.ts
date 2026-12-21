@@ -168,6 +168,20 @@ describe("AirframesService: guardas de cupo", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("Fase 37: el detail de la respuesta es un codigo estable, nunca prosa", async () => {
+    const t = Date.parse("2026-12-21T15:00:00Z");
+    const store = emptyStore(t);
+    store.usageCount = DAILY_CAP;
+    const { svc } = makeService(store);
+    const r = await svc.getAcars({ callsign: "UAL123" });
+    expect(r.detail).toBe("presupuesto-diario");
+    // Sin callsign ni tail: codigo, no la frase en espanol de antes.
+    const { svc: svc2 } = makeService(emptyStore(t));
+    const r2 = await svc2.getAcars({});
+    expect(r2.state).toBe("error");
+    expect(r2.detail).toBe("sin-identificador");
+  });
+
   it("throttle por minuto: el pedido 7 dentro del minuto no sale", async () => {
     const t = Date.parse("2026-12-21T15:00:00Z");
     const store = emptyStore(t);

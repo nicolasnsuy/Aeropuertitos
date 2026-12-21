@@ -1,0 +1,354 @@
+// Fase 37: idioma de la interfaz (Espanol / English). Modulo chico y
+// propio, sin dependencias: diccionario es/en + estado con suscripcion
+// para React (useSyncExternalStore) + persistencia en localStorage
+// con la misma clave patron del resto de la app (aeropuertitos-*).
+//
+// El espanol es el default y sus textos son byte-identicos a los que
+// la app ya mostraba: cambiar de idioma nunca cambia la experiencia
+// en espanol. Los nombres propios (aeropuertos, aerolineas, callsigns)
+// no se traducen y no viven en este diccionario.
+//
+// Las entradas pueden ser strings o funciones de parametros (plurales
+// y valores interpolados sin frameworks). t() cae al espanol si una
+// clave no existiera en el idioma activo (el test de completitud
+// garantiza que no pasa).
+import type { StorageLike } from "./quality";
+
+export type Lang = "es" | "en";
+export const LANGS: Lang[] = ["es", "en"];
+export const LANG_KEY = "aeropuertitos-idioma";
+
+export type DictValue = string | ((p: Record<string, string | number>) => string);
+export type Dict = Record<string, DictValue>;
+
+export const DICT_ES: Dict = {
+  // Comun
+  "common.back": "Volver",
+  "common.noData": "sin datos",
+  // Edad de los datos (fmtAge en App)
+  "age.now": "ahora",
+  "age.secAgo": (p) => `hace ${p.n} s`,
+  "age.minAgo": (p) => `hace ${p.n} min`,
+  "age.hourAgo": (p) => `hace ${p.n} h`,
+  // Fallo de WebGL
+  "gl.failedTitle": "No se puede mostrar el mapa",
+  "gl.failedBody":
+    "Este navegador no tiene WebGL o dejó de responder. Recarga la página; si sigue igual, activa la aceleración por hardware o prueba con otro navegador.",
+  "gl.reload": "Recargar",
+  // Modo TV y zoom
+  "tv.exit": "Esc o un toque para salir",
+  "zoom.group": "Zoom del mapa",
+  "zoom.in": "Acercar",
+  "zoom.out": "Alejar",
+  // Overlay de rendimiento (?perf=1)
+  "perf.relief": "alivio",
+  "perf.lights": "luces",
+  "perf.aircraft": "aviones",
+  "perf.server": "servidor",
+  "tier.alta": "Alta",
+  "tier.media": "Media",
+  "tier.baja": "Baja",
+  // Panel: cabecera y menu
+  "menu.show": "Mostrar menú (M)",
+  "menu.hide": "Ocultar menú (M)",
+  "panel.airport": "Aeropuerto",
+  "search.placeholder": "Buscar vuelo, matrícula o tipo",
+  "search.aria": "Buscar avión",
+  "search.noMatch": "Ningún avión coincide.",
+  "home.intro":
+    "Los aviones de Dulles y Reagan National, en miniatura. Tocá uno para ver su ficha.",
+  "home.realtime": "En tiempo real.",
+  "home.delayed": (p) => `Se ve lo que pasó hace ${p.n} s.`,
+  "home.loadingTraffic": "Cargando el tráfico.",
+  "nav.collection": "Colección",
+  "nav.tv": "Modo TV",
+  "nav.credits": "Créditos",
+  "nav.detail": "Detalle del aeropuerto",
+  "settings.language": "Idioma",
+  // Ficha del avion
+  "card.noAirline": "Sin aerolínea",
+  "card.type": "Tipo",
+  "card.reg": "Matrícula",
+  "card.age": "Edad",
+  "card.new": "nuevo",
+  "card.yearOne": "año",
+  "card.yearMany": "años",
+  "card.airport": "Aeropuerto",
+  "card.stand": "Puesto",
+  "card.taxiing": "en rodaje",
+  "card.altitude": "Altitud",
+  "card.speed": "Velocidad",
+  "card.lastSignal": "Última señal",
+  "card.live": "en vivo",
+  "card.follow": "Seguir",
+  "card.following": "Siguiendo",
+  // ACARS (ficha)
+  "acars.serverError": "No se pudo consultar el servidor.",
+  "acars.searching": "Buscando…",
+  "acars.refresh": "Actualizar ACARS",
+  "acars.view": "Ver ACARS",
+  "acars.noTime": "sin hora",
+  "acars.meta.fromAircraft": "↓ del avión",
+  "acars.meta.toAircraft": "↑ al avión",
+  "acars.meta.station": (p) => `est. ${p.v}`,
+  "acars.meta.block": (p) => `bloque ${p.v}`,
+  "acars.meta.number": (p) => `nº ${p.v}`,
+  "acars.meta.error": (p) => `error ${p.v}`,
+  "acars.messages": (p) => `${p.n} mensajes`,
+  "acars.lastPosition": "Última posición",
+  "acars.viewRaw": "ver crudo",
+  "acars.state.sinConfigurar": "Falta configurar AIRFRAMES_API_KEY en el servidor.",
+  "acars.state.noMessages": "Sin mensajes ACARS en la cobertura para este vuelo.",
+  "acars.state.budget": "Presupuesto diario de Airframes alcanzado por hoy.",
+  "acars.state.limitedRetry": (p) =>
+    `Airframes está limitando los pedidos. Probá de nuevo en ${p.n} s.`,
+  "acars.state.limited":
+    "Airframes está limitando los pedidos. Probá de nuevo en un rato.",
+  "acars.state.error": "No se pudo consultar Airframes.",
+  "acars.usage": (p) => `Airframes hoy: ${p.today}/${p.limit}`,
+  "acars.usageLocal": "datos del servidor local",
+  // Coleccion
+  "collection.none": "Todavía no viste ninguno.",
+  "collection.seenOne": (p) => `${p.n} avión distinto visto`,
+  "collection.seenMany": (p) => `${p.n} aviones distintos vistos`,
+  "collection.explainer":
+    "Cada aerolínea y tipo cuenta aparte, cuando el avión se ve de cerca en el mapa.",
+  "collection.seenTitle": (p) =>
+    `Visto ${p.count} ${p.times}. Primera: ${p.date}${p.last ? `. Última: ${p.last}` : ""}`,
+  "collection.timesOne": "vez",
+  "collection.timesMany": "veces",
+  "collection.notSeen": "Sin ver todavía",
+  "collection.typeUnknown": "tipo sin registrar",
+  "collection.resetConfirm": "¿Reiniciar la colección? Se borra todo lo visto.",
+  "collection.reset": "Reiniciar la colección",
+  // Detalle del aeropuerto
+  "detail.airportGroup": "Aeropuerto del detalle",
+  "detail.localTime": "Hora local",
+  "detail.landing": "Aterrizan",
+  "detail.departing": "Despegan",
+  "detail.airborne": "En el aire",
+  "detail.ground": "En tierra",
+  "detail.stands": "Puestos ocupados",
+  "detail.standsValue": (p) => `${p.occupied} de ${p.total}`,
+  "detail.weather": "Tiempo",
+  "detail.wind": "Viento",
+  "detail.windValue": (p) =>
+    `${p.dir}° a ${p.kt} kt${p.gust ? `, ráfagas ${p.gust}` : ""}`,
+  "detail.visibility": "Visibilidad",
+  "detail.temperature": "Temperatura",
+  "detail.category": "Categoría",
+  "detail.noMetar": "Sin METAR todavía.",
+  "detail.noAtis": "Sin ATIS todavía.",
+  "detail.light": "Luz",
+  "detail.lightGroup": "Luz del mapa",
+  "light.auto": "Automática",
+  "light.day": "Día",
+  "light.night": "Noche",
+  "detail.sources": "Fuentes",
+  "detail.feedError": "con error",
+  // Creditos
+  "credits.map": "Mapa: © OpenStreetMap contributors (ODbL).",
+  "credits.aircraft": "Aviones: adsb.fi (uso personal, no comercial), con respaldo de adsb.lol.",
+  "credits.atis": "ATIS: atis.info. Pistas y luces: FAA NASR. METAR: aviationweather.gov.",
+  "credits.acars": "ACARS: Airframes.io, solo cuando tocás «Ver ACARS» en la ficha de un avión.",
+  "credits.simulated": "El tren, los autos, los camiones y los mobile lounges son simulados.",
+  "credits.fan":
+    "Inspirado en Tiny SFO. Proyecto de fan, sin afiliación con IAD, DCA, MWAA ni ninguna de las fuentes.",
+};
+
+export const DICT_EN: Dict = {
+  "common.back": "Back",
+  "common.noData": "no data",
+  "age.now": "now",
+  "age.secAgo": (p) => `${p.n} s ago`,
+  "age.minAgo": (p) => `${p.n} min ago`,
+  "age.hourAgo": (p) => `${p.n} h ago`,
+  "gl.failedTitle": "The map can't be displayed",
+  "gl.failedBody":
+    "This browser has no WebGL or it stopped responding. Reload the page; if it persists, enable hardware acceleration or try another browser.",
+  "gl.reload": "Reload",
+  "tv.exit": "Esc or a tap to exit",
+  "zoom.group": "Map zoom",
+  "zoom.in": "Zoom in",
+  "zoom.out": "Zoom out",
+  "perf.relief": "relief",
+  "perf.lights": "lights",
+  "perf.aircraft": "aircraft",
+  "perf.server": "server",
+  "tier.alta": "High",
+  "tier.media": "Medium",
+  "tier.baja": "Low",
+  "menu.show": "Show menu (M)",
+  "menu.hide": "Hide menu (M)",
+  "panel.airport": "Airport",
+  "search.placeholder": "Search flight, registration or type",
+  "search.aria": "Search aircraft",
+  "search.noMatch": "No aircraft matches.",
+  "home.intro":
+    "The aircraft of Dulles and Reagan National, in miniature. Click one to see its info card.",
+  "home.realtime": "In real time.",
+  "home.delayed": (p) => `You are seeing what happened ${p.n} s ago.`,
+  "home.loadingTraffic": "Loading traffic.",
+  "nav.collection": "Collection",
+  "nav.tv": "TV mode",
+  "nav.credits": "Credits",
+  "nav.detail": "Airport details",
+  "settings.language": "Language",
+  "card.noAirline": "No airline",
+  "card.type": "Type",
+  "card.reg": "Registration",
+  "card.age": "Age",
+  "card.new": "new",
+  "card.yearOne": "year",
+  "card.yearMany": "years",
+  "card.airport": "Airport",
+  "card.stand": "Stand",
+  "card.taxiing": "taxiing",
+  "card.altitude": "Altitude",
+  "card.speed": "Speed",
+  "card.lastSignal": "Last signal",
+  "card.live": "live",
+  "card.follow": "Follow",
+  "card.following": "Following",
+  "acars.serverError": "Could not query the server.",
+  "acars.searching": "Searching…",
+  "acars.refresh": "Refresh ACARS",
+  "acars.view": "View ACARS",
+  "acars.noTime": "no time",
+  "acars.meta.fromAircraft": "↓ from aircraft",
+  "acars.meta.toAircraft": "↑ to aircraft",
+  "acars.meta.station": (p) => `station ${p.v}`,
+  "acars.meta.block": (p) => `block ${p.v}`,
+  "acars.meta.number": (p) => `no. ${p.v}`,
+  "acars.meta.error": (p) => `error ${p.v}`,
+  "acars.messages": (p) => `${p.n} messages`,
+  "acars.lastPosition": "Last position",
+  "acars.viewRaw": "view raw",
+  "acars.state.sinConfigurar": "AIRFRAMES_API_KEY is not configured on the server.",
+  "acars.state.noMessages": "No ACARS messages in coverage for this flight.",
+  "acars.state.budget": "Airframes daily budget reached for today.",
+  "acars.state.limitedRetry": (p) =>
+    `Airframes is rate-limiting requests. Try again in ${p.n} s.`,
+  "acars.state.limited": "Airframes is rate-limiting requests. Try again in a while.",
+  "acars.state.error": "Could not query Airframes.",
+  "acars.usage": (p) => `Airframes today: ${p.today}/${p.limit}`,
+  "acars.usageLocal": "data from the local server",
+  "collection.none": "You haven't seen any yet.",
+  "collection.seenOne": (p) => `${p.n} distinct aircraft seen`,
+  "collection.seenMany": (p) => `${p.n} distinct aircraft seen`,
+  "collection.explainer":
+    "Each airline and type counts separately, when the aircraft is seen up close on the map.",
+  "collection.seenTitle": (p) =>
+    `Seen ${p.count} ${p.times}. First: ${p.date}${p.last ? `. Last: ${p.last}` : ""}`,
+  "collection.timesOne": "time",
+  "collection.timesMany": "times",
+  "collection.notSeen": "Not seen yet",
+  "collection.typeUnknown": "unregistered type",
+  "collection.resetConfirm": "Reset the collection? Everything seen will be erased.",
+  "collection.reset": "Reset the collection",
+  "detail.airportGroup": "Detail airport",
+  "detail.localTime": "Local time",
+  "detail.landing": "Landing",
+  "detail.departing": "Departing",
+  "detail.airborne": "Airborne",
+  "detail.ground": "On ground",
+  "detail.stands": "Stands occupied",
+  "detail.standsValue": (p) => `${p.occupied} of ${p.total}`,
+  "detail.weather": "Weather",
+  "detail.wind": "Wind",
+  "detail.windValue": (p) =>
+    `${p.dir}° at ${p.kt} kt${p.gust ? `, gusts ${p.gust}` : ""}`,
+  "detail.visibility": "Visibility",
+  "detail.temperature": "Temperature",
+  "detail.category": "Category",
+  "detail.noMetar": "No METAR yet.",
+  "detail.noAtis": "No ATIS yet.",
+  "detail.light": "Light",
+  "detail.lightGroup": "Map light",
+  "light.auto": "Automatic",
+  "light.day": "Day",
+  "light.night": "Night",
+  "detail.sources": "Sources",
+  "detail.feedError": "error",
+  "credits.map": "Map: © OpenStreetMap contributors (ODbL).",
+  "credits.aircraft": "Aircraft: adsb.fi (personal, non-commercial use), backed up by adsb.lol.",
+  "credits.atis": "ATIS: atis.info. Runways and lights: FAA NASR. METAR: aviationweather.gov.",
+  "credits.acars": "ACARS: Airframes.io, only when you tap “View ACARS” on an aircraft card.",
+  "credits.simulated": "The train, cars, trucks and mobile lounges are simulated.",
+  "credits.fan":
+    "Inspired by Tiny SFO. A fan project, not affiliated with IAD, DCA, MWAA or any of the sources.",
+};
+
+export const DICTS: Record<Lang, Dict> = { es: DICT_ES, en: DICT_EN };
+
+// Locale de Intl por idioma. El ingles usa en-GB para mantener el
+// reloj de 24 h y el orden de fecha que la app ya mostraba en es.
+export function intlLocale(lang: Lang): string {
+  return lang === "en" ? "en-GB" : "es-ES";
+}
+
+// ---------- Persistencia (mismo patron defensivo que prefs.ts) ----------
+
+function defaultStorage(): StorageLike | null {
+  try {
+    return (globalThis as { localStorage?: StorageLike }).localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadLang(storage: StorageLike | null = defaultStorage()): Lang {
+  try {
+    return storage?.getItem(LANG_KEY) === "en" ? "en" : "es";
+  } catch {
+    return "es";
+  }
+}
+
+export function saveLang(lang: Lang, storage: StorageLike | null = defaultStorage()): void {
+  try {
+    storage?.setItem(LANG_KEY, lang);
+  } catch {
+    // sin persistencia no pasa nada
+  }
+}
+
+// ---------- Estado activo con suscripcion (para React) ----------
+
+let currentLang: Lang = loadLang();
+const listeners = new Set<() => void>();
+
+export function getLang(): Lang {
+  return currentLang;
+}
+
+export function setLang(lang: Lang): void {
+  if (lang === currentLang) return;
+  currentLang = lang;
+  saveLang(lang);
+  for (const fn of listeners) fn();
+}
+
+export function subscribeLang(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+// Traduce una clave en el idioma dado (o el activo). Los parametros
+// solo aplican a las entradas funcion; en las entradas string se
+// ignoran.
+export function translate(
+  lang: Lang,
+  key: string,
+  params?: Record<string, string | number>
+): string {
+  const v = DICTS[lang][key] ?? DICT_ES[key];
+  if (v === undefined) return key;
+  return typeof v === "function" ? v(params ?? {}) : v;
+}
+
+export function t(key: string, params?: Record<string, string | number>): string {
+  return translate(currentLang, key, params);
+}

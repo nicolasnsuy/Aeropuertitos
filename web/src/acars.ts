@@ -3,6 +3,9 @@
 // 5 min) y solo va a Airframes.io cuando el usuario toca el boton:
 // aca no se pide nada automaticamente, este modulo solo describe la
 // respuesta de GET /api/acars/:icao y como se muestra.
+// Fase 37: los textos salen del diccionario i18n (los estados ya
+// viajaban como codigos estables desde el server: ver AcarsState).
+import { getLang, translate, type Lang } from "./i18n";
 
 export interface AcarsMessage {
   id: string | number | null;
@@ -79,8 +82,8 @@ export function acarsUrl(icao: string, callsign: string | null, tail: string | n
 
 // Hora del mensaje tal como vino (ISO en UTC) a "HH:MM:SS UTC";
 // si no parsea, se muestra el string crudo.
-export function formatAcarsTime(iso: string | null): string {
-  if (!iso) return "sin hora";
+export function formatAcarsTime(iso: string | null, lang: Lang = getLang()): string {
+  if (!iso) return translate(lang, "acars.noTime");
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   const p = (n: number) => String(n).padStart(2, "0");
@@ -99,31 +102,36 @@ export function acarsRaw(m: AcarsMessage): string | null {
   return null;
 }
 
-// Frase honesta para cada estado sin mensajes que mostrar.
-export function acarsStateText(r: AcarsResponse): string | null {
+// Frase honesta para cada estado sin mensajes que mostrar. El
+// estado viaja como codigo estable desde el server (AcarsState) y
+// la frase se resuelve aca, en el idioma activo (Fase 37).
+export function acarsStateText(r: AcarsResponse, lang: Lang = getLang()): string | null {
   switch (r.state) {
     case "sin-configurar":
-      return "Falta configurar AIRFRAMES_API_KEY en el servidor.";
+      return translate(lang, "acars.state.sinConfigurar");
     case "no-encontrado":
-      return "Sin mensajes ACARS en la cobertura para este vuelo.";
+      return translate(lang, "acars.state.noMessages");
     case "presupuesto":
-      return "Presupuesto diario de Airframes alcanzado por hoy.";
+      return translate(lang, "acars.state.budget");
     case "limitado":
       return r.retryAfterSec
-        ? `Airframes está limitando los pedidos. Probá de nuevo en ${r.retryAfterSec} s.`
-        : "Airframes está limitando los pedidos. Probá de nuevo en un rato.";
+        ? translate(lang, "acars.state.limitedRetry", { n: r.retryAfterSec })
+        : translate(lang, "acars.state.limited");
     case "error":
-      return "No se pudo consultar Airframes.";
+      return translate(lang, "acars.state.error");
     case "ok":
       return r.messages.length === 0
-        ? "Sin mensajes ACARS en la cobertura para este vuelo."
+        ? translate(lang, "acars.state.noMessages")
         : null;
     default:
       return null;
   }
 }
 
-export function acarsUsageText(r: AcarsResponse): string {
-  const base = `Airframes hoy: ${r.usage.today}/${r.usage.dailyLimit}`;
-  return r.source === "local" ? `${base} · datos del servidor local` : base;
+export function acarsUsageText(r: AcarsResponse, lang: Lang = getLang()): string {
+  const base = translate(lang, "acars.usage", {
+    today: r.usage.today,
+    limit: r.usage.dailyLimit,
+  });
+  return r.source === "local" ? `${base} · ${translate(lang, "acars.usageLocal")}` : base;
 }

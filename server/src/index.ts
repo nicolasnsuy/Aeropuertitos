@@ -85,15 +85,18 @@ app.get("/api/airports", async () => AIRPORTS);
 
 // Fase 33: mensajes ACARS del avion seleccionado.
 // GET /api/acars/:icao?callsign=UAL123&tail=N123UA
+// Fase 37: los `error` de toda la API son codigos estables en
+// kebab-case, no prosa en espanol: el cliente traduce lo que
+// muestra y ningun consumidor depende del idioma del server.
 app.get("/api/acars/:icao", async (req, reply) => {
   const { icao } = req.params as { icao: string };
   const cfg = getAirport(icao);
-  if (!cfg) return reply.code(404).send({ error: "Aeropuerto no configurado" });
+  if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
   const q = req.query as { callsign?: string; tail?: string };
   const callsign = (q.callsign ?? "").trim();
   const tail = (q.tail ?? "").trim();
   if (!callsign && !tail) {
-    return reply.code(400).send({ error: "Falta callsign o tail para buscar ACARS" });
+    return reply.code(400).send({ error: "sin-identificador" });
   }
   return airframes.getAcars({ callsign: callsign || null, tail: tail || null });
 });
@@ -106,9 +109,9 @@ app.get("/api/health", async () => healthSnapshot());
 app.get("/api/geometry/:icao", async (req, reply) => {
   const { icao } = req.params as { icao: string };
   const cfg = getAirport(icao);
-  if (!cfg) return reply.code(404).send({ error: "Aeropuerto no configurado" });
+  if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
   const file = path.join(geometryDir, `${cfg.icao}.json`);
-  if (!existsSync(file)) return reply.code(404).send({ error: "Geometria no generada" });
+  if (!existsSync(file)) return reply.code(404).send({ error: "geometria-no-generada" });
   const raw = await readFile(file, "utf8");
   reply.type("application/json").send(raw);
 });
@@ -116,7 +119,7 @@ app.get("/api/geometry/:icao", async (req, reply) => {
 app.get("/api/live/:icao", async (req, reply) => {
   const { icao } = req.params as { icao: string };
   const cfg = getAirport(icao);
-  if (!cfg) return reply.code(404).send({ error: "Aeropuerto no configurado" });
+  if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
   const p = pollers.get(cfg.icao)!;
   const q = req.query as { focus?: string };
   if (q.focus === "1") {
@@ -216,18 +219,18 @@ app.get("/api/live/:icao", async (req, reply) => {
 app.get("/api/taxi-route/:icao", async (req, reply) => {
   const { icao } = req.params as { icao: string };
   const cfg = getAirport(icao);
-  if (!cfg) return reply.code(404).send({ error: "Aeropuerto no configurado" });
+  if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
   const q = req.query as { fromLat?: string; fromLon?: string; to?: string; heading?: string };
   const fromLat = Number(q.fromLat);
   const fromLon = Number(q.fromLon);
   if (!Number.isFinite(fromLat) || !Number.isFinite(fromLon)) {
-    return reply.code(400).send({ error: "Faltan fromLat/fromLon validos" });
+    return reply.code(400).send({ error: "coordenadas-invalidas" });
   }
   const headingNum = q.heading != null && q.heading !== "" ? Number(q.heading) : null;
   const headingDeg = headingNum != null && Number.isFinite(headingNum) ? headingNum : null;
   const statik = await loadAirportStatic(geometryDir, cfg.icao);
   if (!statik.taxiGraph || !statik.taxiComponent) {
-    return reply.code(404).send({ error: "Grafo de taxiways no generado" });
+    return reply.code(404).send({ error: "grafo-no-generado" });
   }
   const from = project(fromLat, fromLon, cfg.lat, cfg.lon);
 
@@ -292,11 +295,11 @@ app.get("/api/taxi-route/:icao", async (req, reply) => {
         target: { type: "dep", runway: bestCand.runway },
       };
     }
-    return reply.code(422).send({ error: "Sin ruta posible en el grafo" });
+    return reply.code(422).send({ error: "sin-ruta" });
   }
-  if (!target) return reply.code(422).send({ error: "Sin destino de arribo definido" });
+  if (!target) return reply.code(422).send({ error: "sin-destino" });
   const route = routeBetweenPoints(statik.taxiGraph, from, target, statik.taxiComponent, headingDeg);
-  if (!route) return reply.code(422).send({ error: "Sin ruta posible en el grafo" });
+  if (!route) return reply.code(422).send({ error: "sin-ruta" });
   return { points: route.points, lengthM: route.lengthM, target: targetDesc };
 });
 

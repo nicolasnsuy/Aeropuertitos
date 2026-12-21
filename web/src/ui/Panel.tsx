@@ -11,6 +11,8 @@ import {
 } from "../acars";
 import { formatLatLon, parseAcarsMessage, summarizeAcarsFlight } from "../acarsParse";
 import { collectionCards } from "../collectionInk";
+import { intlLocale, setLang, translate } from "../i18n";
+import { useLang } from "../useLang";
 import type { CollectionState } from "../collection";
 import type { GlBridge } from "../gl/renderer";
 import { resolveLivery } from "../liveries";
@@ -65,6 +67,8 @@ const Row = ({ k, children }: { k: string; children: ReactNode }) => (
 export default function Panel(p: PanelProps) {
   const [page, setPage] = useState<Page>("inicio");
   const [query, setQuery] = useState("");
+  const lang = useLang();
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const { sel } = p;
   const hasSel = sel !== null;
 
@@ -82,7 +86,7 @@ export default function Panel(p: PanelProps) {
   const inner = (title: string, back: () => void, body: ReactNode) => (
     <>
       <div className="p-head">
-        <button className="p-icon" onClick={back} aria-label="Volver">←</button>
+        <button className="p-icon" onClick={back} aria-label={tr("common.back")}>←</button>
         <h1>{title}</h1>
       </div>
       <div className="p-body">{body}</div>
@@ -93,11 +97,11 @@ export default function Panel(p: PanelProps) {
   if (sel) {
     content = inner(sel.title, p.onClear, <AircraftPage {...p} sel={sel} />);
   } else if (open && page === "coleccion") {
-    content = inner("Colección", () => setPage("inicio"), <CollectionPage {...p} />);
+    content = inner(tr("nav.collection"), () => setPage("inicio"), <CollectionPage {...p} />);
   } else if (open && page === "creditos") {
-    content = inner("Créditos", () => setPage("inicio"), <Credits />);
+    content = inner(tr("nav.credits"), () => setPage("inicio"), <Credits />);
   } else if (open && page === "detalle") {
-    content = inner("Detalle del aeropuerto", () => setPage("inicio"), <DetailPage {...p} />);
+    content = inner(tr("nav.detail"), () => setPage("inicio"), <DetailPage {...p} />);
   } else {
     content = (
       <>
@@ -106,11 +110,11 @@ export default function Panel(p: PanelProps) {
           <button
             className="p-icon"
             onClick={() => p.onCollapsed(!p.collapsed)}
-            aria-label={p.collapsed ? "Mostrar menú (M)" : "Ocultar menú (M)"}
+            aria-label={p.collapsed ? tr("menu.show") : tr("menu.hide")}
             aria-expanded={!p.collapsed}
           >{p.collapsed ? "☰" : "–"}</button>
         </div>
-        <div className="p-scenes" role="group" aria-label="Aeropuerto">
+        <div className="p-scenes" role="group" aria-label={tr("panel.airport")}>
           {[...p.airports.map((a) => [a.icao, a.iata]), [p.regional, "Regional"]].map(([id, label]) => (
             <button key={id} aria-pressed={p.scene === id} onClick={() => p.onScene(id)}>{label}</button>
           ))}
@@ -118,7 +122,7 @@ export default function Panel(p: PanelProps) {
         {open && (
           <div className="p-body">
             <input
-              type="text" placeholder="Buscar vuelo, matrícula o tipo" aria-label="Buscar avión"
+              type="text" placeholder={tr("search.placeholder")} aria-label={tr("search.aria")}
               value={query} onChange={(e) => setQuery(e.target.value)}
             />
             {query.trim().length >= 2 ? (
@@ -129,22 +133,30 @@ export default function Panel(p: PanelProps) {
                     <span>{[a.type, a.reg].filter(Boolean).join(" · ")}</span>
                   </button>
                 ))}
-                {hits.length === 0 && <p>Ningún avión coincide.</p>}
+                {hits.length === 0 && <p>{tr("search.noMatch")}</p>}
               </div>
             ) : (
               <p>
-                Los aviones de Dulles y Reagan National, en miniatura. Tocá uno para ver su ficha.{" "}
+                {tr("home.intro")}{" "}
                 {p.delaySec === null
-                  ? "En tiempo real."
-                  : p.delaySec > 0 ? `Se ve lo que pasó hace ${p.delaySec} s.` : "Cargando el tráfico."}
+                  ? tr("home.realtime")
+                  : p.delaySec > 0 ? tr("home.delayed", { n: p.delaySec }) : tr("home.loadingTraffic")}
               </p>
             )}
             <nav>
-              <button onClick={() => setPage("coleccion")}>Colección<i>›</i></button>
-              <button onClick={p.onTv}>Modo TV<i>›</i></button>
-              <button onClick={() => setPage("creditos")}>Créditos<i>›</i></button>
-              <button onClick={() => setPage("detalle")}>Detalle del aeropuerto<i>›</i></button>
+              <button onClick={() => setPage("coleccion")}>{tr("nav.collection")}<i>›</i></button>
+              <button onClick={p.onTv}>{tr("nav.tv")}<i>›</i></button>
+              <button onClick={() => setPage("creditos")}>{tr("nav.credits")}<i>›</i></button>
+              <button onClick={() => setPage("detalle")}>{tr("nav.detail")}<i>›</i></button>
             </nav>
+            <h2>{tr("settings.language")}</h2>
+            <div className="p-scenes" role="group" aria-label={tr("settings.language")}>
+              {(["es", "en"] as const).map((l) => (
+                <button key={l} aria-pressed={lang === l} onClick={() => setLang(l)}>
+                  {l === "es" ? "Español" : "English"}
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </>
@@ -155,6 +167,8 @@ export default function Panel(p: PanelProps) {
 }
 
 function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, airports, scene, regional, aircraft }: PanelProps & { sel: SelectedInfo }) {
+  const lang = useLang();
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const a = aircraft.find((x) => x.hex === sel.hex);
   const livery = resolveLivery(a?.callsign, sel.reg);
   const age = sel.year ? new Date().getFullYear() - sel.year : null;
@@ -167,20 +181,20 @@ function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, airports, scene, 
         />
       </div>
       <p className="p-airline">
-        {sel.airlineName ?? sel.liveryAirline ?? "Sin aerolínea"}
+        {sel.airlineName ?? sel.liveryAirline ?? tr("card.noAirline")}
         {sel.liverySpecial ? ` · ★ ${sel.liveryName}` : ""}
       </p>
-      <Row k="Tipo">{sel.typeDesc ?? sel.type ?? "?"}</Row>
-      <Row k="Matrícula">{sel.reg ?? "?"}</Row>
-      {age !== null && <Row k="Edad">{age <= 0 ? "nuevo" : `${age} ${age === 1 ? "año" : "años"}`} ({sel.year})</Row>}
-      {scene === regional && <Row k="Aeropuerto">{airports.find((x) => x.icao === sel.srcIcao)?.iata ?? sel.srcIcao}</Row>}
+      <Row k={tr("card.type")}>{sel.typeDesc ?? sel.type ?? "?"}</Row>
+      <Row k={tr("card.reg")}>{sel.reg ?? "?"}</Row>
+      {age !== null && <Row k={tr("card.age")}>{age <= 0 ? tr("card.new") : `${age} ${age === 1 ? tr("card.yearOne") : tr("card.yearMany")}`} ({sel.year})</Row>}
+      {scene === regional && <Row k={tr("card.airport")}>{airports.find((x) => x.icao === sel.srcIcao)?.iata ?? sel.srcIcao}</Row>}
       {sel.ground
-        ? <Row k="Puesto">{sel.stand ?? "en rodaje"}</Row>
-        : <Row k="Altitud">{sel.altFt != null ? `${sel.altFt.toLocaleString("es")} ft` : "?"}</Row>}
-      {sel.lastHeardSec == null && <Row k="Velocidad">{sel.speedKt != null ? `${sel.speedKt} kt` : "?"}</Row>}
-      <Row k="Última señal">{sel.lastHeardSec != null ? fmtAge(sel.lastHeardSec) : "en vivo"}</Row>
+        ? <Row k={tr("card.stand")}>{sel.stand ?? tr("card.taxiing")}</Row>
+        : <Row k={tr("card.altitude")}>{sel.altFt != null ? `${sel.altFt.toLocaleString(intlLocale(lang))} ft` : "?"}</Row>}
+      {sel.lastHeardSec == null && <Row k={tr("card.speed")}>{sel.speedKt != null ? `${sel.speedKt} kt` : "?"}</Row>}
+      <Row k={tr("card.lastSignal")}>{sel.lastHeardSec != null ? fmtAge(sel.lastHeardSec) : tr("card.live")}</Row>
       <button className="p-main" aria-pressed={follow} onClick={() => onFollow(!follow)}>
-        {follow ? "Siguiendo" : "Seguir"}
+        {follow ? tr("card.following") : tr("card.follow")}
       </button>
       <AcarsSection icao={sel.srcIcao} callsign={a?.callsign ?? null} tail={sel.reg} hex={sel.hex} />
     </>
@@ -197,6 +211,8 @@ type AcarsUi =
   | { phase: "done"; data: AcarsResponse };
 
 function AcarsSection({ icao, callsign, tail, hex }: { icao: string; callsign: string | null; tail: string | null; hex: string }) {
+  const lang = useLang();
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const [ui, setUi] = useState<AcarsUi>({ phase: "idle" });
   const hexRef = useRef(hex);
   hexRef.current = hex;
@@ -219,9 +235,9 @@ function AcarsSection({ icao, callsign, tail, hex }: { icao: string; callsign: s
     <>
       <h2>ACARS</h2>
       {ui.phase === "done" && <AcarsResult data={ui.data} />}
-      {ui.phase === "error" && <p>No se pudo consultar el servidor.</p>}
+      {ui.phase === "error" && <p>{tr("acars.serverError")}</p>}
       <button className="p-main" disabled={ui.phase === "loading"} onClick={load}>
-        {ui.phase === "loading" ? "Buscando…" : ui.phase === "done" ? "Actualizar ACARS" : "Ver ACARS"}
+        {ui.phase === "loading" ? tr("acars.searching") : ui.phase === "done" ? tr("acars.refresh") : tr("acars.view")}
       </button>
     </>
   );
@@ -230,7 +246,8 @@ function AcarsSection({ icao, callsign, tail, hex }: { icao: string; callsign: s
 // Fase 34: cada mensaje se muestra parseado (acarsParse.ts, puro y
 // local): chip de etiqueta con su nombre legible, campos con nombre
 // y resumen; el cuerpo crudo queda detras de «ver crudo».
-function acarsMetaBits(m: AcarsMessage): string[] {
+function acarsMetaBits(m: AcarsMessage, lang: "es" | "en"): string[] {
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const bits: string[] = [];
   const link =
     m.sourceType === "vdl"
@@ -244,14 +261,14 @@ function acarsMetaBits(m: AcarsMessage): string[] {
             : null;
   if (link) bits.push(link);
   if (typeof m.frequency === "number") bits.push(`${m.frequency} MHz`);
-  if (m.linkDirection === "downlink") bits.push("↓ del avión");
-  if (m.linkDirection === "uplink") bits.push("↑ al avión");
+  if (m.linkDirection === "downlink") bits.push(tr("acars.meta.fromAircraft"));
+  if (m.linkDirection === "uplink") bits.push(tr("acars.meta.toAircraft"));
   const ground = m.linkDirection === "downlink" ? m.toHex : m.linkDirection === "uplink" ? m.fromHex : null;
-  if (ground) bits.push(`est. ${ground}`);
+  if (ground) bits.push(tr("acars.meta.station", { v: ground }));
   if (m.station) bits.push(m.station);
-  if (m.blockId) bits.push(`bloque ${m.blockId}`);
-  if (m.messageNumber) bits.push(`nº ${m.messageNumber}`);
-  if (typeof m.error === "number" && m.error > 0) bits.push(`error ${m.error}`);
+  if (m.blockId) bits.push(tr("acars.meta.block", { v: m.blockId }));
+  if (m.messageNumber) bits.push(tr("acars.meta.number", { v: m.messageNumber }));
+  if (typeof m.error === "number" && m.error > 0) bits.push(tr("acars.meta.error", { v: m.error }));
   return bits;
 }
 
@@ -262,16 +279,20 @@ function acarsMetaBits(m: AcarsMessage): string[] {
 // respuesta en el estado, asi que la comparacion por identidad basta;
 // el parseo ademas tiene cache por identidad en acarsParse.ts.
 const AcarsMsg = memo(function AcarsMsg({ m }: { m: AcarsMessage }) {
-  const parsed = parseAcarsMessage(m);
+  // Fase 37: el idioma entra por hook (la suscripcion fuerza el
+  // re-render al cambiar) y el parseo se pide en ese idioma: la
+  // cache del parser es por idioma, nunca sirve el parseo anterior.
+  const lang = useLang();
+  const parsed = parseAcarsMessage(m, lang);
   const raw = (m.text ?? "").trim();
   const showRaw = raw !== "" && raw !== (parsed.summary ?? "").trim();
   return (
     <li className="p-acars-msg">
       <div className="p-acars-meta">
-        <span>{formatAcarsTime(m.timestamp)}</span>
+        <span>{formatAcarsTime(m.timestamp, lang)}</span>
         {m.label && <b className="p-acars-chip">{m.label}</b>}
         <span>{parsed.kindName}</span>
-        {acarsMetaBits(m).map((b) => (
+        {acarsMetaBits(m, lang).map((b) => (
           <span key={b}>{b}</span>
         ))}
       </div>
@@ -289,7 +310,7 @@ const AcarsMsg = memo(function AcarsMsg({ m }: { m: AcarsMessage }) {
       {parsed.summary && <p className="p-acars-text">{parsed.summary}</p>}
       {showRaw && (
         <details className="p-acars-details">
-          <summary>ver crudo</summary>
+          <summary>{translate(lang, "acars.viewRaw")}</summary>
           <p className="p-acars-raw">{raw}</p>
         </details>
       )}
@@ -298,8 +319,10 @@ const AcarsMsg = memo(function AcarsMsg({ m }: { m: AcarsMessage }) {
 });
 
 const AcarsResult = memo(function AcarsResult({ data }: { data: AcarsResponse }) {
-  const note = acarsStateText(data);
-  const flight = useMemo(() => summarizeAcarsFlight(data.messages), [data.messages]);
+  const lang = useLang();
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
+  const note = acarsStateText(data, lang);
+  const flight = useMemo(() => summarizeAcarsFlight(data.messages, lang), [data.messages, lang]);
   const oooiParts = flight?.oooi
     ? (["OUT", "OFF", "ON", "IN"] as const)
         .map((k) => {
@@ -314,14 +337,14 @@ const AcarsResult = memo(function AcarsResult({ data }: { data: AcarsResponse })
       {flight && data.messages.length > 1 && (
         <div className="p-acars-sum">
           <p>
-            {flight.total} mensajes: {flight.byKind.map((k) => `${k.count} ${k.name}`).join(" · ")}
+            {tr("acars.messages", { n: flight.total })}: {flight.byKind.map((k) => `${k.count} ${k.name}`).join(" · ")}
           </p>
           {oooiParts.length > 0 && <p>OOOI: {oooiParts.join(" · ")}</p>}
           {flight.lastPosition && (
             <p>
-              Última posición: {formatLatLon(flight.lastPosition)}
+              {tr("acars.lastPosition")}: {formatLatLon(flight.lastPosition)}
               {flight.lastPosition.altFt !== null ? ` · ${flight.lastPosition.altFt} ft` : ""} ·{" "}
-              {formatAcarsTime(flight.lastPosition.at)}
+              {formatAcarsTime(flight.lastPosition.at, lang)}
             </p>
           )}
         </div>
@@ -333,19 +356,21 @@ const AcarsResult = memo(function AcarsResult({ data }: { data: AcarsResponse })
           ))}
         </ul>
       )}
-      <p className="p-acars-note">{acarsUsageText(data)}</p>
+      <p className="p-acars-note">{acarsUsageText(data, lang)}</p>
     </>
   );
 });
 
 function CollectionPage({ bridge, collection, onResetCollection }: PanelProps) {
+  const lang = useLang();
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const cards = useMemo(() => collectionCards(collection), [collection]);
   const seen = cards.filter((c) => c.seen).length;
   return (
     <>
       <p>
-        {seen === 0 ? "Todavía no viste ninguno." : `${seen} ${seen === 1 ? "avión distinto visto" : "aviones distintos vistos"}.`}
-        {" "}Cada aerolínea y tipo cuenta aparte, cuando el avión se ve de cerca en el mapa.
+        {seen === 0 ? tr("collection.none") : `${tr(seen === 1 ? "collection.seenOne" : "collection.seenMany", { n: seen })}.`}
+        {" "}{tr("collection.explainer")}
       </p>
       <div className="p-grid">
         {cards.map((c) => {
@@ -353,12 +378,17 @@ function CollectionPage({ bridge, collection, onResetCollection }: PanelProps) {
           return (
             <figure
               key={c.id} className={c.seen ? "seen" : ""}
-              title={e ? `Visto ${e.count} ${e.count === 1 ? "vez" : "veces"}. Primera: ${new Date(e.firstSeenAt).toLocaleDateString("es")}${e.lastReg ? `. Última: ${e.lastReg}` : ""}` : "Sin ver todavía"}
+              title={e ? tr("collection.seenTitle", {
+                count: e.count,
+                times: tr(e.count === 1 ? "collection.timesOne" : "collection.timesMany"),
+                date: new Date(e.firstSeenAt).toLocaleDateString(intlLocale(lang)),
+                last: e.lastReg ?? "",
+              }) : tr("collection.notSeen")}
             >
               <Preview bridge={bridge} livery={c.livery} type={c.type} reg={c.livery.reg} category={null} spin={false} w={108} h={66} />
               <figcaption>
                 <b>{c.livery.special ? `★ ${c.livery.name}` : c.livery.airline}</b>
-                <span>{c.typeKnown ? c.type : "tipo sin registrar"}</span>
+                <span>{c.typeKnown ? c.type : tr("collection.typeUnknown")}</span>
               </figcaption>
             </figure>
           );
@@ -367,14 +397,16 @@ function CollectionPage({ bridge, collection, onResetCollection }: PanelProps) {
       {seen > 0 && (
         <button
           className="p-main"
-          onClick={() => { if (window.confirm("¿Reiniciar la colección? Se borra todo lo visto.")) onResetCollection(); }}
-        >Reiniciar la colección</button>
+          onClick={() => { if (window.confirm(tr("collection.resetConfirm"))) onResetCollection(); }}
+        >{tr("collection.reset")}</button>
       )}
     </>
   );
 }
 
 function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, onFocus, airports, fmtAge, light, onLight }: PanelProps) {
+  const lang = useLang();
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const air = live?.aircraft.filter((a) => !a.ground).length ?? 0;
   const ground = (live?.aircraft.length ?? 0) - air;
   const cfg = airports.find((a) => a.icao === focus);
@@ -382,7 +414,7 @@ function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, on
   return (
     <>
       {scene === regional ? (
-        <div className="p-scenes" role="group" aria-label="Aeropuerto del detalle">
+        <div className="p-scenes" role="group" aria-label={tr("detail.airportGroup")}>
           {regionalIcaos.map((icao) => (
             <button key={icao} aria-pressed={focus === icao} onClick={() => onFocus(icao)}>
               {airports.find((a) => a.icao === icao)?.iata ?? icao}
@@ -390,44 +422,48 @@ function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, on
           ))}
         </div>
       ) : <p>{cfg?.name}</p>}
-      {localTime && <Row k="Hora local">{localTime}</Row>}
-      <Row k="Aterrizan">{live?.atis?.landing.join(", ") || "sin datos"}</Row>
-      <Row k="Despegan">{live?.atis?.departing.join(", ") || "sin datos"}</Row>
-      <Row k="En el aire">{air}</Row>
-      <Row k="En tierra">{ground}</Row>
-      <Row k="Puestos ocupados">{live?.stands ? `${live.stands.occupied} de ${live.stands.total}` : "sin datos"}</Row>
-      <h2>Tiempo</h2>
+      {localTime && <Row k={tr("detail.localTime")}>{localTime}</Row>}
+      <Row k={tr("detail.landing")}>{live?.atis?.landing.join(", ") || tr("common.noData")}</Row>
+      <Row k={tr("detail.departing")}>{live?.atis?.departing.join(", ") || tr("common.noData")}</Row>
+      <Row k={tr("detail.airborne")}>{air}</Row>
+      <Row k={tr("detail.ground")}>{ground}</Row>
+      <Row k={tr("detail.stands")}>{live?.stands ? tr("detail.standsValue", { occupied: live.stands.occupied, total: live.stands.total }) : tr("common.noData")}</Row>
+      <h2>{tr("detail.weather")}</h2>
       {m ? (
         <>
-          <Row k="Viento">{m.windDir ?? "VRB"}° a {m.windKt ?? "?"} kt{m.gustKt ? `, ráfagas ${m.gustKt}` : ""}</Row>
-          <Row k="Visibilidad">{m.visibility ?? "?"} SM</Row>
-          <Row k="Temperatura">{m.tempC ?? "?"} °C</Row>
-          <Row k="Categoría">{m.flightCategory ?? "?"}</Row>
+          <Row k={tr("detail.wind")}>{tr("detail.windValue", { dir: m.windDir ?? "VRB", kt: m.windKt ?? "?", gust: m.gustKt ?? "" })}</Row>
+          <Row k={tr("detail.visibility")}>{m.visibility ?? "?"} SM</Row>
+          <Row k={tr("detail.temperature")}>{m.tempC ?? "?"} °C</Row>
+          <Row k={tr("detail.category")}>{m.flightCategory ?? "?"}</Row>
         </>
-      ) : <p>Sin METAR todavía.</p>}
+      ) : <p>{tr("detail.noMetar")}</p>}
       <h2>ATIS {live?.atis?.code ?? ""}</h2>
-      <p className="p-atis">{live?.atis?.text ?? "Sin ATIS todavía."}</p>
-      <h2>Luz</h2>
-      <div className="p-scenes" role="group" aria-label="Luz del mapa">
-        {([["auto", "Automática"], ["dia", "Día"], ["noche", "Noche"]] as [LightMode, string][]).map(([id, label]) => (
-          <button key={id} aria-pressed={light === id} onClick={() => onLight(id)}>{label}</button>
+      <p className="p-atis">{live?.atis?.text ?? tr("detail.noAtis")}</p>
+      <h2>{tr("detail.light")}</h2>
+      <div className="p-scenes" role="group" aria-label={tr("detail.lightGroup")}>
+        {([["auto", "light.auto"], ["dia", "light.day"], ["noche", "light.night"]] as [LightMode, string][]).map(([id, key]) => (
+          <button key={id} aria-pressed={light === id} onClick={() => onLight(id)}>{tr(key)}</button>
         ))}
       </div>
-      <h2>Fuentes</h2>
+      <h2>{tr("detail.sources")}</h2>
       {live && Object.entries(live.feeds).map(([name, f]) => (
-        <Row key={name} k={name}>{f.ok ? fmtAge(f.ageSec) : "con error"}</Row>
+        <Row key={name} k={name}>{f.ok ? fmtAge(f.ageSec) : tr("detail.feedError")}</Row>
       ))}
     </>
   );
 }
 
-const Credits = () => (
-  <>
-    <p>Mapa: © OpenStreetMap contributors (ODbL).</p>
-    <p>Aviones: adsb.fi (uso personal, no comercial), con respaldo de adsb.lol.</p>
-    <p>ATIS: atis.info. Pistas y luces: FAA NASR. METAR: aviationweather.gov.</p>
-    <p>ACARS: Airframes.io, solo cuando tocás «Ver ACARS» en la ficha de un avión.</p>
-    <p>El tren, los autos, los camiones y los mobile lounges son simulados.</p>
-    <p>Inspirado en Tiny SFO. Proyecto de fan, sin afiliación con IAD, DCA, MWAA ni ninguna de las fuentes.</p>
-  </>
-);
+const Credits = () => {
+  const lang = useLang();
+  const tr = (k: string) => translate(lang, k);
+  return (
+    <>
+      <p>{tr("credits.map")}</p>
+      <p>{tr("credits.aircraft")}</p>
+      <p>{tr("credits.atis")}</p>
+      <p>{tr("credits.acars")}</p>
+      <p>{tr("credits.simulated")}</p>
+      <p>{tr("credits.fan")}</p>
+    </>
+  );
+};

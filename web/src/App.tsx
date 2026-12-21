@@ -60,7 +60,7 @@ import {
   groundGeometryFor,
   onPavement,
 } from "./standMatch";
-import { TIER_LABEL, TIER_PARAMS, type QualityTier, type TierParams, type TimeMode } from "./quality";
+import { TIER_PARAMS, type QualityTier, type TierParams, type TimeMode } from "./quality";
 import {
   collectDeviceSignals,
   effectiveTierParams,
@@ -80,6 +80,8 @@ import {
   toggleMenuHidden,
   MOBILE_BREAKPOINT_PX,
 } from "./prefs";
+import { getLang, intlLocale, t, translate } from "./i18n";
+import { useLang } from "./useLang";
 import { deriveMissingAprons } from "./derivedAprons";
 import { DOUBLE_TAP_ZOOM_FACTOR, GestureTracker, clampScale } from "./gestures";
 import { DEFAULT_ORBIT, panDeltaOrbit, zoomAtPointOrbit } from "./gl/cameraOrbit";
@@ -150,34 +152,45 @@ function isNightAtAirport(cfg: AirportConfig, now = new Date()): boolean {
 }
 
 function fmtAge(sec: number | null | undefined): string {
-  if (sec == null) return "sin datos";
-  if (sec < 5) return "ahora";
-  if (sec < 90) return `hace ${sec} s`;
-  if (sec < 5400) return `hace ${Math.round(sec / 60)} min`;
-  return `hace ${Math.round(sec / 3600)} h`;
+  if (sec == null) return t("common.noData");
+  if (sec < 5) return t("age.now");
+  if (sec < 90) return t("age.secAgo", { n: sec });
+  if (sec < 5400) return t("age.minAgo", { n: Math.round(sec / 60) });
+  return t("age.hourAgo", { n: Math.round(sec / 3600) });
 }
 
 // Fase 35: el formateador se construye una vez por zona horaria (la
 // funcion se llama en cada render de App y construir un
 // Intl.DateTimeFormat es de lo mas caro de la Intl API).
+// Fase 37: la clave de la cache suma el idioma (el locale de Intl
+// sale del idioma activo) para no servir formatos del otro idioma.
 const timeFormatters = new Map<string, Intl.DateTimeFormat | null>();
 
 function localTime(cfg: AirportConfig): string {
-  let fmt = timeFormatters.get(cfg.timezone);
+  const lang = getLang();
+  const cacheKey = `${lang}|${cfg.timezone}`;
+  let fmt = timeFormatters.get(cacheKey);
   if (fmt === undefined) {
     try {
-      fmt = new Intl.DateTimeFormat("es-ES", {
+      fmt = new Intl.DateTimeFormat(intlLocale(lang), {
         timeZone: cfg.timezone, hour: "2-digit", minute: "2-digit", hour12: false,
       });
     } catch {
       fmt = null;
     }
-    timeFormatters.set(cfg.timezone, fmt);
+    timeFormatters.set(cacheKey, fmt);
   }
   return fmt ? fmt.format(new Date()) : "";
 }
 
 export default function App() {
+  // Fase 37: idioma activo de la interfaz; la suscripcion hace que
+  // los textos propios de App se re-rendericen al cambiar, y el
+  // efecto mantiene <html lang> en el idioma elegido.
+  const lang = useLang();
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
   const [tvMode, setTvMode] = useState(() => new URLSearchParams(location.search).get("tv") === "1");
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [airports, setAirports] = useState<AirportConfig[]>([]);
@@ -1898,13 +1911,13 @@ export default function App() {
       )}
       {glStatus === "failed" && (
         <div className="gl-failed" role="alert">
-          <b>No se puede mostrar el mapa</b>
-          <p>Este navegador no tiene WebGL o dejó de responder. Recarga la página; si sigue igual, activa la aceleración por hardware o prueba con otro navegador.</p>
-          <button onClick={() => location.reload()}>Recargar</button>
+          <b>{translate(lang, "gl.failedTitle")}</b>
+          <p>{translate(lang, "gl.failedBody")}</p>
+          <button onClick={() => location.reload()}>{translate(lang, "gl.reload")}</button>
         </div>
       )}
       {tvMode && (
-        <div className="tv-exit" onClick={() => setTvMode(false)}><span>Esc o un toque para salir</span></div>
+        <div className="tv-exit" onClick={() => setTvMode(false)}><span>{translate(lang, "tv.exit")}</span></div>
       )}
       {!tvMode && glBridgeRef.current && (
         <Panel
@@ -1943,18 +1956,18 @@ export default function App() {
       )}
       {perfOverlay && perfStats && (
         <div className="perf-overlay" aria-hidden="true">
-          {perfStats.fps} fps · {perfStats.frameMs.toFixed(1)} ms · {TIER_LABEL[perfStats.tier]}
-          {perfStats.reliefLevel > 0 ? ` · alivio ${perfStats.reliefLevel}` : ""} · DPR {perfStats.dpr.toFixed(2)}
-          {perfStats.drawCalls !== null ? ` · ${perfStats.drawCalls} calls · ${(perfStats.triangles ?? 0).toLocaleString()} tris · ${perfStats.textures} tex · ${perfStats.geometries} geo` : " · 2D"}
-          {perfStats.lightPointsDrawn !== null ? ` · luces ${perfStats.lightPointsDrawn.toLocaleString()}` : ""}
-          {perfStats.aircraftUpdated !== null ? ` · aviones ${perfStats.aircraftUpdated}/${perfStats.aircraftTotal}` : ""}
-          {formatServerHealth(serverHealth) ? ` · servidor ${formatServerHealth(serverHealth)}` : ""}
+          {perfStats.fps} fps · {perfStats.frameMs.toFixed(1)} ms · {translate(lang, `tier.${perfStats.tier}`)}
+          {perfStats.reliefLevel > 0 ? ` · ${translate(lang, "perf.relief")} ${perfStats.reliefLevel}` : ""} · DPR {perfStats.dpr.toFixed(2)}
+          {perfStats.drawCalls !== null ? ` · ${perfStats.drawCalls} calls · ${(perfStats.triangles ?? 0).toLocaleString(intlLocale(lang))} tris · ${perfStats.textures} tex · ${perfStats.geometries} geo` : " · 2D"}
+          {perfStats.lightPointsDrawn !== null ? ` · ${translate(lang, "perf.lights")} ${perfStats.lightPointsDrawn.toLocaleString(intlLocale(lang))}` : ""}
+          {perfStats.aircraftUpdated !== null ? ` · ${translate(lang, "perf.aircraft")} ${perfStats.aircraftUpdated}/${perfStats.aircraftTotal}` : ""}
+          {formatServerHealth(serverHealth) ? ` · ${translate(lang, "perf.server")} ${formatServerHealth(serverHealth)}` : ""}
         </div>
       )}
       {!tvMode && (
-        <div className="zoom-btns" role="group" aria-label="Zoom del mapa">
-          <button onClick={() => zoomStep(1.35)} aria-label="Acercar">+</button>
-          <button onClick={() => zoomStep(1 / 1.35)} aria-label="Alejar">−</button>
+        <div className="zoom-btns" role="group" aria-label={translate(lang, "zoom.group")}>
+          <button onClick={() => zoomStep(1.35)} aria-label={translate(lang, "zoom.in")}>+</button>
+          <button onClick={() => zoomStep(1 / 1.35)} aria-label={translate(lang, "zoom.out")}>−</button>
         </div>
       )}
     </>

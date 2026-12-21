@@ -11,6 +11,7 @@
 // punto y coma, codigos de sistema) se presentan con nombres
 // neutros ("codigo", "referencia") y se dice que son propietarios.
 import type { AcarsMessage } from "./acars";
+import { getLang, type Lang } from "./i18n";
 
 export type AcarsKind =
   | "enlace"
@@ -68,6 +69,30 @@ export const KIND_LABEL: Record<AcarsKind, { chip: string; conteo: string }> = {
   sistema: { chip: "Sistema", conteo: "de sistema" },
   desconocido: { chip: "Sin decodificar", conteo: "sin decodificar" },
 };
+
+// Fase 37: los mismos nombres en ingles (el conteo en ingles es el
+// sustantivo pelado: la frase la arma la UI como "N messages: ...").
+export const KIND_LABEL_EN: Record<AcarsKind, { chip: string; conteo: string }> = {
+  enlace: { chip: "Link", conteo: "link" },
+  oooi: { chip: "OOOI", conteo: "OOOI times" },
+  posicion: { chip: "Position", conteo: "position" },
+  meteo: { chip: "Weather", conteo: "weather" },
+  atis: { chip: "ATIS", conteo: "ATIS" },
+  motor: { chip: "Engine", conteo: "engine" },
+  mantenimiento: { chip: "Maintenance", conteo: "maintenance" },
+  cpdlc: { chip: "CPDLC", conteo: "CPDLC" },
+  carga: { chip: "Load", conteo: "load" },
+  "texto-libre": { chip: "Free text", conteo: "free text" },
+  fms: { chip: "FMS", conteo: "FMS/terminal" },
+  informe: { chip: "Report", conteo: "structured reports" },
+  cifrado: { chip: "Encrypted", conteo: "encrypted" },
+  sistema: { chip: "System", conteo: "system" },
+  desconocido: { chip: "Not decoded", conteo: "not decoded" },
+};
+
+export function kindLabels(kind: AcarsKind, lang: Lang): { chip: string; conteo: string } {
+  return lang === "en" ? KIND_LABEL_EN[kind] : KIND_LABEL[kind];
+}
 
 interface LabelInfo {
   kind: AcarsKind;
@@ -159,13 +184,94 @@ export const ACARS_LABELS: Record<string, LabelInfo> = {
   H1: { kind: "fms", name: "Mensaje de terminal / FMS" },
 };
 
+// Fase 37: el mismo diccionario en ingles. Mismas claves y mismos
+// kinds que ACARS_LABELS (el test de completitud lo verifica).
+export const ACARS_LABELS_EN: Record<string, LabelInfo> = {
+  _d: { kind: "enlace", name: "General response, no information" },
+  _j: { kind: "enlace", name: "No information to transmit" },
+  SQ: { kind: "enlace", name: "Ground station squitter" },
+  Q0: { kind: "enlace", name: "Link test" },
+  F3: { kind: "enlace", name: "Dedicated transceiver advisory" },
+  SA: { kind: "enlace", name: "Media advisory (link change)" },
+  Q1: { kind: "oooi", name: "Departure/arrival and ETA" },
+  Q2: { kind: "oooi", name: "ETA report" },
+  Q7: { kind: "oooi", name: "Delay message" },
+  QA: { kind: "oooi", name: "Off-block and fuel (OUT)" },
+  QB: { kind: "oooi", name: "Takeoff (OFF)" },
+  QC: { kind: "oooi", name: "Landing (ON)" },
+  QD: { kind: "oooi", name: "On-block and fuel (IN)" },
+  QE: { kind: "oooi", name: "OUT and fuel, with destination" },
+  QF: { kind: "oooi", name: "OFF, with destination" },
+  QG: { kind: "oooi", name: "OUT / return to gate" },
+  M1: { kind: "oooi", name: "IATA movement: departure" },
+  M2: { kind: "oooi", name: "IATA movement: arrival" },
+  M3: { kind: "oooi", name: "IATA movement: return to ramp" },
+  M4: { kind: "oooi", name: "IATA movement: flight return" },
+  "5Y": { kind: "oooi", name: "ETA revision" },
+  "5R": { kind: "posicion", name: "Position report (AEP)" },
+  "57": { kind: "posicion", name: "Position report (alternate AEP)" },
+  B5: { kind: "posicion", name: "Position report (on request)" },
+  "2S": { kind: "meteo", name: "Weather request" },
+  "2U": { kind: "meteo", name: "Weather" },
+  "41": { kind: "meteo", name: "Weather request (WXR)" },
+  "5U": { kind: "meteo", name: "Weather request (WXR)" },
+  H2: { kind: "meteo", name: "Meteorological report command" },
+  "5D": { kind: "atis", name: "ATIS request" },
+  A9: { kind: "atis", name: "ATIS information delivery" },
+  A0: { kind: "atis", name: "ATIS facilities notification (AFN)" },
+  B9: { kind: "atis", name: "Flight plan receipt / ATIS request" },
+  "7A": { kind: "motor", name: "Engine data (ENG)" },
+  A1: { kind: "cpdlc", name: "Oceanic clearance (CLX)" },
+  A2: { kind: "cpdlc", name: "Departure clearance (CLD)" },
+  A3: { kind: "cpdlc", name: "Departure clearance (delivery)" },
+  A4: { kind: "cpdlc", name: "Clearance acknowledgment (PDC)" },
+  A5: { kind: "cpdlc", name: "Position report request (RPR)" },
+  A6: { kind: "cpdlc", name: "ADS report request (RAR)" },
+  A7: { kind: "cpdlc", name: "Free text to the aircraft (FTU)" },
+  B1: { kind: "cpdlc", name: "Oceanic clearance request" },
+  B2: { kind: "cpdlc", name: "Oceanic repeat request" },
+  B3: { kind: "cpdlc", name: "Departure clearance request" },
+  B4: { kind: "cpdlc", name: "Departure clearance acknowledgment" },
+  B6: { kind: "cpdlc", name: "ADS report (response)" },
+  B7: { kind: "cpdlc", name: "Free text (response)" },
+  B8: { kind: "cpdlc", name: "Departure slot request" },
+  RA: { kind: "cpdlc", name: "Data transmit command (RPR)" },
+  "4M": { kind: "carga", name: "Load information" },
+  "51": { kind: "sistema", name: "GMT time response" },
+  "52": { kind: "sistema", name: "UTC time request (AGM)" },
+  "54": { kind: "sistema", name: "Voice contact request" },
+  "5P": { kind: "sistema", name: "Temporary ACARS suspension" },
+  "5Z": { kind: "sistema", name: "Airline-designated downlink (AGM)" },
+  Q3: { kind: "sistema", name: "Clock update" },
+  Q4: { kind: "sistema", name: "Voice circuit busy" },
+  Q5: { kind: "sistema", name: "Uplink not processable" },
+  Q6: { kind: "sistema", name: "Voice to data changeover" },
+  HX: { kind: "sistema", name: "Uplink not delivered (REJ)" },
+  C0: { kind: "sistema", name: "Message to the cockpit printers" },
+  CA: { kind: "sistema", name: "Printer: error" },
+  CB: { kind: "sistema", name: "Printer: busy" },
+  CC: { kind: "sistema", name: "Printer: local mode" },
+  CD: { kind: "sistema", name: "Printer: out of paper" },
+  CE: { kind: "sistema", name: "Printer: buffer full" },
+  CF: { kind: "sistema", name: "Printer: reserved status" },
+  "7B": { kind: "texto-libre", name: "Miscellaneous crew message (ABM)" },
+  H1: { kind: "fms", name: "Terminal / FMS message" },
+};
+
 // Etiquetas 80-89: downlinks dirigidos, especificos de aerolinea
 // segun la tabla ARINC; sin nombre publico mas fino que ese.
-function labelInfo(label: string): LabelInfo | null {
-  const direct = ACARS_LABELS[label] ?? ACARS_LABELS[label.toUpperCase()];
+function labelInfo(label: string, lang: Lang = getLang()): LabelInfo | null {
+  const dict = lang === "en" ? ACARS_LABELS_EN : ACARS_LABELS;
+  const direct = dict[label] ?? dict[label.toUpperCase()];
   if (direct) return direct;
   if (/^8[0-9]$/.test(label)) {
-    return { kind: "desconocido", name: "Downlink dirigido, específico de aerolínea" };
+    return {
+      kind: "desconocido",
+      name:
+        lang === "en"
+          ? "Directed downlink, airline-specific"
+          : "Downlink dirigido, específico de aerolínea",
+    };
   }
   return null;
 }
@@ -184,7 +290,7 @@ const DETAIL_NAME: Record<string, string> = {
   "Decoded application": "Aplicación decodificada",
 };
 
-function detailsFields(m: AcarsMessage): ParsedField[] {
+function detailsFields(m: AcarsMessage, lang: Lang = getLang()): ParsedField[] {
   const out: ParsedField[] = [];
   for (const f of m.details?.fields ?? []) {
     if (DETAIL_DROP.has(f.label)) continue;
@@ -192,7 +298,9 @@ function detailsFields(m: AcarsMessage): ParsedField[] {
     // propios, el de details es el mismo dato repetido.
     if (f.label === "Aircraft location" && payloadPosition(m)) continue;
     if (f.label === "Destination airport" && m.destinationAirport) continue;
-    out.push({ name: DETAIL_NAME[f.label] ?? f.label, value: f.value });
+    // Fase 37: los nombres de Airframes ya vienen en ingles; en
+    // espanol se traducen los conocidos, en ingles pasan tal cual.
+    out.push({ name: lang === "en" ? f.label : DETAIL_NAME[f.label] ?? f.label, value: f.value });
   }
   return out;
 }
@@ -262,9 +370,38 @@ const HEADER_DATETIME = /^\d{2}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}$/;
 // mayusculas (el tipo de informe) y campos separados por ";", con
 // al menos una fecha/hora o la matricula para no confundirlo con
 // texto libre que casualidad tenga punto y coma.
+// Fase 37: nombres de campos del parser por idioma. Las cadenas es
+// son las de siempre (byte-identicas); las en son la traduccion.
+const FIELD_NAME = {
+  reportDateTime: { es: "Fecha y hora del informe", en: "Report date and time" },
+  systemVersion: { es: "Versión del sistema", en: "System version" },
+  registration: { es: "Matrícula", en: "Registration" },
+  code: { es: "Código", en: "Code" },
+  reference: { es: "Referencia", en: "Reference" },
+  value: { es: "Valor", en: "Value" },
+  position: { es: "Posición", en: "Position" },
+  altitude: { es: "Altitud", en: "Altitude" },
+  originMsg: { es: "Origen (mensaje)", en: "Origin (message)" },
+  destMsg: { es: "Destino (mensaje)", en: "Destination (message)" },
+  records: { es: "Registros", en: "Records" },
+  codes: { es: "Códigos", en: "Codes" },
+  eventWindow: { es: "Ventana de eventos", en: "Event window" },
+  recordType: { es: "Tipo de registro", en: "Record type" },
+  flag: { es: "Indicador", en: "Flag" },
+  eventTime: { es: "Hora del evento", en: "Event time" },
+  sequence: { es: "Secuencia", en: "Sequence" },
+} as const;
+
+type FieldKey = keyof typeof FIELD_NAME;
+
+function fname(key: FieldKey, lang: Lang): string {
+  return FIELD_NAME[key][lang];
+}
+
 function parseHeaderLine(
   line: string,
-  m: AcarsMessage
+  m: AcarsMessage,
+  lang: Lang
 ): { code: string; fields: ParsedField[] } | null {
   const parts = line.split(";").map((p) => p.trim());
   if (parts.length < 5) return null;
@@ -280,20 +417,20 @@ function parseHeaderLine(
   for (const p of parts.slice(1)) {
     if (p === "") continue;
     if (HEADER_DATETIME.test(p)) {
-      fields.push({ name: "Fecha y hora del informe", value: `${p} UTC` });
+      fields.push({ name: fname("reportDateTime", lang), value: `${p} UTC` });
     } else if (/_/.test(p) || /\d+\.\d+\.\d+/.test(p)) {
-      fields.push({ name: "Versión del sistema", value: p });
+      fields.push({ name: fname("systemVersion", lang), value: p });
     } else if (
       tail !== "" &&
       p.toUpperCase() === tail
     ) {
-      fields.push({ name: "Matrícula", value: p });
+      fields.push({ name: fname("registration", lang), value: p });
     } else if (/^[A-Z]{1,2}-?[A-Z0-9]{4,6}$/.test(p) && /[A-Z]/.test(p) && /\d/.test(p)) {
-      fields.push({ name: "Matrícula", value: p });
+      fields.push({ name: fname("registration", lang), value: p });
     } else {
       unnamed += 1;
       fields.push({
-        name: unnamed === 1 ? "Código" : unnamed === 2 ? "Referencia" : "Valor",
+        name: fname(unnamed === 1 ? "code" : unnamed === 2 ? "reference" : "value", lang),
         value: p,
       });
     }
@@ -301,7 +438,10 @@ function parseHeaderLine(
   return { code, fields };
 }
 
-function aggregateEvents(events: EventRecord[]): { fields: ParsedField[]; summary: string } {
+function aggregateEvents(
+  events: EventRecord[],
+  lang: Lang
+): { fields: ParsedField[]; summary: string } {
   const byType = new Map<string, number>();
   const codes: string[] = [];
   for (const e of events) {
@@ -309,20 +449,36 @@ function aggregateEvents(events: EventRecord[]): { fields: ParsedField[]; summar
     if (!codes.includes(e.code)) codes.push(e.code);
   }
   const times = events.map((e) => e.time).sort();
-  const detalle = [...byType.entries()].map(([t, n]) => `${n} tipo ${t}`).join(", ");
+  const detalle = [...byType.entries()]
+    .map(([t, n]) => (lang === "en" ? `${n} type ${t}` : `${n} tipo ${t}`))
+    .join(", ");
   const fields: ParsedField[] = [
-    { name: "Registros", value: `${events.length} (${detalle})` },
+    { name: fname("records", lang), value: `${events.length} (${detalle})` },
     {
-      name: "Códigos",
-      value: codes.length > 12 ? `${codes.slice(0, 12).join(", ")} y ${codes.length - 12} más` : codes.join(", "),
+      name: fname("codes", lang),
+      value:
+        codes.length > 12
+          ? lang === "en"
+            ? `${codes.slice(0, 12).join(", ")} and ${codes.length - 12} more`
+            : `${codes.slice(0, 12).join(", ")} y ${codes.length - 12} más`
+          : codes.join(", "),
     },
-    { name: "Ventana de eventos", value: `${times[0]} a ${times[times.length - 1]} UTC` },
+    {
+      name: fname("eventWindow", lang),
+      value:
+        lang === "en"
+          ? `${times[0]} to ${times[times.length - 1]} UTC`
+          : `${times[0]} a ${times[times.length - 1]} UTC`,
+    },
   ];
   return {
     fields,
     summary:
-      `Informe con ${events.length} registros de eventos entre las ${times[0]} y las ${times[times.length - 1]} UTC. ` +
-      "Es un formato propietario del sistema del avión: los códigos no tienen un significado público.",
+      lang === "en"
+        ? `Report with ${events.length} event records between ${times[0]} and ${times[times.length - 1]} UTC. ` +
+          "This is a proprietary format of the aircraft's system: the codes have no public meaning."
+        : `Informe con ${events.length} registros de eventos entre las ${times[0]} y las ${times[times.length - 1]} UTC. ` +
+          "Es un formato propietario del sistema del avión: los códigos no tienen un significado público.",
   };
 }
 
@@ -331,7 +487,8 @@ function aggregateEvents(events: EventRecord[]): { fields: ParsedField[]; summar
 // registro. Devuelve null si el cuerpo no tiene esa forma.
 function parseSemicolonBody(
   text: string,
-  m: AcarsMessage
+  m: AcarsMessage,
+  lang: Lang
 ): { kind: AcarsKind; title: string; fields: ParsedField[]; summary: string | null } | null {
   const lines = text
     .split(/\r?\n/)
@@ -339,7 +496,7 @@ function parseSemicolonBody(
     .filter((l) => l !== "");
   if (lines.length === 0) return null;
   const events = lines.map(parseEventLine).filter((e): e is EventRecord => e !== null);
-  const header = events.length < lines.length || lines.length > 1 ? parseHeaderLine(lines[0], m) : null;
+  const header = events.length < lines.length || lines.length > 1 ? parseHeaderLine(lines[0], m, lang) : null;
 
   if (!header && events.length === 0) return null;
 
@@ -347,34 +504,42 @@ function parseSemicolonBody(
     const e = events[0];
     return {
       kind: "informe",
-      title: "Registro de evento (formato propietario)",
+      title:
+        lang === "en" ? "Event record (proprietary format)" : "Registro de evento (formato propietario)",
       fields: [
-        { name: "Tipo de registro", value: e.type },
-        { name: "Código", value: e.code },
-        { name: "Indicador", value: e.flag },
-        { name: "Hora del evento", value: `${e.time} UTC` },
-        { name: "Secuencia", value: e.seq },
+        { name: fname("recordType", lang), value: e.type },
+        { name: fname("code", lang), value: e.code },
+        { name: fname("flag", lang), value: e.flag },
+        { name: fname("eventTime", lang), value: `${e.time} UTC` },
+        { name: fname("sequence", lang), value: e.seq },
       ],
       summary:
-        "Registro suelto de un informe con formato propietario del sistema del avión; puede ser un bloque de un mensaje más largo.",
+        lang === "en"
+          ? "Loose record from a report in a proprietary format of the aircraft's system; it may be one block of a longer message."
+          : "Registro suelto de un informe con formato propietario del sistema del avión; puede ser un bloque de un mensaje más largo.",
     };
   }
 
-  const agg = events.length > 0 ? aggregateEvents(events) : null;
+  const agg = events.length > 0 ? aggregateEvents(events, lang) : null;
   if (header) {
     return {
       kind: "informe",
-      title: `Informe ${header.code} (registro de eventos)`,
+      title:
+        lang === "en"
+          ? `Report ${header.code} (event log)`
+          : `Informe ${header.code} (registro de eventos)`,
       fields: [...header.fields, ...(agg?.fields ?? [])],
       summary: agg?.summary ?? null,
     };
   }
   return {
     kind: "informe",
-    title: "Informe estructurado (fragmento)",
+    title: lang === "en" ? "Structured report (fragment)" : "Informe estructurado (fragmento)",
     fields: agg?.fields ?? [],
     summary: agg
-      ? `${agg.summary} Este mensaje es un fragmento: el informe completo llega en varios bloques.`
+      ? lang === "en"
+        ? `${agg.summary} This message is a fragment: the full report arrives in several blocks.`
+        : `${agg.summary} Este mensaje es un fragmento: el informe completo llega en varios bloques.`
       : null,
   };
 }
@@ -386,8 +551,18 @@ const OOOI_NAME: Record<string, string> = {
   ON: "ON (aterrizaje)",
   IN: "IN (llegada a puerta)",
 };
+const OOOI_NAME_EN: Record<string, string> = {
+  OUT: "OUT (off-block)",
+  OFF: "OFF (takeoff)",
+  ON: "ON (landing)",
+  IN: "IN (on-block)",
+};
 
-function scanOooi(text: string): { fields: ParsedField[]; oooi: ParsedAcars["oooi"] } {
+function scanOooi(
+  text: string,
+  lang: Lang
+): { fields: ParsedField[]; oooi: ParsedAcars["oooi"] } {
+  const names = lang === "en" ? OOOI_NAME_EN : OOOI_NAME;
   const found = new Map<string, string>();
   for (const mm of text.matchAll(OOOI_TOKEN)) {
     if (!found.has(mm[1])) found.set(mm[1], `${mm[2]}:${mm[3]}`);
@@ -397,7 +572,7 @@ function scanOooi(text: string): { fields: ParsedField[]; oooi: ParsedAcars["ooo
   for (const key of ["OUT", "OFF", "ON", "IN"] as const) {
     const v = found.get(key);
     if (v) {
-      fields.push({ name: OOOI_NAME[key], value: `${v} UTC` });
+      fields.push({ name: names[key], value: `${v} UTC` });
       oooi[key.toLowerCase() as "out" | "off" | "on" | "in"] = v;
     }
   }
@@ -432,17 +607,26 @@ const METAR_LIKE = /\bMETAR\b|\bSPECI\b|^[A-Z]{4} \d{6}Z \d{3}\d{2}(G\d{2})?KT/m
 // el mismo objeto devuelve EL MISMO resultado y la entrada muere con
 // el mensaje. Los mensajes que llegan del fetch son objetos estables
 // mientras vive la respuesta en el estado de React.
-const parseCache = new WeakMap<AcarsMessage, ParsedAcars>();
+// Fase 37: la salida del parser esta localizada (nombres de
+// etiqueta, de campos, titulos y resumenes), asi que la cache es
+// POR IDIOMA: un WeakMap por idioma, misma clave de identidad de
+// mensaje. Cambiar el idioma jamas sirve un parseo en el idioma
+// anterior: cae en la otra cache y, si esta fria, re-parsea.
+const parseCaches: Record<Lang, WeakMap<AcarsMessage, ParsedAcars>> = {
+  es: new WeakMap(),
+  en: new WeakMap(),
+};
 
-export function parseAcarsMessage(m: AcarsMessage): ParsedAcars {
-  const hit = parseCache.get(m);
+export function parseAcarsMessage(m: AcarsMessage, lang: Lang = getLang()): ParsedAcars {
+  const cache = parseCaches[lang];
+  const hit = cache.get(m);
   if (hit) return hit;
-  const out = parseAcarsMessageUncached(m);
-  parseCache.set(m, out);
+  const out = parseAcarsMessageUncached(m, lang);
+  cache.set(m, out);
   return out;
 }
 
-function parseAcarsMessageUncached(m: AcarsMessage): ParsedAcars {
+function parseAcarsMessageUncached(m: AcarsMessage, lang: Lang): ParsedAcars {
   // Las etiquetas son en mayusculas, salvo las especiales de enlace
   // "_d"/"_j", que la convencion escribe en minuscula: se conserva
   // el original y se prueba tambien la forma en mayusculas.
@@ -455,12 +639,12 @@ function parseAcarsMessageUncached(m: AcarsMessage): ParsedAcars {
   const fields: ParsedField[] = [];
   let position = payloadPosition(m);
   if (position) {
-    fields.push({ name: "Posición", value: formatLatLon(position) });
-    if (position.altFt !== null) fields.push({ name: "Altitud", value: `${position.altFt} ft` });
+    fields.push({ name: fname("position", lang), value: formatLatLon(position) });
+    if (position.altFt !== null) fields.push({ name: fname("altitude", lang), value: `${position.altFt} ft` });
   }
-  if (m.departingAirport) fields.push({ name: "Origen (mensaje)", value: m.departingAirport });
-  if (m.destinationAirport) fields.push({ name: "Destino (mensaje)", value: m.destinationAirport });
-  const det = detailsFields(m);
+  if (m.departingAirport) fields.push({ name: fname("originMsg", lang), value: m.departingAirport });
+  if (m.destinationAirport) fields.push({ name: fname("destMsg", lang), value: m.destinationAirport });
+  const det = detailsFields(m, lang);
   fields.push(...det);
   const cpdlcDecoded = det.some((f) => /CPDLC/i.test(f.value));
 
@@ -471,7 +655,7 @@ function parseAcarsMessageUncached(m: AcarsMessage): ParsedAcars {
     extra: Partial<ParsedAcars> = {}
   ): ParsedAcars => ({
     kind,
-    kindName: KIND_LABEL[kind].chip,
+    kindName: kindLabels(kind, lang).chip,
     title,
     fields: extra.fields ?? fields,
     summary,
@@ -486,12 +670,18 @@ function parseAcarsMessageUncached(m: AcarsMessage): ParsedAcars {
     const kindRaw = m.details?.kind ?? null;
     const title =
       kindRaw === "Handoff Initiation"
-        ? "Inicio de traspaso de estación (handoff)"
+        ? lang === "en"
+          ? "Station handoff initiation"
+          : "Inicio de traspaso de estación (handoff)"
         : kindRaw === "Handoff Response"
-          ? "Respuesta de traspaso de estación (handoff)"
+          ? lang === "en"
+            ? "Station handoff response"
+            : "Respuesta de traspaso de estación (handoff)"
           : kindRaw === "AVLC Receive Ready"
-            ? "Trama AVLC: listo para recibir"
-            : (kindRaw ?? s ?? "Trama de enlace (sin mensaje ACARS)");
+            ? lang === "en"
+              ? "AVLC frame: receive ready"
+              : "Trama AVLC: listo para recibir"
+            : (kindRaw ?? s ?? (lang === "en" ? "Link frame (no ACARS message)" : "Trama de enlace (sin mensaje ACARS)"));
     // El resumen de Airframes solo suma en los handoff (trae la
     // posicion y el destino); en el resto repite el titulo.
     return done("enlace", title, kindRaw?.startsWith("Handoff") ? s : null);
@@ -500,7 +690,7 @@ function parseAcarsMessageUncached(m: AcarsMessage): ParsedAcars {
   // Cuerpos estructurados con punto y coma (informes de sistema):
   // van primero porque su forma es inconfundible y el detector de
   // texto ilegible los marcaria mal por la cantidad de ";".
-  const semi = text ? parseSemicolonBody(text, m) : null;
+  const semi = text ? parseSemicolonBody(text, m, lang) : null;
   if (semi) {
     return done(semi.kind, semi.title, semi.summary, { fields: [...fields, ...semi.fields] });
   }
@@ -513,46 +703,57 @@ function parseAcarsMessageUncached(m: AcarsMessage): ParsedAcars {
   const ciphered =
     text !== "" &&
     ((labelUp === "44" && !looksLikePlainText(text)) ||
-      (garbled && (labelUp === "41" || labelUp === "42" || labelUp === "44" || !labelInfo(label))));
+      (garbled && (labelUp === "41" || labelUp === "42" || labelUp === "44" || !labelInfo(label, lang))));
   if (ciphered) {
     return done(
       "cifrado",
-      `Mensaje cifrado (etiqueta ${label})`,
-      "El contenido viene cifrado con un cifrado propietario (documentado en la literatura de seguridad de ACARS) y no se puede leer sin la clave. Debajo de ese cifrado suele haber informes de estado del avión."
+      lang === "en" ? `Encrypted message (label ${label})` : `Mensaje cifrado (etiqueta ${label})`,
+      lang === "en"
+        ? "The content is encrypted with a proprietary cipher (documented in the ACARS security literature) and cannot be read without the key. Under that encryption there are usually aircraft status reports."
+        : "El contenido viene cifrado con un cifrado propietario (documentado en la literatura de seguridad de ACARS) y no se puede leer sin la clave. Debajo de ese cifrado suele haber informes de estado del avión."
     );
   }
   if (labelUp === "44") {
-    const oooi = scanOooi(text);
-    return done("posicion", "Informe de estado (OOOI y posición)", text || null, {
-      fields: [...fields, ...oooi.fields],
-      oooi: oooi.oooi,
-    });
+    const oooi = scanOooi(text, lang);
+    return done(
+      "posicion",
+      lang === "en" ? "Status report (OOOI and position)" : "Informe de estado (OOOI y posición)",
+      text || null,
+      {
+        fields: [...fields, ...oooi.fields],
+        oooi: oooi.oooi,
+      }
+    );
   }
 
-  const info = labelInfo(label);
+  const info = labelInfo(label, lang);
   let kind: AcarsKind = info?.kind ?? "desconocido";
-  let title = info ? info.name : `Etiqueta ${label} (sin decodificar)`;
+  let title = info
+    ? info.name
+    : lang === "en"
+      ? `Label ${label} (not decoded)`
+      : `Etiqueta ${label} (sin decodificar)`;
 
   // H1 que Airframes ya identifico como CPDLC (ARINC 622).
   if (labelUp === "H1" && cpdlcDecoded) {
     kind = "cpdlc";
-    title = "Mensaje CPDLC (ARINC 622)";
+    title = lang === "en" ? "CPDLC message (ARINC 622)" : "Mensaje CPDLC (ARINC 622)";
   }
 
   // Enriquecimiento por contenido: OOOI, posicion y METAR cuando
   // el texto los trae en claro.
-  const oooi = text ? scanOooi(text) : { fields: [], oooi: null };
+  const oooi = text ? scanOooi(text, lang) : { fields: [], oooi: null };
   if (oooi.fields.length > 0) fields.push(...oooi.fields);
   if (!position && text) {
     const tp = scanTextPosition(text);
     if (tp) {
       position = tp;
-      fields.push({ name: "Posición", value: formatLatLon(tp) });
+      fields.push({ name: fname("position", lang), value: formatLatLon(tp) });
     }
   }
   if (text && METAR_LIKE.test(text) && (kind === "fms" || kind === "desconocido" || kind === "texto-libre")) {
     kind = "meteo";
-    title = "Meteorología (METAR)";
+    title = lang === "en" ? "Weather (METAR)" : "Meteorología (METAR)";
   }
   // Etiqueta desconocida con texto legible: el titulo sigue siendo
   // el honesto ("sin decodificar") y el texto pasa como resumen.
@@ -577,13 +778,16 @@ export interface AcarsFlightSummary {
 // pudo leer y la ultima posicion conocida. Los mensajes llegan
 // del mas nuevo al mas viejo: para OOOI manda el mas viejo que lo
 // trae (el evento ocurre una vez), para la posicion el mas nuevo.
-export function summarizeAcarsFlight(messages: AcarsMessage[]): AcarsFlightSummary | null {
+export function summarizeAcarsFlight(
+  messages: AcarsMessage[],
+  lang: Lang = getLang()
+): AcarsFlightSummary | null {
   if (messages.length === 0) return null;
   const counts = new Map<AcarsKind, number>();
-  const parsed = messages.map((m) => parseAcarsMessage(m));
+  const parsed = messages.map((m) => parseAcarsMessage(m, lang));
   for (const p of parsed) counts.set(p.kind, (counts.get(p.kind) ?? 0) + 1);
   const byKind = [...counts.entries()]
-    .map(([kind, count]) => ({ kind, name: KIND_LABEL[kind].conteo, count }))
+    .map(([kind, count]) => ({ kind, name: kindLabels(kind, lang).conteo, count }))
     .sort((a, b) => b.count - a.count);
 
   const oooi: NonNullable<AcarsFlightSummary["oooi"]> = {};
