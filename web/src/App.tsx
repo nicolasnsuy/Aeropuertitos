@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AIRPORT_FORCE, DEMO, DEMO_TIME, TIME_FORCE, DEMO_VIEW, VIEW_FORCE, demoLive } from "./mode";
-import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData } from "./types";
+import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData, WxData, WxPirep, WxSigmet } from "./types";
+import { buildWxScene, formatWxAltitude, formatWxBand, pirepId, type WxLayers, type WxScene } from "./wx";
+import { loadWxLayers, saveWxLayers } from "./wxPrefs";
 import { airlineForCallsign } from "./airlines";
 import { buildAirfieldLights } from "./airfieldLights";
 import { lightingProfileFor } from "./lightingProfiles";
@@ -159,6 +161,18 @@ function fmtAge(sec: number | null | undefined): string {
   return t("age.hourAgo", { n: Math.round(sec / 3600) });
 }
 
+// Fase 38: hora UTC corta para la lectura de clima (vigencias de
+// SIGMET y hora del PIREP), con el mismo formateador cacheado.
+const wxTimeFormatter = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+  hour12: false,
+});
+function fmtWxTime(ms: number): string {
+  return `${wxTimeFormatter.format(new Date(ms))}Z`;
+}
+
 // Fase 35: el formateador se construye una vez por zona horaria (la
 // funcion se llama en cada render de App y construir un
 // Intl.DateTimeFormat es de lo mas caro de la Intl API).
@@ -199,6 +213,16 @@ export default function App() {
   const [geoMap, setGeoMap] = useState<Record<string, Geometry>>({});
   const [nasrMap, setNasrMap] = useState<Record<string, NasrData | null>>({});
   const [liveMap, setLiveMap] = useState<Record<string, LiveData>>({});
+  // Fase 38: clima AWC por aeropuerto (poll propio de 60 s al
+  // endpoint del server, que cachea con las cadencias de AWC) y
+  // seleccion de clima (un aviso o un PIREP tocado en el mapa).
+  const [wxMap, setWxMap] = useState<Record<string, WxData>>({});
+  const [wxLayers, setWxLayers] = useState<WxLayers>(() => loadWxLayers());
+  const [wxSel, setWxSel] = useState<
+    | { kind: "sigmet"; data: WxSigmet }
+    | { kind: "pirep"; data: WxPirep }
+    | null
+  >(null);
   const [selectedHex, setSelectedHex] = useState<string | null>(null);
   const [follow, setFollow] = useState(false);
   const [mode, setMode] = useState<"auto" | "dia" | "noche">(DEMO ? DEMO_TIME : TIME_FORCE ?? "auto");
@@ -770,6 +794,9 @@ export default function App() {
     new WeakMap<GeoFeature[], [number, number, number, number][]>()
   );
   const glBridgeRef = useRef<GlBridge | null>(null);
+  // Fase 38: escena de clima vigente para el bridge (identidad
+  // estable entre polls: la capa GL no reconstruye si no cambio).
+  const wxSceneRef = useRef<WxScene | null>(null);
   if (!glBridgeRef.current) {
     glBridgeRef.current = {
       anchors: new Map<string, [number, number]>(),
@@ -903,6 +930,11 @@ export default function App() {
       getDelayed: () => timeModeRef.current === "retraso",
       onFrame: (frameMs: number) => frameTickRef.current(frameMs),
       pick: null,
+      // Fase 38: clima proyectado de la escena (lo llena el memo
+      // wxScene mas abajo via wxSceneRef) y picking de clima, que
+      // GlView conecta con el renderer vivo como hace con pick.
+      getWeather: () => wxSceneRef.current,
+      pickWeather: null,
       getPerfStats: null,
       // La textura de suelo GL es ESTE mismo render 2D de la capa de
       // suelo, dibujado sobre la extension del campo de vuelo a la
@@ -998,6 +1030,36 @@ export default function App() {
   const frameCfg = airports.find((a) => a.icao === frameIcao) ?? null;
   const focusCfg = airports.find((a) => a.icao === focus) ?? null;
   const focusLive = liveMap[focus] ?? null;
+  const focusWx = wxMap[focus] ?? null;
+  // Fase 38: escena de clima de la vista: fusiona los aeropuertos
+  // de la escena, proyecta al marco comun y aplica los toggles. El
+  // memo devuelve el MISMO objeto mientras no cambien los datos ni
+  // las capas (la capa GL compara por identidad).
+  const wxScene = useMemo<WxScene | null>(() => {
+    if (!frameCfg) return null;
+    if (!wxLayers.sigmet && !wxLayers.pirep) return null;
+    return buildWxScene(sceneIcaos.map((i) => wxMap[i]), frameCfg, wxLayers);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wxMap, scene, frameCfg, wxLayers]);
+  wxSceneRef.current = wxScene;
+  // Listas fusionadas para resolver el picking de clima a su dato.
+  const wxMerged = useMemo(() => {
+    const sigmets = new Map<string, WxSigmet>();
+    const pireps = new Map<string, WxPirep>();
+    for (const icao of sceneIcaos) {
+      const w = wxMap[icao];
+      if (!w) continue;
+      for (const s of w.sigmets) if (!sigmets.has(s.id)) sigmets.set(s.id, s);
+      for (const p of w.pireps) {
+        const id = pirepId(p);
+        if (!pireps.has(id)) pireps.set(id, p);
+      }
+    }
+    return { sigmets, pireps };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wxMap, scene]);
+  const wxMergedRef = useRef(wxMerged);
+  wxMergedRef.current = wxMerged;
   const night = mode === "noche" ? true : mode === "dia" ? false : focusCfg ? isNightAtAirport(focusCfg) : false;
   nightRef.current = night;
   void tick;
@@ -1489,6 +1551,44 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, frameCfg?.icao, airports.length]);
 
+  // Fase 38: poll de clima del cliente, 60 s por aeropuerto de la
+  // escena. El server cachea AWC con sus cadencias (TAF 10 min,
+  // SIGMET 5 min, PIREP 5 min, vientos 1 h): este poll solo lee la
+  // cache del server, nunca pega a AWC. Fallo = se conserva el dato
+  // anterior y el resto de la app no se entera.
+  useEffect(() => {
+    if (DEMO) return;
+    let alive = true;
+    const load = async () => {
+      const icaos = scene === REGIONAL ? REGIONAL_ICAOS : [scene];
+      const entries = await Promise.all(
+        icaos.map(async (icao) => {
+          try {
+            const r = await fetch(`/api/weather/${icao}`);
+            if (!r.ok) return null;
+            return [icao, (await r.json()) as WxData] as const;
+          } catch {
+            return null;
+          }
+        })
+      );
+      if (!alive) return;
+      const got = entries.filter((e): e is NonNullable<typeof e> => e != null);
+      if (got.length) setWxMap((prev) => ({ ...prev, ...Object.fromEntries(got) }));
+    };
+    load();
+    const id = setInterval(load, 60000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [scene]);
+
+  // Fase 38: persistencia de los toggles de capa de clima.
+  useEffect(() => {
+    saveWxLayers(wxLayers);
+  }, [wxLayers]);
+
   // Fase 17: salud del servidor cada 10 s — solo cuando el overlay de
   // rendimiento esta activo (?perf=1), para no generar trafico innecesario.
   useEffect(() => {
@@ -1787,6 +1887,29 @@ export default function App() {
       }
       setSelectedHex(best);
       if (!best) setFollow(false);
+      // Fase 38: con avion acertado se cierra la lectura de clima;
+      // sin avion, el tap prueba contra los poligonos SIGMET y las
+      // marcas PIREP (pickWeather del bridge) y un tap en vacio la
+      // cierra.
+      if (best) {
+        setWxSel(null);
+      } else {
+        let wxId: string | null = null;
+        try {
+          wxId = glBridgeRef.current?.pickWeather?.(tap.x, tap.y) ?? null;
+        } catch {
+          wxId = null;
+        }
+        if (wxId?.startsWith("sig:")) {
+          const s = wxMergedRef.current.sigmets.get(wxId.slice(4));
+          setWxSel(s ? { kind: "sigmet", data: s } : null);
+        } else if (wxId) {
+          const p = wxMergedRef.current.pireps.get(wxId);
+          setWxSel(p ? { kind: "pirep", data: p } : null);
+        } else {
+          setWxSel(null);
+        }
+      }
       // En regional, el click tambien define el aeropuerto de enfoque:
       // el del avion elegido o el mas cercano al punto clickeado.
       if (sceneRef.current === REGIONAL) {
@@ -1886,6 +2009,7 @@ export default function App() {
   const onSceneChange = (v: string) => {
     setScene(v);
     if (v !== REGIONAL) setFocus(v);
+    setWxSel(null);
   };
 
   // Fase 7: botones flotantes + / - (visibles en pantallas tactiles,
@@ -1925,6 +2049,7 @@ export default function App() {
           airports={airports} scene={scene} regional={REGIONAL} onScene={onSceneChange}
           focus={focus} regionalIcaos={REGIONAL_ICAOS} onFocus={setFocus}
           live={focusLive} localTime={focusCfg ? localTime(focusCfg) : null}
+          wx={focusWx} wxLayers={wxLayers} onWxLayers={setWxLayers}
           delaySec={timeMode === "retraso" ? delaySec : null}
           light={mode} onLight={setMode}
           aircraft={sceneAircraft}
@@ -1953,6 +2078,96 @@ export default function App() {
           }}
           fmtAge={fmtAge}
         />
+      )}
+      {wxSel && (
+        <div className="wx-card" role="dialog">
+          <button
+            className="wx-card-close"
+            onClick={() => setWxSel(null)}
+            aria-label={translate(lang, "wx.sel.close")}
+          >
+            ×
+          </button>
+          {wxSel.kind === "sigmet"
+            ? (() => {
+                const s = wxSel.data as WxSigmet;
+                const hazKey = `wx.haz.${s.hazard}`;
+                const hazName =
+                  translate(lang, hazKey) !== hazKey ? translate(lang, hazKey) : s.label;
+                const band = formatWxBand(s.baseFt, s.topFt);
+                return (
+                  <>
+                    <div className="wx-card-title">{hazName}</div>
+                    <div className="wx-card-sub">
+                      {translate(lang, `wx.kind.${s.kind}`)} · {translate(lang, `wx.src.${s.source}`)}
+                    </div>
+                    {band && (
+                      <div className="wx-card-row">
+                        <span>{translate(lang, "wx.sel.altitude")}</span>
+                        <b>{band}</b>
+                      </div>
+                    )}
+                    <div className="wx-card-row">
+                      <span>{translate(lang, "wx.sel.validity")}</span>
+                      <b>
+                        {fmtWxTime(s.from)} – {fmtWxTime(s.to)}
+                      </b>
+                    </div>
+                    {s.raw && <div className="wx-card-rawtext">{s.raw}</div>}
+                  </>
+                );
+              })()
+            : (() => {
+                const p = wxSel.data as WxPirep;
+                const alt = formatWxAltitude(p.fltLvlFt);
+                const turb = [p.tbInt, p.tbType].filter(Boolean).join(" ");
+                const icg = [p.icgInt, p.icgType].filter(Boolean).join(" ");
+                return (
+                  <>
+                    <div className="wx-card-title">{translate(lang, "wx.pirepTitle")}</div>
+                    <div className="wx-card-sub">{fmtWxTime(p.at)}</div>
+                    {p.acType && (
+                      <div className="wx-card-row">
+                        <span>{translate(lang, "wx.sel.aircraft")}</span>
+                        <b>{p.acType}</b>
+                      </div>
+                    )}
+                    {alt && (
+                      <div className="wx-card-row">
+                        <span>{translate(lang, "wx.sel.altitude")}</span>
+                        <b>{alt}</b>
+                      </div>
+                    )}
+                    {turb && (
+                      <div className="wx-card-row">
+                        <span>{translate(lang, "wx.sel.turb")}</span>
+                        <b>{turb}</b>
+                      </div>
+                    )}
+                    {icg && (
+                      <div className="wx-card-row">
+                        <span>{translate(lang, "wx.sel.icing")}</span>
+                        <b>{icg}</b>
+                      </div>
+                    )}
+                    {p.tempC != null && (
+                      <div className="wx-card-row">
+                        <span>{translate(lang, "wx.sel.temp")}</span>
+                        <b>{p.tempC}°C</b>
+                      </div>
+                    )}
+                    {p.windDir != null && p.windKt != null && (
+                      <div className="wx-card-row">
+                        <span>{translate(lang, "wx.sel.wind")}</span>
+                        <b>
+                          {String(p.windDir).padStart(3, "0")}° / {p.windKt} kt
+                        </b>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+        </div>
       )}
       {perfOverlay && perfStats && (
         <div className="perf-overlay" aria-hidden="true">

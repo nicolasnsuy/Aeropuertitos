@@ -13,6 +13,7 @@ import { loadParked, remembered, saveParked, standKey, updateParked, type Parked
 import { healthSnapshot } from "./lib/health.js";
 import { registerStaticWeb } from "./lib/staticServing.js";
 import { AirframesService, loadAcarsStore, saveAcarsStore } from "./lib/airframes.js";
+import { airportBbox, filterSigmets, SigmetPoller } from "./lib/weather.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // En dev el server corre desde server/src (tsx); en prod desde server/dist.
@@ -105,6 +106,39 @@ app.get("/api/acars/:icao", async (req, reply) => {
 // panel). Sin auth como el resto de la app, sin cache: es una lectura
 // barata de process.memoryUsage() en cada llamada.
 app.get("/api/health", async () => healthSnapshot());
+
+// Fase 38: pack de clima AWC. Los SIGMET/G-AIRMET son globales: un
+// solo poller compartido (5 min) y cada aeropuerto filtra su caja
+// al servir. TAF/PIREP/vientos viven en el AirportPoller de cada
+// aeropuerto con las cadencias de weather.ts/pollers.ts.
+const sigmetPoller = new SigmetPoller();
+sigmetPoller.start();
+
+app.get("/api/weather/:icao", async (req, reply) => {
+  const { icao } = req.params as { icao: string };
+  const cfg = getAirport(icao);
+  if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
+  const p = pollers.get(cfg.icao)!;
+  await p.ensureWxFresh();
+  if (!sigmetPoller.state.at) await sigmetPoller.fetchSigmets().catch(() => {});
+  const now = Date.now();
+  const age = (at: number) => (at ? Math.round((now - at) / 1000) : null);
+  const bbox = airportBbox(cfg);
+  return {
+    now,
+    airport: cfg,
+    taf: p.taf.data,
+    sigmets: sigmetPoller.state.data ? filterSigmets(sigmetPoller.state.data, bbox) : [],
+    pireps: p.pireps.data ?? [],
+    winds: p.winds.data,
+    feeds: {
+      taf: { ageSec: age(p.taf.at), ok: p.taf.ok },
+      sigmet: { ageSec: age(sigmetPoller.state.at), ok: sigmetPoller.state.ok },
+      pirep: { ageSec: age(p.pireps.at), ok: p.pireps.ok },
+      winds: { ageSec: age(p.winds.at), ok: p.winds.ok },
+    },
+  };
+});
 
 app.get("/api/geometry/:icao", async (req, reply) => {
   const { icao } = req.params as { icao: string };

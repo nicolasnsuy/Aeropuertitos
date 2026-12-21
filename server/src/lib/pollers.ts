@@ -1,6 +1,14 @@
 import { AirportConfig } from "../config/airports.js";
 import { parseAtis, ParsedAtis } from "./atis.js";
 import { ADSBLOL_KEY, adsbGate, adsbLolBudget, GATE_SKIP_MS, HttpError, isThrottle, retryAfterSec } from "./hostGate.js";
+import {
+  normalizePirep,
+  normalizeTaf,
+  parseFdWinds,
+  type WxPirep,
+  type WxTaf,
+  type WxWinds,
+} from "./weather.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -195,6 +203,11 @@ export class AirportPoller {
   private adsbSnaps = new Map<string, { at: number; list: LiveAircraft[] }>();
   atis: FeedState<AtisState> = { data: null, at: 0, ok: false, fetching: null };
   metar: FeedState<MetarState> = { data: null, at: 0, ok: false, fetching: null };
+  // Fase 38: pack de clima AWC (lib/weather.ts). Mismo patron de
+  // cache en memoria que el METAR; cada producto degrada solo.
+  taf: FeedState<WxTaf> = { data: null, at: 0, ok: false, fetching: null };
+  pireps: FeedState<WxPirep[]> = { data: null, at: 0, ok: false, fetching: null };
+  winds: FeedState<WxWinds> = { data: null, at: 0, ok: false, fetching: null };
   private timers: NodeJS.Timeout[] = [];
 
   // Aviso tras cada poll ADS-B exitoso (nunca tras uno fallido).
@@ -213,6 +226,12 @@ export class AirportPoller {
     loop(ADSB_POLL_SEC * 1000, () => (this.shouldPollAdsb() ? this.fetchAdsb() : Promise.resolve()));
     loop(60000, () => this.fetchAtis());
     loop(300000, () => this.fetchMetar());
+    // Fase 38: cadencias de AWC, cada una en o bajo su ritmo de
+    // publicacion (TAF 10 min, PIREP 5 min, FD horario) y muy por
+    // debajo de la guia de 1 pedido/min por endpoint.
+    loop(600000, () => this.fetchTaf());
+    loop(300000, () => this.fetchPireps());
+    loop(3600000, () => this.fetchWinds());
   }
 
   stop() { this.timers.forEach(clearInterval); }
@@ -226,6 +245,10 @@ export class AirportPoller {
         const ra = retryAfterSec((n) => res.headers.get(n));
         throw new HttpError(res.status, ra);
       }
+      // Fase 38: AWC responde 204 Sin Contenido cuando un producto
+      // no tiene datos (PIREP sin reportes, p. ej.): es exito con
+      // cero resultados, no un error; el llamador recibe null.
+      if (res.status === 204) return null;
       return await res.json();
     } finally {
       clearTimeout(t);
@@ -399,11 +422,118 @@ export class AirportPoller {
     return this.metar.fetching;
   }
 
+  // Fase 38: TAF del aeropuerto. AWC lo actualiza cada 10 min y el
+  // poll va a ese ritmo. Sin TAF emitido (array vacio) el estado
+  // queda en null con ok=true: es un dato honesto, no un error.
+  async fetchTaf(): Promise<void> {
+    if (this.taf.fetching) return this.taf.fetching;
+    this.taf.fetching = (async () => {
+      try {
+        const data = await this.fetchJson(
+          `https://aviationweather.gov/api/data/taf?ids=${this.cfg.icao}&format=json`
+        );
+        const rec = Array.isArray(data) ? data[0] : null;
+        this.taf.data = rec ? normalizeTaf(rec, Date.now()) : null;
+        this.taf.at = Date.now();
+        this.taf.ok = true;
+      } catch (e) {
+        this.taf.ok = false;
+        throw e;
+      }
+    })().finally(() => { this.taf.fetching = null; });
+    return this.taf.fetching;
+  }
+
+  // Fase 38: PIREPs a menos de 100 millas del aeropuerto, ultimas
+  // 2 h (el filtro fino de edad corre en normalizePirep). La forma
+  // bbox del endpoint se cuelga en el gateway de AWC; id+distancia
+  // es la que responde (verificado en vivo 2026-12-21).
+  async fetchPireps(): Promise<void> {
+    if (this.pireps.fetching) return this.pireps.fetching;
+    this.pireps.fetching = (async () => {
+      try {
+        const data = await this.fetchJson(
+          `https://aviationweather.gov/api/data/pirep?id=${this.cfg.icao}&distance=100&format=json`
+        );
+        const now = Date.now();
+        this.pireps.data = (Array.isArray(data) ? data : [])
+          .map((r: any) => normalizePirep(r, now))
+          .filter((p: WxPirep | null): p is WxPirep => p !== null)
+          .sort((a: WxPirep, b: WxPirep) => b.at - a.at)
+          .slice(0, 200);
+        this.pireps.at = Date.now();
+        this.pireps.ok = true;
+      } catch (e) {
+        this.pireps.ok = false;
+        throw e;
+      }
+    })().finally(() => { this.pireps.fetching = null; });
+    return this.pireps.fetching;
+  }
+
+  // Fase 38: vientos en altura FD. El producto fue discontinuado
+  // por la NWS (ver weather.ts): para EEUU el pedido vuelve 400 y
+  // el estado queda "no-disponible"; fuera de EEUU (sin estaciones
+  // FD) queda "sin-datos" sin gastar el pedido. Si el endpoint
+  // volviera a responder texto, se parsea la tabla de la estacion
+  // del aeropuerto (o la alterna BWI para la zona de Washington).
+  async fetchWinds(): Promise<void> {
+    if (this.winds.fetching) return this.winds.fetching;
+    this.winds.fetching = (async () => {
+      const done = (w: WxWinds) => {
+        this.winds.data = w;
+        this.winds.at = Date.now();
+        this.winds.ok = true;
+      };
+      if (!this.cfg.icao.startsWith("K")) {
+        done({ status: "sin-datos", station: null, levels: [], fetchedAt: Date.now() });
+        return;
+      }
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 15000);
+        let text: string;
+        try {
+          const res = await fetch("https://aviationweather.gov/api/data/windtemp?region=bos&fcst=06", {
+            signal: ctrl.signal,
+            headers: { "User-Agent": "Aeropuertitos/0.1 (uso interno)" },
+          });
+          if (!res.ok) throw new HttpError(res.status, retryAfterSec((n) => res.headers.get(n)));
+          text = await res.text();
+        } finally {
+          clearTimeout(t);
+        }
+        const stations = [this.cfg.icao.slice(1), "BWI"];
+        for (const st of stations) {
+          const levels = parseFdWinds(text, st);
+          if (levels.length) {
+            done({ status: "ok", station: st, levels, fetchedAt: Date.now() });
+            return;
+          }
+        }
+        done({ status: "sin-datos", station: null, levels: [], fetchedAt: Date.now() });
+      } catch {
+        done({ status: "no-disponible", station: null, levels: [], fetchedAt: Date.now() });
+      }
+    })().finally(() => { this.winds.fetching = null; });
+    return this.winds.fetching;
+  }
+
   async ensureFresh() {
     const jobs: Promise<void>[] = [];
     if (!this.adsb.at && this.shouldPollAdsb()) jobs.push(this.fetchAdsb().catch(() => {}));
     if (!this.atis.at) jobs.push(this.fetchAtis().catch(() => {}));
     if (!this.metar.at) jobs.push(this.fetchMetar().catch(() => {}));
+    await Promise.all(jobs);
+  }
+
+  // Fase 38: el primer dato de clima lo espera solo /api/weather;
+  // /api/live no paga los tiempos de AWC.
+  async ensureWxFresh() {
+    const jobs: Promise<void>[] = [];
+    if (!this.taf.at) jobs.push(this.fetchTaf().catch(() => {}));
+    if (!this.pireps.at) jobs.push(this.fetchPireps().catch(() => {}));
+    if (!this.winds.at) jobs.push(this.fetchWinds().catch(() => {}));
     await Promise.all(jobs);
   }
 }

@@ -140,3 +140,76 @@ export interface LiveData {
   // Fase 29: adsb trae ademas at/ageMs (hora del dato) y pollSec.
   feeds: Record<string, { ageSec: number | null; ok: boolean; at?: number | null; ageMs?: number | null; pollSec?: number }>;
 }
+
+// Fase 38: pack de clima AWC (GET /api/weather/:icao). Las formas
+// espejan las del server (server/src/lib/weather.ts).
+export interface WxTafPeriod {
+  from: number;
+  to: number;
+  change: string | null;
+  prob: number | null;
+  windDir: number | null;
+  windKt: number | null;
+  gustKt: number | null;
+  visib: string | null;
+  wx: string | null;
+  clouds: { cover: string; baseFt: number | null; type: string | null }[];
+}
+
+export interface WxTaf {
+  raw: string;
+  issueTime: string | null;
+  validFrom: number;
+  validTo: number;
+  periods: WxTafPeriod[];
+  fetchedAt: number;
+}
+
+export type WxHazardKind = "convective" | "turbulence" | "icing" | "ifr" | "other";
+
+export interface WxSigmet {
+  id: string;
+  source: "sigmet" | "isigmet" | "gairmet";
+  kind: WxHazardKind;
+  hazard: string;
+  label: string;
+  baseFt: number | null;
+  topFt: number | null;
+  from: number;
+  to: number;
+  coords: [number, number][]; // [lon, lat]
+  raw: string;
+}
+
+export interface WxPirep {
+  lat: number;
+  lon: number;
+  at: number;
+  acType: string | null;
+  fltLvlFt: number | null;
+  tbInt: string | null;
+  tbType: string | null;
+  icgInt: string | null;
+  icgType: string | null;
+  tempC: number | null;
+  windDir: number | null;
+  windKt: number | null;
+  raw: string;
+}
+
+export interface WxWinds {
+  status: "ok" | "sin-datos" | "no-disponible";
+  station: string | null;
+  levels: { ft: number; dir: number | null; kt: number | null; tempC: number | null }[];
+  fetchedAt: number;
+}
+
+export interface WxData {
+  now: number;
+  airport: AirportConfig;
+  taf: WxTaf | null;
+  sigmets: WxSigmet[];
+  pireps: WxPirep[];
+  winds: WxWinds | null;
+  feeds: Record<string, { ageSec: number | null; ok: boolean }>;
+}

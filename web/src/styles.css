@@ -166,6 +166,39 @@ a { color: #1565c0; }
 .ink-panel .p-acars-sum { font-size: 11.5px; color: #2b3150; border: 1px dashed #e0dcc9; border-radius: 8px; padding: 6px 8px; margin: 8px 0 0; }
 .ink-panel .p-acars-sum p { margin: 2px 0; }
 
+/* Fase 38: bloques de clima del panel (TAF, vientos, capas). */
+.ink-panel .p-taf { display: grid; gap: 6px; margin: 4px 0 8px; }
+.ink-panel .p-taf-period { border: 1px solid #e0dcc9; border-radius: 8px; padding: 5px 8px; }
+.ink-panel .p-taf-head { font-size: 11px; color: #5b6180; font-variant-numeric: tabular-nums; }
+.ink-panel .p-taf-line { font-size: 12px; color: #2b3150; margin-top: 1px; }
+.ink-panel .p-taf-raw summary { font-size: 11px; color: #5b6180; cursor: pointer; }
+.ink-panel .p-winds { border-collapse: collapse; font-size: 12px; margin: 4px 0 8px; font-variant-numeric: tabular-nums; }
+.ink-panel .p-winds th, .ink-panel .p-winds td { border: 1px solid #e0dcc9; padding: 2px 8px; text-align: left; color: #2b3150; }
+.ink-panel .p-winds th { color: #5b6180; font-weight: 600; }
+.ink-panel .p-wx-note { font-size: 11px; color: #5b6180; }
+
+/* Fase 38: lectura de clima al tocar un aviso o un PIREP en el mapa. */
+.wx-card {
+  position: fixed; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 4;
+  background: #f4f1e6; color: #2b3150; border: 1px solid #2b3150; border-radius: 10px;
+  padding: 10px 28px 10px 12px; max-width: min(320px, calc(100vw - 20px));
+  box-shadow: 0 4px 18px rgb(20 26 34 / 0.25); font-size: 12.5px;
+}
+.wx-card-close {
+  position: absolute; top: 4px; right: 6px; border: none; background: none;
+  font-size: 16px; line-height: 1; color: #5b6180; cursor: pointer; padding: 2px 4px;
+}
+.wx-card-title { font-weight: 700; font-size: 13.5px; }
+.wx-card-sub { color: #5b6180; font-size: 11.5px; margin: 1px 0 6px; }
+.wx-card-row { display: flex; justify-content: space-between; gap: 14px; margin-top: 2px; }
+.wx-card-row span { color: #5b6180; }
+.wx-card-row b { font-variant-numeric: tabular-nums; text-align: right; }
+.wx-card-rawtext {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
+  color: #5b6180; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 6px;
+  max-height: 120px; overflow-y: auto;
+}
+
 /* Modo TV: la capa recibe el toque de salida; el aviso se va solo. */
 .tv-exit { position: fixed; inset: 0; z-index: 5; cursor: none; }
 .tv-exit span {

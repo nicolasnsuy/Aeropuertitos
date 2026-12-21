@@ -46,6 +46,8 @@ export default function GlView({
       // Fase 6: picking por raycast contra los modelos 3D (App lo usa en
       // el click antes que el fallback por anclas proyectadas).
       bridge.pick = (x, y) => renderer?.pick(x, y) ?? null;
+      // Fase 38: picking de clima (SIGMET/PIREP) del renderer vivo.
+      bridge.pickWeather = (x, y) => renderer?.pickWeather(x, y) ?? null;
       // Fase 12.2: estadisticas del renderer vivo para el detalle de
       // Rendimiento del panel (draw calls, triangulos, memoria).
       bridge.getPerfStats = () => renderer?.getPerfStats() ?? null;
@@ -59,6 +61,7 @@ export default function GlView({
       canvas.removeEventListener("webglcontextlost", onLost);
       canvas.removeEventListener("webglcontextrestored", onRestored);
       bridge.pick = null;
+      bridge.pickWeather = null;
       bridge.getPerfStats = null;
       try {
         renderer?.dispose();

@@ -17,7 +17,8 @@ import type { CollectionState } from "../collection";
 import type { GlBridge } from "../gl/renderer";
 import { resolveLivery } from "../liveries";
 import type { SelectedInfo } from "../selectedInfo";
-import type { AirportConfig, LiveAircraft, LiveData } from "../types";
+import type { AirportConfig, LiveAircraft, LiveData, WxData, WxTaf, WxWinds } from "../types";
+import { formatTafVisib, splitWxString, type WxLayers } from "../wx";
 import Preview from "./Preview";
 
 type Page = "inicio" | "coleccion" | "creditos" | "detalle";
@@ -34,6 +35,10 @@ export interface PanelProps {
   onFocus: (icao: string) => void;
   live: LiveData | null;
   localTime: string | null;
+  // Fase 38: clima AWC del aeropuerto de enfoque y toggles de capa.
+  wx: WxData | null;
+  wxLayers: WxLayers;
+  onWxLayers: (layers: WxLayers) => void;
   // Segundos de retraso vigentes, o null en tiempo real.
   delaySec: number | null;
   light: LightMode;
@@ -404,7 +409,7 @@ function CollectionPage({ bridge, collection, onResetCollection }: PanelProps) {
   );
 }
 
-function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, onFocus, airports, fmtAge, light, onLight }: PanelProps) {
+function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, onFocus, airports, fmtAge, light, onLight, wx, wxLayers, onWxLayers }: PanelProps) {
   const lang = useLang();
   const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const air = live?.aircraft.filter((a) => !a.ground).length ?? 0;
@@ -439,6 +444,22 @@ function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, on
       ) : <p>{tr("detail.noMetar")}</p>}
       <h2>ATIS {live?.atis?.code ?? ""}</h2>
       <p className="p-atis">{live?.atis?.text ?? tr("detail.noAtis")}</p>
+      <h2>{tr("wx.taf")}</h2>
+      {wx?.taf ? <TafBlock taf={wx.taf} /> : <p>{tr("wx.tafNone")}</p>}
+      <h2>{tr("wx.winds")}</h2>
+      {wx?.winds ? <WindsBlock winds={wx.winds} /> : <p>{tr("wx.windsNone")}</p>}
+      <h2>{tr("wx.layers")}</h2>
+      <div className="p-scenes" role="group" aria-label={tr("wx.layers")}>
+        <button aria-pressed={wxLayers.sigmet} onClick={() => onWxLayers({ ...wxLayers, sigmet: !wxLayers.sigmet })}>
+          {tr("wx.layerSigmet")}
+        </button>
+        <button aria-pressed={wxLayers.pirep} onClick={() => onWxLayers({ ...wxLayers, pirep: !wxLayers.pirep })}>
+          {tr("wx.layerPirep")}
+        </button>
+      </div>
+      <p className="p-wx-note">{tr("wx.coverage")}</p>
+      {wx && wx.sigmets.length > 0 && <p>{tr("wx.activeSigmets", { n: wx.sigmets.length })}</p>}
+      {wx && wx.pireps.length > 0 && <p>{tr("wx.activePireps", { n: wx.pireps.length })}</p>}
       <h2>{tr("detail.light")}</h2>
       <div className="p-scenes" role="group" aria-label={tr("detail.lightGroup")}>
         {([["auto", "light.auto"], ["dia", "light.day"], ["noche", "light.night"]] as [LightMode, string][]).map(([id, key]) => (
@@ -449,6 +470,117 @@ function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, on
       {live && Object.entries(live.feeds).map(([name, f]) => (
         <Row key={name} k={name}>{f.ok ? fmtAge(f.ageSec) : tr("detail.feedError")}</Row>
       ))}
+      {wx && Object.entries(wx.feeds).map(([name, f]) => (
+        <Row key={`wx-${name}`} k={`wx ${name}`}>{f.ok ? fmtAge(f.ageSec) : tr("detail.feedError")}</Row>
+      ))}
+    </>
+  );
+}
+
+// Fase 38: formateador UTC corto compartido por los bloques de clima.
+const wxUtcFmt = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+  hour12: false,
+});
+
+// Fase 38: TAF decodificado por periodos (cambio, vigencia, viento,
+// visibilidad, tiempo presente traducido token a token y nubes) con
+// el crudo detras de un desplegable, como el ATIS.
+function TafBlock({ taf }: { taf: WxTaf }) {
+  const lang = useLang();
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
+  const tok = (code: string) => {
+    const k = `wx.tok.${code}`;
+    const v = tr(k);
+    return v === k ? code : v;
+  };
+  return (
+    <div className="p-taf">
+      {taf.periods.map((p, i) => {
+        const wxText = p.wx
+          ? splitWxString(p.wx)
+              .map((g) =>
+                [
+                  g.intensity === "VC" ? tok("VC") : g.intensity,
+                  ...g.tokens.map(tok),
+                ]
+                  .filter(Boolean)
+                  .join(" ")
+              )
+              .join(", ")
+          : "";
+        const cloudsText = p.clouds
+          .map((c) => {
+            const k = `wx.cover.${c.cover}`;
+            const name = tr(k) === k ? c.cover : tr(k);
+            return `${name}${c.baseFt != null ? ` ${c.baseFt} ft` : ""}${c.type ? ` ${c.type}` : ""}`;
+          })
+          .join(", ");
+        const parts = [
+          p.windDir != null || p.windKt != null
+            ? tr("detail.windValue", {
+                dir: p.windDir ?? "VRB",
+                kt: p.windKt ?? "?",
+                gust: p.gustKt ?? "",
+              })
+            : "",
+          formatTafVisib(p.visib) ?? "",
+          wxText,
+          cloudsText,
+        ].filter(Boolean);
+        return (
+          <div key={i} className="p-taf-period">
+            <div className="p-taf-head">
+              {p.change ? `${tr(`wx.change.${p.change}`)} ` : ""}
+              {p.prob != null ? `${tr("wx.prob", { n: p.prob })} ` : ""}
+              {wxUtcFmt.format(new Date(p.from))}–{wxUtcFmt.format(new Date(p.to))}Z
+            </div>
+            <div className="p-taf-line">{parts.join(" · ")}</div>
+          </div>
+        );
+      })}
+      <details className="p-taf-raw">
+        <summary>{tr("wx.tafRaw")}</summary>
+        <p className="p-atis">{taf.raw}</p>
+      </details>
+    </div>
+  );
+}
+
+// Fase 38: vientos en altura FD como tabla compacta, o el estado
+// honesto cuando el producto no esta disponible para el aeropuerto.
+function WindsBlock({ winds }: { winds: WxWinds }) {
+  const lang = useLang();
+  const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
+  if (winds.status === "no-disponible") return <p>{tr("wx.windsUnavailable")}</p>;
+  if (winds.status !== "ok" || winds.levels.length === 0) return <p>{tr("wx.windsNone")}</p>;
+  return (
+    <>
+      {winds.station && <p>{tr("wx.windStation", { v: winds.station })}</p>}
+      <table className="p-winds">
+        <thead>
+          <tr>
+            <th>{tr("wx.level")}</th>
+            <th>{tr("detail.wind")}</th>
+            <th>{tr("detail.temperature")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {winds.levels.map((l) => (
+            <tr key={l.ft}>
+              <td>{l.ft.toLocaleString(intlLocale(lang))} ft</td>
+              <td>
+                {l.dir != null && l.kt != null
+                  ? `${String(l.dir).padStart(3, "0")}° / ${l.kt} kt`
+                  : "-"}
+              </td>
+              <td>{l.tempC != null ? `${l.tempC} °C` : "-"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </>
   );
 }
@@ -461,6 +593,7 @@ const Credits = () => {
       <p>{tr("credits.map")}</p>
       <p>{tr("credits.aircraft")}</p>
       <p>{tr("credits.atis")}</p>
+      <p>{tr("credits.wx")}</p>
       <p>{tr("credits.acars")}</p>
       <p>{tr("credits.simulated")}</p>
       <p>{tr("credits.fan")}</p>

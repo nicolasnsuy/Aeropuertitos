@@ -195,6 +195,8 @@ import { JetBridgeLayer } from "./jetBridgeLayer";
 import { LifeLayer } from "./lifeLayer";
 import { EggLayer } from "./eggLayer";
 import { CloudRing, HoldLamps, RouteRibbon } from "./fieldMarks";
+import { WxLayer } from "./wxLayer";
+import type { WxScene } from "../wx";
 import { buildRunwayMeshes, type RunwayMeshHandle } from "./runwayMesh";
 import { buildHolds, occupiedRunways, type HoldModel } from "../holdLights";
 import { standBoxes } from "../inkGround";
@@ -271,6 +273,16 @@ export interface GlBridge {
   getAircraft(): GlAircraftState[];
   // Ruta de rodaje a dibujar (marco de la escena), o null (Fase 22).
   getRoute(): [number, number][] | null;
+  // Fase 38: escena de clima ya proyectada al marco comun (wx.ts),
+  // o null si las capas estan apagadas o todavia no hay datos. La
+  // capa compara por identidad: devolver el mismo objeto entre
+  // polls es lo que evita reconstruir geometria por frame.
+  getWeather(): WxScene | null;
+  // Fase 38: picking de clima por raycast (poligonos SIGMET y marcas
+  // PIREP). GlView escribe aca la funcion del renderer vivo; App la
+  // usa cuando el click no acierta ningun avion. Devuelve el id
+  // ("sig:<id>" o el id del PIREP) o null.
+  pickWeather: ((clientX: number, clientY: number) => string | null) | null;
   // maxPx (Fase 11): tope del lado largo de ESTA textura; en Regional
   // el renderer pide 2048 por placa para no duplicar memoria de GPU.
   // Sin el parametro manda el tope de calidad, como siempre.
@@ -621,6 +633,8 @@ export class GlRenderer {
   private preview: AircraftPreview | null = null;
   private route: RouteRibbon | null = null;
   private clouds: CloudRing | null = null;
+  // Fase 38: capa de clima (SIGMET/PIREP), se crea siempre.
+  private wx: WxLayer | null = null;
   private ring: THREE.Mesh;
   private aircraft = new Map<string, AircraftNode>();
   private sceneSig = "";
@@ -739,6 +753,7 @@ export class GlRenderer {
     } else {
       this.setupEnvironment();
     }
+    this.wx = new WxLayer(this.scene);
 
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 100, 26000);
     this.camera.layers.enable(NO_OUTLINE_LAYER);
@@ -874,6 +889,7 @@ export class GlRenderer {
     this.preview?.dispose();
     this.route?.dispose();
     this.clouds?.dispose();
+    this.wx?.dispose();
     this.disposePlates(true);
     this.clearVehicles();
     this.clearTiles();
@@ -1038,6 +1054,28 @@ export class GlRenderer {
           if (hex) return hex;
           o = o.parent;
         }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Fase 38: picking de clima, el mismo raycast contra las mallas
+  // pickables de la capa (rellenos SIGMET y discos PIREP).
+  pickWeather(clientX: number, clientY: number): string | null {
+    try {
+      if (!this.wx) return null;
+      const targets = this.wx.pickables();
+      if (!targets.length) return null;
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+      this.pickNdc.set((clientX / W) * 2 - 1, -(clientY / H) * 2 + 1);
+      this.raycaster.setFromCamera(this.pickNdc, this.camera);
+      const hits = this.raycaster.intersectObjects(targets, false);
+      for (const hit of hits) {
+        const id = (hit.object.userData as { wxId?: string }).wxId;
+        if (id) return id;
       }
       return null;
     } catch {
@@ -2595,6 +2633,8 @@ export class GlRenderer {
     }
     this.route?.set(this.bridge.getRoute(), view.scale);
     this.clouds?.update(tSec);
+    // Fase 38: clima; el set es no-op si los datos no cambiaron.
+    this.wx?.set(this.bridge.getWeather());
   }
 
   private clearVehicles(): void {
