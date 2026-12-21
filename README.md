@@ -1275,6 +1275,25 @@ Verificación: tests del server con fetch mockeado y reloj falso (la suite no ha
 - La vista final en el iPad/PC de Nico (cómo se leen los mensajes en la ficha) se confirma tras el despliegue, como siempre.
 - El chequeo en vivo gastó un puñado de pedidos reales (el número exacto va en el reporte de la fase); la densidad de mensajes ACARS por vuelo depende de la cobertura de estaciones de Airframes en cada zona y hora: un vuelo sin mensajes en cobertura es un resultado normal, no un error.
 
+## Fase 34: ACARS legible (parser local, cero pedidos extra)
+
+La Fase 33 mostraba los mensajes tal como venían, y en la práctica eso era ilegible: filas sueltas tipo `F;1065;0;15:11:59;3` o `M;0800GENE001;0;15:13:13;4` sin ninguna explicación. La Fase 34 agrega un parser puro del lado web (`web/src/acarsParse.ts`) que trabaja **solo con lo que la Fase 33 ya trae y guarda**: no hay endpoints nuevos ni un solo pedido más a Airframes (las guardas de cupo del server quedan intactas, y hay un test que afirma que parsear nunca toca la red).
+
+Para parsear bien hubo que mirar el payload real (vuelo de N720AB, en vivo): cada mensaje de `GET /v1/flights/{dbId}/messages` trae 31 campos, y la Fase 33 se quedaba con 8. Ahora el normalizador del server conserva también modo, bloque, número de mensaje, acuse, dirección del enlace, tipo de fuente, frecuencia, nivel, error, hex de origen/destino, posición y aeropuertos cuando vienen, y el objeto `details` con lo que el propio Airframes ya decodifica (campos sueltos, resumen y a veces posición). Las entradas viejas del store simplemente no tienen esos campos y el parser los tolera. No existe campo `sublabel` en el payload: la subetiqueta, cuando importa, va dentro del texto o la resuelve `details` (p. ej. la aplicación ARINC 622).
+
+Qué hace el parser, por familia:
+
+- **Diccionario de etiquetas** (68 entradas, tabla estándar ARINC 620 más la documentación de decodificación de Airframes): cada mensaje muestra un chip con la etiqueta y su nombre en español («Prueba de enlace», «Salida de puerta y combustible (OUT)», «Pedido de ATIS», «Datos de motor»…). Lo que no está en el diccionario se dice en claro: «Etiqueta XX (sin decodificar)», con el cuerpo a la vista.
+- **Informes con punto y coma** (la captura de N720AB): la cabecera se separa en campos con nombres seguros (matrícula, fecha y hora del informe, versión del sistema; el resto «código», «referencia», «valor») y las filas `F;…`/`M;…` se agregan: cuántos registros hay, de qué tipos, qué códigos aparecen y entre qué horas. Una fila suelta se muestra campo por campo (tipo, código, indicador, hora del evento, secuencia). Es un formato propietario del sistema del avión y la UI lo dice: **no se inventa el significado de códigos como `GENE` o `1999`**.
+- **Tramas de enlace VDL2 sin etiqueta**: el resumen de Airframes manda (handoff con posición y destino, «listo para recibir»), con la posición y la altitud como campos.
+- **CPDLC**: si `details` identifica la aplicación ARINC 622 CPDLC, el mensaje se presenta como tal, con los campos que Airframes decodificó.
+- **Etiqueta 44**: es la familia cifrada documentada en la literatura de seguridad de ACARS (cifrado por sustitución propietario; debajo suele haber informes de estado). Se presenta como «Mensaje cifrado» y no se finge lectura; si alguna 44 viniera en claro, se trata como informe de estado con OOOI y posición.
+- **Contenido en claro**: patrones OOOI (`OUT 1415 OFF 1432…`), posiciones compactas (`N3851.2/W07727.3`) y texto METAR se reconocen y salen como campos; el texto libre y el METAR pasan tal cual, legibles.
+- **Cabecera por vuelo**: conteo de mensajes por tipo, los tiempos OOOI si se pudieron leer y la última posición conocida entre los mensajes mostrados.
+- El cuerpo crudo de cada mensaje queda detrás de un «ver crudo» desplegable; la línea de uso («Airframes hoy: X/500») y todos los estados de la Fase 33 quedan como estaban.
+
+Verificación: fixtures de test construidas con las formas reales del payload inspeccionado (incluidas las filas exactas de la captura de N720AB), y la cadena completa (normalizador del server + parser) corrida en seco sobre la respuesta real capturada: el informe CURRPT de ese vuelo sale con sus 32 registros agregados y los handoff con su posición. El chequeo en vivo se limitó a inspeccionar el payload (2 pedidos reales); el resto fue offline, sin gastar cupo.
+
 ## Ideas futuras (sin fecha)
 
 - Cuando Nico lo destrabe: transcripciones ATC (LiveATC) y SFO completo (flysfo, BART, Caltrain).

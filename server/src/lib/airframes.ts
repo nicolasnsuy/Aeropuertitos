@@ -50,6 +50,42 @@ export interface AcarsMessage {
   station: string | null;
   tail: string | null;
   flightNumber: string | null;
+  // Fase 34: campos crudos que la API ya devolvia y la Fase 33
+  // descartaba al normalizar. El parser legible del cliente trabaja
+  // solo con esto (cero pedidos extra); son opcionales porque las
+  // entradas viejas del store no los tienen.
+  mode?: string | null;
+  blockId?: string | null;
+  messageNumber?: string | null;
+  ack?: string | null;
+  linkDirection?: "uplink" | "downlink" | null;
+  sourceType?: string | null;
+  frequency?: number | null;
+  level?: number | null;
+  error?: number | null;
+  fromHex?: string | null;
+  toHex?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  altitude?: number | null;
+  departingAirport?: string | null;
+  destinationAirport?: string | null;
+  details?: AcarsDetails | null;
+}
+
+// Lo que Airframes ya decodifica de cada mensaje (details): campos
+// sueltos (From/To, estado del avion, aplicacion ARINC 622, etc.),
+// un resumen y a veces una posicion. Se conserva tal cual, acotado.
+export interface AcarsDetailField {
+  label: string;
+  value: string;
+}
+
+export interface AcarsDetails {
+  kind: string | null;
+  summary: string | null;
+  fields: AcarsDetailField[];
+  position: { lat: number; lon: number; alt: number | null } | null;
 }
 
 export interface LiveFlight {
@@ -202,6 +238,43 @@ function toIsoTimestamp(v: unknown): string | null {
   return null;
 }
 
+const numOrNull = (v: unknown): number | null => {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+};
+
+const strOrNull = (v: unknown): string | null =>
+  typeof v === "string" && v !== "" ? v : v != null && typeof v !== "object" ? String(v) : null;
+
+export function normalizeDetails(raw: unknown): AcarsDetails | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as any;
+  const fields: AcarsDetailField[] = [];
+  if (Array.isArray(d.fields)) {
+    for (const f of d.fields) {
+      if (f && typeof f.label === "string" && typeof f.value === "string") {
+        fields.push({ label: f.label, value: f.value });
+      }
+      if (fields.length >= 24) break;
+    }
+  }
+  let position: AcarsDetails["position"] = null;
+  const p = d.position;
+  if (p && typeof p === "object" && numOrNull(p.lat) !== null && numOrNull(p.lon) !== null) {
+    position = { lat: numOrNull(p.lat)!, lon: numOrNull(p.lon)!, alt: numOrNull(p.alt) };
+  }
+  return {
+    kind: strOrNull(d.kind),
+    summary: strOrNull(d.summary),
+    fields,
+    position,
+  };
+}
+
 export function normalizeMessage(raw: any): AcarsMessage {
   const m = raw && typeof raw === "object" ? raw : {};
   const label = Array.isArray(m.label)
@@ -237,6 +310,25 @@ export function normalizeMessage(raw: any): AcarsMessage {
         : typeof m.flight === "string"
           ? m.flight
           : null,
+    // Fase 34: el resto del payload real, sin interpretar.
+    mode: strOrNull(m.mode),
+    blockId: strOrNull(m.blockId),
+    messageNumber: strOrNull(m.messageNumber),
+    ack: strOrNull(m.ack),
+    linkDirection:
+      m.linkDirection === "uplink" || m.linkDirection === "downlink" ? m.linkDirection : null,
+    sourceType: strOrNull(m.sourceType),
+    frequency: numOrNull(m.frequency),
+    level: numOrNull(m.level),
+    error: numOrNull(m.error),
+    fromHex: strOrNull(m.fromHex),
+    toHex: strOrNull(m.toHex),
+    latitude: numOrNull(m.latitude),
+    longitude: numOrNull(m.longitude),
+    altitude: numOrNull(m.altitude),
+    departingAirport: strOrNull(m.departingAirport),
+    destinationAirport: strOrNull(m.destinationAirport),
+    details: normalizeDetails(m.details),
   };
 }
 

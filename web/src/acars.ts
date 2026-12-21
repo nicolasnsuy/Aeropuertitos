@@ -13,6 +13,39 @@ export interface AcarsMessage {
   station: string | null;
   tail: string | null;
   flightNumber: string | null;
+  // Fase 34: campos crudos del payload de Airframes que el server
+  // ahora conserva (antes se descartaban). El parser legible
+  // (acarsParse.ts) trabaja solo con esto; son opcionales porque
+  // las entradas viejas del store del server no los tienen.
+  mode?: string | null;
+  blockId?: string | null;
+  messageNumber?: string | null;
+  ack?: string | null;
+  linkDirection?: "uplink" | "downlink" | null;
+  sourceType?: string | null;
+  frequency?: number | null;
+  level?: number | null;
+  error?: number | null;
+  fromHex?: string | null;
+  toHex?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  altitude?: number | null;
+  departingAirport?: string | null;
+  destinationAirport?: string | null;
+  details?: AcarsDetails | null;
+}
+
+export interface AcarsDetailField {
+  label: string;
+  value: string;
+}
+
+export interface AcarsDetails {
+  kind: string | null;
+  summary: string | null;
+  fields: AcarsDetailField[];
+  position: { lat: number; lon: number; alt: number | null } | null;
 }
 
 export type AcarsState =

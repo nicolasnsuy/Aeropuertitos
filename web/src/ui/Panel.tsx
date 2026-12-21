@@ -2,14 +2,14 @@
 // ficha del avion. En el celular es una hoja inferior.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  acarsBody,
-  acarsRaw,
   acarsStateText,
   acarsUrl,
   acarsUsageText,
   formatAcarsTime,
+  type AcarsMessage,
   type AcarsResponse,
 } from "../acars";
+import { formatLatLon, parseAcarsMessage, summarizeAcarsFlight } from "../acarsParse";
 import { collectionCards } from "../collectionInk";
 import type { CollectionState } from "../collection";
 import type { GlBridge } from "../gl/renderer";
@@ -227,23 +227,103 @@ function AcarsSection({ icao, callsign, tail, hex }: { icao: string; callsign: s
   );
 }
 
+// Fase 34: cada mensaje se muestra parseado (acarsParse.ts, puro y
+// local): chip de etiqueta con su nombre legible, campos con nombre
+// y resumen; el cuerpo crudo queda detras de «ver crudo».
+function acarsMetaBits(m: AcarsMessage): string[] {
+  const bits: string[] = [];
+  const link =
+    m.sourceType === "vdl"
+      ? "VDL2"
+      : m.sourceType === "acars"
+        ? "ACARS"
+        : m.sourceType === "hfdl"
+          ? "HFDL"
+          : m.sourceType === "aero-acars" || m.sourceType === "satcom"
+            ? "SATCOM"
+            : null;
+  if (link) bits.push(link);
+  if (typeof m.frequency === "number") bits.push(`${m.frequency} MHz`);
+  if (m.linkDirection === "downlink") bits.push("↓ del avión");
+  if (m.linkDirection === "uplink") bits.push("↑ al avión");
+  const ground = m.linkDirection === "downlink" ? m.toHex : m.linkDirection === "uplink" ? m.fromHex : null;
+  if (ground) bits.push(`est. ${ground}`);
+  if (m.station) bits.push(m.station);
+  if (m.blockId) bits.push(`bloque ${m.blockId}`);
+  if (m.messageNumber) bits.push(`nº ${m.messageNumber}`);
+  if (typeof m.error === "number" && m.error > 0) bits.push(`error ${m.error}`);
+  return bits;
+}
+
+function AcarsMsg({ m }: { m: AcarsMessage }) {
+  const parsed = parseAcarsMessage(m);
+  const raw = (m.text ?? "").trim();
+  const showRaw = raw !== "" && raw !== (parsed.summary ?? "").trim();
+  return (
+    <li className="p-acars-msg">
+      <div className="p-acars-meta">
+        <span>{formatAcarsTime(m.timestamp)}</span>
+        {m.label && <b className="p-acars-chip">{m.label}</b>}
+        <span>{parsed.kindName}</span>
+        {acarsMetaBits(m).map((b) => (
+          <span key={b}>{b}</span>
+        ))}
+      </div>
+      <p className="p-acars-title">{parsed.title}</p>
+      {parsed.fields.length > 0 && (
+        <dl className="p-acars-fields">
+          {parsed.fields.map((f, i) => (
+            <div key={i} className="p-acars-field">
+              <dt>{f.name}</dt>
+              <dd>{f.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {parsed.summary && <p className="p-acars-text">{parsed.summary}</p>}
+      {showRaw && (
+        <details className="p-acars-details">
+          <summary>ver crudo</summary>
+          <p className="p-acars-raw">{raw}</p>
+        </details>
+      )}
+    </li>
+  );
+}
+
 function AcarsResult({ data }: { data: AcarsResponse }) {
   const note = acarsStateText(data);
+  const flight = useMemo(() => summarizeAcarsFlight(data.messages), [data.messages]);
+  const oooiParts = flight?.oooi
+    ? (["OUT", "OFF", "ON", "IN"] as const)
+        .map((k) => {
+          const v = flight.oooi?.[k.toLowerCase() as "out" | "off" | "on" | "in"];
+          return v ? `${k} ${v}` : null;
+        })
+        .filter((p): p is string => p !== null)
+    : [];
   return (
     <>
       {note && <p>{note}</p>}
+      {flight && data.messages.length > 1 && (
+        <div className="p-acars-sum">
+          <p>
+            {flight.total} mensajes: {flight.byKind.map((k) => `${k.count} ${k.name}`).join(" · ")}
+          </p>
+          {oooiParts.length > 0 && <p>OOOI: {oooiParts.join(" · ")}</p>}
+          {flight.lastPosition && (
+            <p>
+              Última posición: {formatLatLon(flight.lastPosition)}
+              {flight.lastPosition.altFt !== null ? ` · ${flight.lastPosition.altFt} ft` : ""} ·{" "}
+              {formatAcarsTime(flight.lastPosition.at)}
+            </p>
+          )}
+        </div>
+      )}
       {data.messages.length > 0 && (
         <ul className="p-acars-list">
           {data.messages.map((m, i) => (
-            <li key={m.id ?? i} className="p-acars-msg">
-              <div className="p-acars-meta">
-                <span>{formatAcarsTime(m.timestamp)}</span>
-                {m.label && <b>{m.label}</b>}
-                {m.station && <span>{m.station}</span>}
-              </div>
-              {acarsBody(m) && <p className="p-acars-text">{acarsBody(m)}</p>}
-              {acarsRaw(m) && <p className="p-acars-raw">{acarsRaw(m)}</p>}
-            </li>
+            <AcarsMsg key={m.id ?? i} m={m} />
           ))}
         </ul>
       )}

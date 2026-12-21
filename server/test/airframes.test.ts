@@ -255,6 +255,78 @@ describe("normalizacion", () => {
     expect(m.station).toBe("K-IAD2");
     expect(m.flightNumber).toBe("UA1");
   });
+
+  it("Fase 34: normalizeMessage conserva los campos crudos del payload real", () => {
+    // Payload real (N720AB, 2026-12-21): un _d de VDL2 y un handoff
+    // sin etiqueta con posicion en details.
+    const uld = normalizeMessage({
+      id: 8561661886, source: "dumpvdl2", sourceType: "vdl", linkDirection: "uplink",
+      fromHex: "11142A", toHex: "A9A38E", timestamp: "2026-12-21T17:07:00.264Z",
+      tail: "N720AB", flightNumber: null, frequency: 136.65, level: -48, error: 0,
+      mode: "2", label: "_d", blockId: "X", messageNumber: null, ack: "7",
+      text: "",
+      details: {
+        v: 1, kind: "ACARS", summary: "ACARS",
+        fields: [
+          { label: "From", value: "Ground station 11142A" },
+          { label: "Noise level", value: "-55.2 dBFS" },
+        ],
+      },
+      departingAirport: null, destinationAirport: null,
+      latitude: null, longitude: null, altitude: null,
+    });
+    expect(uld.mode).toBe("2");
+    expect(uld.blockId).toBe("X");
+    expect(uld.ack).toBe("7");
+    expect(uld.linkDirection).toBe("uplink");
+    expect(uld.sourceType).toBe("vdl");
+    expect(uld.frequency).toBe(136.65);
+    expect(uld.level).toBe(-48);
+    expect(uld.error).toBe(0);
+    expect(uld.fromHex).toBe("11142A");
+    expect(uld.toHex).toBe("A9A38E");
+    expect(uld.details?.kind).toBe("ACARS");
+    expect(uld.details?.fields).toHaveLength(2);
+    expect(uld.details?.position).toBeNull();
+
+    const handoff = normalizeMessage({
+      id: 8561377070, sourceType: "vdl", linkDirection: "downlink",
+      fromHex: "A9A38E", toHex: "11142A", timestamp: "2026-12-21T16:46:29.875Z",
+      tail: null, frequency: 136.65, label: null, text: null,
+      latitude: 37.799999, longitude: -77.800003, altitude: 19000,
+      destinationAirport: "KIAD",
+      details: {
+        v: 1, kind: "Handoff Initiation",
+        summary: "Handoff Initiation · 37.8000, -77.8000 · 19000 ft · to KIAD",
+        fields: [{ label: "Destination airport", value: "KIAD" }],
+        position: { alt: 19000, lat: 37.799999, lon: -77.800003 },
+      },
+    });
+    expect(handoff.latitude).toBe(37.799999);
+    expect(handoff.altitude).toBe(19000);
+    expect(handoff.destinationAirport).toBe("KIAD");
+    expect(handoff.details?.position).toEqual({ lat: 37.799999, lon: -77.800003, alt: 19000 });
+    expect(handoff.details?.summary).toContain("19000 ft");
+  });
+
+  it("Fase 34: los campos crudos sobreviven al store (serialize/parse)", () => {
+    const t = Date.parse("2026-12-21T15:00:00Z");
+    const store = emptyStore(t);
+    const m = normalizeMessage({
+      id: 9, timestamp: "2026-12-21T15:00:00Z", label: "H1", text: "F;1065;0;15:11:59;3",
+      mode: "2", blockId: "4", messageNumber: "C02E", ack: "!", frequency: 136.65,
+      linkDirection: "downlink", sourceType: "vdl", fromHex: "A9A38E", toHex: "11142A",
+    });
+    store.entries.set("tail:N720AB", {
+      key: "tail:N720AB", flightId: 5, callsign: "TWY828", tail: "N720AB",
+      found: true, messages: [m], fetchedAt: t,
+    });
+    const back = parseStore(JSON.parse(JSON.stringify(serializeStore(store))), t);
+    const bm = back.entries.get("tail:N720AB")?.messages[0];
+    expect(bm?.blockId).toBe("4");
+    expect(bm?.messageNumber).toBe("C02E");
+    expect(bm?.frequency).toBe(136.65);
+  });
 });
 
 describe("persistencia del store", () => {
