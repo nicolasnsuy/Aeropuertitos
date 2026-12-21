@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   GestureTracker,
+  clampScale,
   isTap,
   pairAngleDeg,
   pinchView,
@@ -47,6 +48,34 @@ describe("zoomAtPoint", () => {
   it("respeta los limites de escala", () => {
     expect(zoomAtPoint(view(), 500, 400, 1000, W, H).scale).toBe(2.5);
     expect(zoomAtPoint(view(), 500, 400, 0.0001, W, H).scale).toBe(0.012);
+  });
+});
+
+describe("clampScale con piso de escena (Fase 39)", () => {
+  it("sin piso conserva el comportamiento histórico", () => {
+    expect(clampScale(0.05)).toBeCloseTo(0.05);
+    expect(clampScale(0.001)).toBeCloseTo(0.012);
+    expect(clampScale(99)).toBeCloseTo(2.5);
+  });
+  it("el piso de escena frena el alejamiento y no toca el acercamiento", () => {
+    expect(clampScale(0.05, 0.115)).toBeCloseTo(0.115);
+    expect(clampScale(0.115, 0.115)).toBeCloseTo(0.115);
+    expect(clampScale(0.4, 0.115)).toBeCloseTo(0.4);
+  });
+  it("un piso inválido o menor al global se ignora; uno gigante no bloquea el zoom", () => {
+    expect(clampScale(0.05, 0)).toBeCloseTo(0.05);
+    expect(clampScale(0.05, NaN)).toBeCloseTo(0.05);
+    expect(clampScale(0.05, 0.004)).toBeCloseTo(0.05);
+    expect(clampScale(0.5, 99)).toBeCloseTo(2.5);
+  });
+  it("zoomAtPoint respeta el piso y el ancla no se mueve ni en el tope", () => {
+    const v = view({ scale: 0.2 });
+    const [wx, wy] = screenToWorld(300, 250, v, W, H);
+    const z = zoomAtPoint(v, 300, 250, 0.0001, W, H, 0.115);
+    expect(z.scale).toBeCloseTo(0.115);
+    const [sx, sy] = worldToScreen(wx, wy, z, W, H);
+    expect(sx).toBeCloseTo(300);
+    expect(sy).toBeCloseTo(250);
   });
 });
 

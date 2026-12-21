@@ -164,6 +164,21 @@ describe("proyeccion con orbita", () => {
     expect(a.cy).toBeCloseTo(b.cy, 9);
     expect(a.scale).toBeCloseTo(b.scale, 12);
   });
+  it("zoomAtPointOrbit con piso de escena: alejar repetido nunca baja del piso (Fase 39)", () => {
+    let v = { ...view, scale: 0.5 };
+    for (let i = 0; i < 30; i++) {
+      v = zoomAtPointOrbit(v, orbit(), 500, 400, 0.5, W, H, 0.115);
+      expect(v.scale).toBeGreaterThanOrEqual(0.115);
+    }
+    expect(v.scale).toBeCloseTo(0.115);
+    // Acercar desde el piso sigue libre.
+    const z = zoomAtPointOrbit(v, orbit(), 500, 400, 2, W, H, 0.115);
+    expect(z.scale).toBeCloseTo(0.23);
+    // Sin piso, el alejamiento llega al mínimo global de siempre.
+    let libre = { ...view, scale: 0.5 };
+    for (let i = 0; i < 30; i++) libre = zoomAtPointOrbit(libre, orbit(), 500, 400, 0.5, W, H);
+    expect(libre.scale).toBeCloseTo(0.012);
+  });
 });
 
 describe("huella de suelo (tiles)", () => {

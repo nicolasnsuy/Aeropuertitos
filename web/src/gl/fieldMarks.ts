@@ -2,7 +2,7 @@
 // la vista de tinta (Fase 22).
 import * as THREE from "three";
 import type { HoldModel } from "../holdLights";
-import type { GroundExtent } from "./groundTexture";
+import { backdropRect, sceneFrame, type GroundExtent } from "./groundTexture";
 import { NO_OUTLINE_LAYER } from "./ink";
 
 const LAMPS = 9;
@@ -161,7 +161,10 @@ void main() {
   gl_FragColor = vec4(mix(shade, lit, t), a * 0.98);
 }`,
   });
-  private geo = new THREE.PlaneGeometry(140000, 140000);
+  // Fase 39: el plano es unitario y set() lo escala al rect de fondo
+  // de la escena (antes: 140 x 140 km de ruido fbm sombreado por píxel
+  // sobre toda la pantalla al alejar la vista).
+  private geo = new THREE.PlaneGeometry(1, 1);
   private mesh = new THREE.Mesh(this.geo, this.mat);
 
   constructor(private scene: THREE.Scene) {
@@ -175,6 +178,16 @@ void main() {
   set(extents: GroundExtent[], night: boolean): void {
     this.mesh.visible = extents.length > 0;
     if (!extents.length) return;
+    const frame = sceneFrame(extents);
+    if (frame) {
+      const bd = backdropRect(frame);
+      this.mesh.scale.set(bd.maxX - bd.minX, bd.maxY - bd.minY, 1);
+      this.mesh.position.set(
+        (bd.minX + bd.maxX) / 2,
+        CLOUD_Y,
+        -(bd.minY + bd.maxY) / 2
+      );
+    }
     // La Regional se mira de lejos: nubes mas grandes.
     this.mat.uniforms.cell.value = extents.length > 1 ? 2600 : 620;
     const v = (u: string, e: GroundExtent) => (this.mat.uniforms[u].value as THREE.Vector4).set(e.minX, -e.maxY, e.maxX, -e.minY);

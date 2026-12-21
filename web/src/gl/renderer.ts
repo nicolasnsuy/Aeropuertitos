@@ -70,8 +70,10 @@ import {
 } from "./cameraOrbit";
 import { prefixForCallsign, resolveLivery } from "../liveries";
 import {
+  backdropRect,
   baseTextureMaxPx,
   groundExtent,
+  sceneFrame,
   texturePlan,
   type GroundExtent,
 } from "./groundTexture";
@@ -769,7 +771,10 @@ export class GlRenderer {
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
 
-    const underGeo = new THREE.PlaneGeometry(140000, 140000);
+    // Fase 39: el plano de pasto es unitario y se escala a la escena en
+    // layoutBackdrop() (antes: 140 x 140 km fijos para cualquier
+    // aeropuerto, un mundo gigante sin nada que mirar).
+    const underGeo = new THREE.PlaneGeometry(1, 1);
     this.underMesh = new THREE.Mesh(
       underGeo,
       surface({ color: "#749c49", roughness: 1 })
@@ -1168,7 +1173,26 @@ export class GlRenderer {
       return plate;
     });
     this.applyPalette(night);
-    this.clouds?.set(this.plates.flatMap((p) => groundExtent(p.data.features) ?? []), night);
+    const sceneExtents = this.plates.flatMap((p) => groundExtent(p.data.features) ?? []);
+    this.layoutBackdrop(sceneExtents);
+    this.clouds?.set(sceneExtents, night);
+  }
+
+  // Fase 39: el plano de pasto bajo la escena se estira hasta el rect
+  // de fondo de la escena vigente (marco + expansión de backdropRect)
+  // y nada más: fuera de ahí la vista cae al color de fondo de la
+  // escena, el mismo pasto plano. El anillo de nubes se dimensiona con
+  // el mismo rect en su propio set() (fieldMarks.ts).
+  private layoutBackdrop(extents: GroundExtent[]): void {
+    const frame = sceneFrame(extents);
+    if (!frame) return;
+    const bd = backdropRect(frame);
+    this.underMesh.scale.set(bd.maxX - bd.minX, bd.maxY - bd.minY, 1);
+    this.underMesh.position.set(
+      (bd.minX + bd.maxX) / 2,
+      -0.6,
+      -(bd.minY + bd.maxY) / 2
+    );
   }
 
   private buildPlate(
@@ -1395,6 +1419,26 @@ export class GlRenderer {
     this.fineLru.remove(key);
   }
 
+  // Fase 39: guarda dura de la grilla. Un tile solo existe si su índice
+  // cae dentro del rango de alguna placa (el rango sale de la extensión
+  // con detalle en buildGround): fuera de ahí no hay textura que valga
+  // la pena generar, así la cola venga de allocateTiles o de cualquier
+  // llamador futuro. La asignación ya filtraba por estos rangos; esta
+  // guarda hace el límite imposible de saltear en el punto de gasto.
+  private tileKeyAllowed(key: string): boolean {
+    const fine = key.startsWith(FINE_PREFIX);
+    const parsed = parseTileKey(fine ? key.slice(FINE_PREFIX.length) : key);
+    if (!parsed) return false;
+    for (const p of this.plates) {
+      if (!p.tileRange) continue;
+      const r = fine ? fineRange(p.tileRange) : p.tileRange;
+      if (parsed.i >= r.i0 && parsed.i <= r.i1 && parsed.j >= r.j0 && parsed.j <= r.j1) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Genera UN tile: pide al bridge el canvas de su rectangulo expandido
   // por el sangrado y lo monta como plano sobre la base. Cualquier fallo
   // marca la clave como fallida (no se reintenta hasta el proximo cambio
@@ -1403,6 +1447,10 @@ export class GlRenderer {
     const fine = key.startsWith(FINE_PREFIX);
     const parsed = parseTileKey(fine ? key.slice(FINE_PREFIX.length) : key);
     if (!parsed) return;
+    if (!this.tileKeyAllowed(key)) {
+      this.tileFailed.add(key);
+      return;
+    }
     const size = fine ? FINE_TILE_SIZE_M : TILE_SIZE_M;
     const bleed = fine ? FINE_TILE_BLEED_M : TILE_BLEED_M;
     try {

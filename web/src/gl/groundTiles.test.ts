@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  FINE_TILE_SIZE_M,
   TILE_GEN_BUDGET_MS,
   TILE_GEN_STARVATION_MS,
   TILE_SIZE_M,
@@ -7,6 +8,7 @@ import {
   TileLru,
   allocateTiles,
   expandRect,
+  fineRange,
   nextTilesActive,
   parseTileKey,
   tileCanvasPlan,
@@ -15,6 +17,7 @@ import {
   tileRect,
   tileUvTransform,
   visibleTileKeys,
+  type TileRange,
 } from "./groundTiles";
 
 describe("tileRect / tileKey", () => {
@@ -144,6 +147,49 @@ describe("allocateTiles (tope compartido entre placas, Fase 11)", () => {
     expect(allocateTiles(fp, [], 24)).toEqual([]);
     expect(allocateTiles(fp, [rangeA], 0)).toEqual([]);
     expect(allocateTiles(fp, [rangeA], -1)).toEqual([]);
+  });
+});
+
+describe("allocateTiles: clamp duro a la extensión de la placa (Fase 39)", () => {
+  // Extensiones reales medidas sobre la geometría (con el padding de
+  // groundExtent): KIAD y KDCA corrida al marco común de la Regional.
+  const iad = tileRangeForRect({ minX: -3196, maxX: 2034, minY: -5280, maxY: 2411 });
+  const dcaRegional = tileRangeForRect({ minX: 35017, maxX: 38750, minY: -12710, maxY: -9956 });
+  // La huella más grande que la vista podía tener antes de la Fase 39:
+  // 160 km de ancho por 300 km de huella al piso global de 0,012 px/m.
+  const huellaGigante = { minX: -80000, maxX: 80000, minY: -150000, maxY: 150000 };
+  const enRango = (k: string, r: TileRange) => {
+    const p = parseTileKey(k)!;
+    return p.i >= r.i0 && p.i <= r.i1 && p.j >= r.j0 && p.j <= r.j1;
+  };
+  const total = (r: TileRange) => (r.i1 - r.i0 + 1) * (r.j1 - r.j0 + 1);
+
+  it("ni con la huella gigante sale un tile fuera del rango de la placa", () => {
+    const got = allocateTiles(huellaGigante, [iad], Number.MAX_SAFE_INTEGER);
+    // El rango entero de KIAD son 140 tiles: eso es todo lo que existe.
+    expect(total(iad)).toBe(140);
+    expect(got.length).toBe(140);
+    for (const k of got) expect(enRango(k, iad)).toBe(true);
+  });
+
+  it("el nivel fino tampoco sale de su rango", () => {
+    const fino = fineRange(iad);
+    // Huella de 40 x 40 km: cubre el rango fino entero sin enumerar
+    // millones de candidatos de la huella gigante.
+    const huella = { minX: -20000, maxX: 20000, minY: -20000, maxY: 20000 };
+    const got = allocateTiles(huella, [fino], Number.MAX_SAFE_INTEGER, FINE_TILE_SIZE_M, 0);
+    expect(got.length).toBe(total(fino));
+    for (const k of got) expect(enRango(k, fino)).toBe(true);
+  });
+
+  it("Regional: la unión de rangos no emite tiles del corredor entre campos", () => {
+    const got = allocateTiles(huellaGigante, [iad, dcaRegional], Number.MAX_SAFE_INTEGER);
+    expect(got.length).toBe(total(iad) + total(dcaRegional));
+    for (const k of got) {
+      expect(enRango(k, iad) || enRango(k, dcaRegional)).toBe(true);
+    }
+    // Un tile del medio del corredor (x ~18 km, y ~-6 km) no existe.
+    expect(got).not.toContain("30,-10");
   });
 });
 

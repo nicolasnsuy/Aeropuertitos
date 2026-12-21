@@ -227,10 +227,12 @@ export function zoomAtPointOrbit(
   sy: number,
   factor: number,
   W: number,
-  H: number
+  H: number,
+  // Fase 39: piso de zoom de la escena (ver clampScale en gestures.ts).
+  floor?: number
 ): OrbitView {
   const [wx, wy] = screenToWorldOrbit(sx, sy, view, orbit, W, H);
-  const scale = clampScale(view.scale * factor);
+  const scale = clampScale(view.scale * factor, floor);
   const a = (orbit.azimuthDeg * Math.PI) / 180;
   const cosA = Math.cos(a);
   const sinA = Math.sin(a);

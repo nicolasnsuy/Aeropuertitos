@@ -33,8 +33,18 @@ export interface Pt {
   y: number;
 }
 
-export function clampScale(s: number): number {
-  return Math.min(ZOOM_MAX_SCALE, Math.max(ZOOM_MIN_SCALE, s));
+// Fase 39: piso opcional por escena (el de gestures era global:
+// 0,012 px/m encuadra 160 km en 1920 px, cuando el detalle de un
+// aeropuerto mide 3-8 km). El piso de escena lo calcula App con
+// frameMinScale (gl/groundTexture.ts) y lo pasan los gestos de zoom;
+// sin piso válido manda el global de siempre, y el piso nunca pasa el
+// tope de zoom (una escena diminuta no puede bloquear el acercamiento).
+export function clampScale(s: number, floor?: number): number {
+  const f =
+    floor !== undefined && Number.isFinite(floor) && floor > ZOOM_MIN_SCALE
+      ? Math.min(floor, ZOOM_MAX_SCALE)
+      : ZOOM_MIN_SCALE;
+  return Math.min(ZOOM_MAX_SCALE, Math.max(f, s));
 }
 
 export function isTap(movementPx: number, durationMs: number): boolean {
@@ -79,10 +89,11 @@ export function zoomAtPoint(
   sy: number,
   factor: number,
   W: number,
-  H: number
+  H: number,
+  floor?: number
 ): ViewState {
   const [wx, wy] = screenToWorld(sx, sy, view, W, H);
-  const scale = clampScale(view.scale * factor);
+  const scale = clampScale(view.scale * factor, floor);
   const t = tiltFactor(view.tilt);
   return {
     ...view,
@@ -103,10 +114,11 @@ export function pinchView(
   nextMid: Pt,
   nextDist: number,
   W: number,
-  H: number
+  H: number,
+  floor?: number
 ): ViewState {
   const factor = prevDist > 0 ? nextDist / prevDist : 1;
-  const zoomed = zoomAtPoint(view, prevMid.x, prevMid.y, factor, W, H);
+  const zoomed = zoomAtPoint(view, prevMid.x, prevMid.y, factor, W, H, floor);
   const t = tiltFactor(view.tilt);
   return {
     ...zoomed,

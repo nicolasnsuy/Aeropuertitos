@@ -72,6 +72,111 @@ export interface TexturePlan {
   heightM: number;
 }
 
+// ---------- Fase 39: marco de la escena, piso de zoom y fondo ----------
+// Hasta la Fase 38 el mundo medía 140 x 140 km para todos: dos planos
+// de ese tamaño (el pasto plano y el anillo de nubes con su ruido fbm
+// por píxel) y un piso de zoom global de 0,012 px/m que en una pantalla
+// de 1920 encuadra 160 km de ancho, cuando la extensión con detalle de
+// un aeropuerto mide 3-8 km (la unión Regional, 42 x 15 km). Al alejar
+// la vista el campo quedaba como una mancha en el centro de un mar de
+// ruido que se sombreaba entero en cada frame. La Fase 39 ata todo a la
+// escena: el marco (extensión + margen) define el encuadre más abierto
+// útil y el tamaño de los planos de fondo.
+
+// Margen del marco sobre la extensión con detalle: alcanza para que el
+// borde de nubes (que asoma ~0,9 km contando el ruido) se lea como un
+// marco alrededor del campo y no como un corte sobre el detalle.
+export const SCENE_FRAME_MARGIN_M = 1500;
+
+// Unión de extensiones (en Regional, las de las dos placas en el marco
+// común). Sin extensiones válidas devuelve null.
+export function unionExtents(extents: GroundExtent[]): GroundExtent | null {
+  let out: GroundExtent | null = null;
+  for (const e of extents) {
+    if (!e || !Number.isFinite(e.minX) || !Number.isFinite(e.maxX)) continue;
+    if (!out) {
+      out = { ...e };
+    } else {
+      out.minX = Math.min(out.minX, e.minX);
+      out.maxX = Math.max(out.maxX, e.maxX);
+      out.minY = Math.min(out.minY, e.minY);
+      out.maxY = Math.max(out.maxY, e.maxY);
+    }
+  }
+  return out;
+}
+
+// El marco de la escena: la unión de las extensiones con detalle
+// agrandada por el margen. Es el rectángulo más abierto que vale la
+// pena mirar: más afuera no hay geometría, solo fondo.
+export function sceneFrame(
+  extents: GroundExtent[],
+  marginM: number = SCENE_FRAME_MARGIN_M
+): GroundExtent | null {
+  const u = unionExtents(extents);
+  if (!u) return null;
+  return {
+    minX: u.minX - marginM,
+    maxX: u.maxX + marginM,
+    minY: u.minY - marginM,
+    maxY: u.maxY + marginM,
+  };
+}
+
+// Escala (px/m) a la que el marco entra justo en la pantalla con la
+// órbita dada: la misma cuenta del encuadre inicial de App.tsx (la caja
+// girada por el acimut y comprimida por el factor de inclinación). Es
+// el piso de zoom de la escena: por debajo de esta escala la vista
+// mostraría más mundo que el marco entero. Con datos no finitos o una
+// pantalla sin tamaño devuelve 0 ("sin piso": manda el global).
+export function frameMinScale(
+  frame: GroundExtent,
+  W: number,
+  H: number,
+  orbit: { azimuthDeg: number; tiltFactor: number }
+): number {
+  const w = frame.maxX - frame.minX;
+  const h = frame.maxY - frame.minY;
+  if (!(w > 0) || !(h > 0) || !(W > 0) || !(H > 0)) return 0;
+  const f = orbit.tiltFactor;
+  if (!(f > 0) || !Number.isFinite(f)) return 0;
+  const a = (Math.abs(orbit.azimuthDeg) * Math.PI) / 180;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  const s = Math.min(
+    W / (w * cos + h * sin),
+    H / ((w * sin + h * cos) * f)
+  );
+  return Number.isFinite(s) && s > 0 ? s : 0;
+}
+
+// Cuánto se agranda el marco por lado para los planos de fondo (el
+// pasto plano y el anillo de nubes), como fracción del lado mayor del
+// marco. La huella al piso de zoom es un rombo girado cuyo borde puede
+// pasar el marco (las esquinas de pantalla proyectan más lejos que el
+// centro): con 0,8 la huella al piso queda contenida en el fondo para
+// las pantallas apaisadas habituales (verificado en tests contra la
+// huella real de cameraOrbit para 1366x768 a 2560x1440, en tinta y en
+// cenital). En pantallas extremas (verticales o ultrapanorámicas) la
+// huella puede pasar el fondo en las esquinas lejanas: ahí manda el
+// color plano de fondo de la escena, que es el comportamiento buscado
+// fuera del detalle. Aun así el fondo queda muy por debajo de los
+// 140 km históricos: ~260-700 km² por aeropuerto contra 19.600 km²
+// (la Regional, que abarca dos campos a 37 km, ~10.500 km²).
+export const BACKDROP_EXPAND_SHARE = 0.8;
+
+export function backdropRect(frame: GroundExtent): GroundExtent {
+  const w = frame.maxX - frame.minX;
+  const h = frame.maxY - frame.minY;
+  const m = BACKDROP_EXPAND_SHARE * Math.max(w, h);
+  return {
+    minX: frame.minX - m,
+    maxX: frame.maxX + m,
+    minY: frame.minY - m,
+    maxY: frame.maxY + m,
+  };
+}
+
 export function texturePlan(
   extent: GroundExtent,
   maxPx: number = TEXTURE_MAX_PX

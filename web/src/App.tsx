@@ -53,7 +53,7 @@ import { precomputeBuildings } from "./buildings";
 import GlView from "./gl/GlView";
 import type { GlAircraftState, GlBridge, GlPlateData } from "./gl/renderer";
 import { offsetStands } from "./gl/plates";
-import { groundExtent, texturePlan, type GroundExtent } from "./gl/groundTexture";
+import { frameMinScale, groundExtent, sceneFrame, texturePlan, type GroundExtent } from "./gl/groundTexture";
 import { angleDeltaDeg, deriveStandOrientations, standPointKey, type StandOrientation } from "./standOrientation";
 import {
   STAND_HEADING_TOL_DEG,
@@ -1258,6 +1258,19 @@ export default function App() {
   const sceneAirportsRef = useRef<SceneAirport[]>([]);
   sceneAirportsRef.current = sceneAirports;
 
+  // Fase 39: piso de zoom de la escena vigente. El marco (extensión
+  // con detalle + 1,5 km) es el encuadre más abierto útil: más afuera
+  // no hay geometría, solo fondo. Se calcula al momento de cada gesto
+  // con el tamaño actual de la ventana y la órbita vigente del bridge
+  // (DEFAULT_ORBIT), así nunca queda viejo al redimensionar o cambiar
+  // de escena. Sin extensiones todavía (geometría cargando) devuelve 0
+  // y clampScale cae al piso global de siempre.
+  const zoomFloor = (): number => {
+    const frame = sceneFrame(mapExtentsRef.current);
+    if (!frame) return 0;
+    return frameMinScale(frame, window.innerWidth, window.innerHeight, DEFAULT_ORBIT);
+  };
+
   // Placas de la escena para el renderer WebGL (Fase 11): por
   // aeropuerto, sus features (ya en el marco comun), sus edificios
   // precalculados y sus luces (la misma lista por aeropuerto que el
@@ -1320,7 +1333,7 @@ export default function App() {
     v.scale = clampScale(Math.min(
       (window.innerWidth - card) / (w * Math.cos(a) + h * Math.sin(a)),
       window.innerHeight / ((w * Math.sin(a) + h * Math.cos(a)) * DEFAULT_ORBIT.tiltFactor)
-    ));
+    ), zoomFloor());
     const d = panDeltaOrbit(card / 2, 0, v, DEFAULT_ORBIT);
     v.cx -= d.dx;
     v.cy -= d.dy;
@@ -1844,7 +1857,7 @@ export default function App() {
         // El cambio de distancia zoomea anclado en el punto medio; su
         // movimiento panea.
         const factor = g.prevDist > 0 ? g.nextDist / g.prevDist : 1;
-        const zoomed = zoomAtPointOrbit(v, DEFAULT_ORBIT, g.prevMid.x, g.prevMid.y, factor, window.innerWidth, window.innerHeight);
+        const zoomed = zoomAtPointOrbit(v, DEFAULT_ORBIT, g.prevMid.x, g.prevMid.y, factor, window.innerWidth, window.innerHeight, zoomFloor());
         const d = panDeltaOrbit(g.nextMid.x - g.prevMid.x, g.nextMid.y - g.prevMid.y, zoomed, DEFAULT_ORBIT);
         applyView({ cx: zoomed.cx - d.dx, cy: zoomed.cy - d.dy, scale: zoomed.scale });
         markInteracted();
@@ -1862,7 +1875,7 @@ export default function App() {
       if (e.button === 2) return;
       if (tap.doubleTap) {
         applyView(
-          zoomAtPointOrbit(viewRef.current, DEFAULT_ORBIT, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight)
+          zoomAtPointOrbit(viewRef.current, DEFAULT_ORBIT, tap.x, tap.y, DOUBLE_TAP_ZOOM_FACTOR, window.innerWidth, window.innerHeight, zoomFloor())
         );
         return;
       }
@@ -1940,7 +1953,7 @@ export default function App() {
       const v = viewRef.current;
       const W = window.innerWidth, H = window.innerHeight;
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      applyView(zoomAtPointOrbit(v, DEFAULT_ORBIT, e.clientX, e.clientY, factor, W, H));
+      applyView(zoomAtPointOrbit(v, DEFAULT_ORBIT, e.clientX, e.clientY, factor, W, H, zoomFloor()));
     };
     canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("pointermove", onMove);
@@ -2017,7 +2030,7 @@ export default function App() {
   // misma cuenta que el doble tap pero sin depender del gesto.
   const zoomStep = (factor: number) => {
     const W = window.innerWidth, H = window.innerHeight;
-    const nv = zoomAtPointOrbit(viewRef.current, DEFAULT_ORBIT, W / 2, H / 2, factor, W, H);
+    const nv = zoomAtPointOrbit(viewRef.current, DEFAULT_ORBIT, W / 2, H / 2, factor, W, H, zoomFloor());
     const v = viewRef.current;
     v.cx = nv.cx;
     v.cy = nv.cy;
