@@ -19,7 +19,7 @@
 import { INK } from "./mode";
 import { screenToWorld, tiltFactor, type ViewState } from "./view";
 
-export const TAP_MAX_MOVE_PX = 6;
+export const TAP_MAX_MOVE_PX = 11;
 export const TAP_MAX_MS = 300;
 export const DOUBLE_TAP_MAX_MS = 350;
 export const DOUBLE_TAP_MAX_DIST_PX = 48;

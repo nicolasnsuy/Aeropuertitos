@@ -1,6 +1,7 @@
-// Ocupacion de stands/puertas: un stand esta ocupado si hay un avion en tierra
-// a menos de OCCUPANCY_RADIUS_M de su posicion. Todo en metros locales.
-export const OCCUPANCY_RADIUS_M = 40;
+// Ocupacion de stands/puertas alineada con standMatch del cliente:
+// captura a 25 m, avion detenido, un ocupante por stand, veto de pavimento.
+export const OCCUPANCY_RADIUS_M = 25;
+export const OCCUPANCY_MAX_SPEED_KT = 2;
 
 // Fase 36: veto de pavimento. La cercania pelada asignaba las puertas
 // B/C de KDCA a aviones detenidos sobre la taxilane K (la centerline
@@ -69,6 +70,11 @@ export interface GroundPoint {
   hex: string;
   x: number;
   y: number;
+  speedKt?: number | null;
+}
+
+function isStopped(g: GroundPoint): boolean {
+  return g.speedKt == null || g.speedKt < OCCUPANCY_MAX_SPEED_KT;
 }
 
 export function computeOccupancy(
@@ -79,28 +85,27 @@ export function computeOccupancy(
 ): { list: StandOccupancy[]; occupied: number; byHex: Map<string, string | null> } {
   const list: StandOccupancy[] = stands.map((s) => ({ ...s, occupied: false, hex: null }));
   const byHex = new Map<string, string | null>();
-  for (const g of ground) {
-    let bestIdx = -1;
-    let bestD = radiusM;
-    list.forEach((s, i) => {
+  const taken = new Set<number>();
+  const pairs: { gi: number; si: number; d: number }[] = [];
+  ground.forEach((g, gi) => {
+    if (!isStopped(g)) return;
+    list.forEach((s, si) => {
       const d = Math.hypot(s.x - g.x, s.y - g.y);
-      if (d < bestD) {
-        bestD = d;
-        bestIdx = i;
-      }
+      if (d >= radiusM) return;
+      if (geo && d > STAND_TIGHT_CAPTURE_M && onPavement(g.x, g.y, geo)) return;
+      pairs.push({ gi, si, d });
     });
-    if (bestIdx >= 0) {
-      // Fase 36: sobre la calle o la pista y lejos del punto del
-      // stand, no hay asignacion (ver el comentario de arriba).
-      if (geo && bestD > STAND_TIGHT_CAPTURE_M && onPavement(g.x, g.y, geo)) {
-        continue;
-      }
-      if (!list[bestIdx].occupied) {
-        list[bestIdx].occupied = true;
-        list[bestIdx].hex = g.hex;
-      }
-      byHex.set(g.hex, list[bestIdx].ref);
-    }
+  });
+  pairs.sort((a, b) => a.d - b.d);
+  const usedHex = new Set<string>();
+  for (const p of pairs) {
+    const g = ground[p.gi];
+    if (usedHex.has(g.hex) || taken.has(p.si)) continue;
+    taken.add(p.si);
+    usedHex.add(g.hex);
+    list[p.si].occupied = true;
+    list[p.si].hex = g.hex;
+    byHex.set(g.hex, list[p.si].ref);
   }
   return { list, occupied: list.filter((s) => s.occupied).length, byHex };
 }

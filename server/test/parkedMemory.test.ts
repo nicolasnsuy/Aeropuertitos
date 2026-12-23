@@ -73,9 +73,9 @@ describe("memoria de estacionados", () => {
     await writeFile(f, "{roto");
     expect((await loadParked(f)).size).toBe(0);
   });
-  it("SUMU: con minDwellMs=0 y standMaxM=40 recuerda un avion estacionado 24 h tras un solo fix", () => {
-    const opts = { minDwellMs: 0, standMaxM: 40, ttlMs: 24 * 3600_000 };
-    const s = updateParked(new Map(), [ac({ x: 30, y: 0 })], stands, T, opts);
+  it("SUMU: con minDwellMs=0 y standMaxM=25 recuerda un avion estacionado 24 h tras un solo fix", () => {
+    const opts = { minDwellMs: 0, standMaxM: 25, ttlMs: 24 * 3600_000 };
+    const s = updateParked(new Map(), [ac({ x: 10, y: 0 })], stands, T, opts);
     expect(s.has("abc")).toBe(true);
     const after23h = T + 23 * 3600_000;
     expect(remembered(s, new Set(), after23h, opts.ttlMs).map((r) => r.hex)).toEqual(["abc"]);

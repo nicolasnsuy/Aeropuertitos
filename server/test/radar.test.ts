@@ -104,12 +104,12 @@ describe("alcance", () => {
 });
 
 describe("marcos desde la geometria real", () => {
-  it("carga los marcos de IAD, DCA y la union Regional; nada para SKBO/SUMU", async () => {
+  it("carga los marcos de IAD y DCA; nada para SKBO/SUMU ni Regional", async () => {
     const { AIRPORTS } = await import("../src/config/airports.js");
     const frames = await loadRadarFrames(geometryDir, AIRPORTS);
     expect(frames.has("KIAD")).toBe(true);
     expect(frames.has("KDCA")).toBe(true);
-    expect(frames.has("REGIONAL")).toBe(true);
+    expect(frames.has("REGIONAL")).toBe(false);
     expect(frames.has("SKBO")).toBe(false);
     expect(frames.has("SUMU")).toBe(false);
     const iad = frames.get("KIAD")!;
@@ -118,13 +118,6 @@ describe("marcos desde la geometria real", () => {
     expect(iad.bbox.minLat).toBeLessThan(38.9531);
     expect(iad.bbox.maxLat).toBeGreaterThan(38.9531);
     expect(Math.max(iad.width, iad.height)).toBe(1024);
-    // La Regional abarca los dos campos: su caja contiene a ambas.
-    const reg = frames.get("REGIONAL")!;
-    const dca = frames.get("KDCA")!;
-    expect(reg.bbox.minLon).toBeLessThanOrEqual(Math.min(iad.bbox.minLon, dca.bbox.minLon));
-    expect(reg.bbox.maxLon).toBeGreaterThanOrEqual(Math.max(iad.bbox.maxLon, dca.bbox.maxLon));
-    expect(reg.bbox.minLat).toBeLessThanOrEqual(Math.min(iad.bbox.minLat, dca.bbox.minLat));
-    expect(reg.bbox.maxLat).toBeGreaterThanOrEqual(Math.max(iad.bbox.maxLat, dca.bbox.maxLat));
   });
 
   it("la union de rectangulos y el cambio de marco conservan las esquinas", () => {

@@ -70,12 +70,12 @@ describe("parseRadarBbox", () => {
 });
 
 describe("alcance", () => {
-  it("aplica a EEUU y a la Regional; no a SKBO/SUMU", () => {
+  it("aplica a EEUU; no a SKBO/SUMU ni a Regional", () => {
     expect(radarAppliesToAirport("KIAD")).toBe(true);
     expect(radarAppliesToAirport("KDCA")).toBe(true);
     expect(radarAppliesToAirport("SKBO")).toBe(false);
     expect(radarAppliesToAirport("SUMU")).toBe(false);
-    expect(radarAppliesToScene("REGIONAL")).toBe(true);
+    expect(radarAppliesToScene("REGIONAL")).toBe(false);
     expect(radarAppliesToScene("KIAD")).toBe(true);
     expect(radarAppliesToScene("SKBO")).toBe(false);
     expect(RADAR_OPACITY).toBeGreaterThan(0);

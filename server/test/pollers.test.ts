@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isAircraftTarget,
+  parseMetarVisibility,
   mapOpenSkyState,
   mergeSourceSnapshots,
   openSkyUrl,
@@ -97,12 +98,22 @@ describe("OpenSky fallback helpers", () => {
     expect(url).toContain("lomax=");
   });
 
-  it("permite senales viejas en tierra cuando maxGroundSeenSec es mayor (SUMU 24h)", () => {
+  it("el feed en vivo descarta tierra mas vieja que 45 s; 24 h queda para memoria de estacionados", () => {
     const nowSec = 1_700_000_000;
     const staleGround = ["abc123", "CXU1", "UY", nowSec - 3600, nowSec - 3600, -56.03, -34.84, null, true, 0, 90, 0, null, null];
     expect(mapOpenSkyState(staleGround, nowSec)).toBeNull();
-    expect(mapOpenSkyState(staleGround, nowSec, 24 * 3600)?.hex).toBe("abc123");
     expect(isAircraftTarget({ lat: -34.84, lon: -56.03, seen: 3600, alt_baro: "ground" })).toBe(false);
-    expect(isAircraftTarget({ lat: -34.84, lon: -56.03, seen: 3600, alt_baro: "ground" }, 24 * 3600)).toBe(true);
+    expect(isAircraftTarget({ lat: -34.84, lon: -56.03, seen: 20, alt_baro: "ground" })).toBe(true);
+  });
+});
+
+describe("visibilidad METAR desde el crudo", () => {
+  it("SKBO 9999 se lee en km, no como 6+ m", () => {
+    expect(parseMetarVisibility("METAR SKBO 231800Z 14008KT 050V220 9999 SCT040 23/09 Q1026 NOSIG", "6+"))
+      .toEqual({ visibility: "10+", unit: "km" });
+  });
+  it("KIAD 10SM se lee en millas", () => {
+    expect(parseMetarVisibility("METAR KIAD 211652Z 27012KT 10SM FEW250 08/M03 A2995", 10))
+      .toEqual({ visibility: "10", unit: "SM" });
   });
 });

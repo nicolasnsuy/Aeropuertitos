@@ -140,7 +140,10 @@ export function applyRelief(params: TierParams, level: number): TierParams {
     out.aircraftShadows = false;
     out.pixelRatioCap = Math.min(out.pixelRatioCap, 1);
     out.lightPointScale = Math.min(out.lightPointScale, 0.8);
+    out.inkSamples = 0;
+    out.inkDprFloor = 1;
   }
+  if (lv >= 1) out.inkSamples = Math.min(out.inkSamples, 2);
   return out;
 }
 

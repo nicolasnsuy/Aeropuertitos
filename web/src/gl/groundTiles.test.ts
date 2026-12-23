@@ -182,7 +182,7 @@ describe("allocateTiles: clamp duro a la extensión de la placa (Fase 39)", () =
     for (const k of got) expect(enRango(k, fino)).toBe(true);
   });
 
-  it("Regional: la unión de rangos no emite tiles del corredor entre campos", () => {
+  it("dos placas: la unión de rangos no emite tiles del corredor entre campos", () => {
     const got = allocateTiles(huellaGigante, [iad, dcaRegional], Number.MAX_SAFE_INTEGER);
     expect(got.length).toBe(total(iad) + total(dcaRegional));
     for (const k of got) {

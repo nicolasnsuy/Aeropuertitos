@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { GeoFeature } from "../types";
-import { airportOffset } from "../view";
 import { CENITAL_ORBIT, groundFootprintRect } from "./cameraOrbit";
 import {
   BACKDROP_EXPAND_SHARE,
@@ -93,7 +92,7 @@ describe("Fase 39: marco de escena, piso de zoom y fondo", () => {
     expect(bd).toEqual(rect(-m, 8000 + m, -m, 6000 + m));
   });
 
-  describe("con la geometría real de los cuatro aeropuertos y la Regional", () => {
+  describe("con la geometría real de los cuatro aeropuertos", () => {
     const load = (icao: string) =>
       JSON.parse(readFileSync(new URL(`../../public/geometry/${icao}.json`, import.meta.url), "utf8")) as {
         origin: { lat: number; lon: number };
@@ -103,35 +102,23 @@ describe("Fase 39: marco de escena, piso de zoom y fondo", () => {
     for (const icao of ["KIAD", "KDCA", "SKBO", "SUMU"]) {
       extents.set(icao, groundExtent(load(icao).features)!);
     }
-    const iad = load("KIAD"), dca = load("KDCA");
-    const [ox, oy] = airportOffset(iad.origin, dca.origin);
-    const dcaEnIad = ((): GroundExtent => {
-      const e = extents.get("KDCA")!;
-      return { minX: e.minX + ox, maxX: e.maxX + ox, minY: e.minY + oy, maxY: e.maxY + oy };
-    })();
     const escenas: [string, GroundExtent[]][] = [
       ["KIAD", [extents.get("KIAD")!]],
       ["KDCA", [extents.get("KDCA")!]],
       ["SKBO", [extents.get("SKBO")!]],
       ["SUMU", [extents.get("SUMU")!]],
-      ["REGIONAL", [extents.get("KIAD")!, dcaEnIad]],
     ];
     // La órbita de tinta vigente en el navegador (DEFAULT_ORBIT con INK).
     const INK_ORBIT = { azimuthDeg: 28, tiltFactor: Math.SQRT1_2 };
     const PANTALLAS: [number, number][] = [[1920, 1080], [1500, 844], [1366, 768], [2560, 1440]];
 
-    it("el piso de escena es varias veces el global viejo (0,012) y la Regional admite más lejos", () => {
+    it("el piso de escena es varias veces el global viejo (0,012)", () => {
       for (const [nombre, exts] of escenas) {
         const frame = sceneFrame(exts)!;
         const piso = frameMinScale(frame, 1920, 1080, INK_ORBIT);
         expect(piso, nombre).toBeGreaterThan(0.012 * 3);
-        if (nombre === "REGIONAL") {
-          expect(piso).toBeGreaterThan(0.03);
-          expect(piso).toBeLessThan(0.055);
-        } else {
-          expect(piso, nombre).toBeGreaterThan(0.09);
-          expect(piso, nombre).toBeLessThan(0.21);
-        }
+        expect(piso, nombre).toBeGreaterThan(0.09);
+        expect(piso, nombre).toBeLessThan(0.21);
         // Al piso, el ancho visible queda en el orden del marco (no 160 km).
         const anchoVisibleKm = 1920 / piso / 1000;
         const anchoMarcoKm = (frame.maxX - frame.minX) / 1000;
@@ -159,7 +146,7 @@ describe("Fase 39: marco de escena, piso de zoom y fondo", () => {
         // Y el fondo es mucho más chico que el mundo de 140 km de antes.
         const areaKm2 = ((bd.maxX - bd.minX) / 1000) * ((bd.maxY - bd.minY) / 1000);
         expect(areaKm2, nombre).toBeLessThan(19600);
-        if (nombre !== "REGIONAL") expect(areaKm2, nombre).toBeLessThan(1000);
+        expect(areaKm2, nombre).toBeLessThan(1000);
       }
     });
   });

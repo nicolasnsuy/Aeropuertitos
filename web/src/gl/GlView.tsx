@@ -78,5 +78,5 @@ export default function GlView({
     };
   }, [bridge]);
 
-  return <canvas ref={canvasRef} className="map glmap" aria-hidden="true" />;
+  return <canvas ref={canvasRef} className="map glmap" aria-hidden="true" tabIndex={-1} />;
 }

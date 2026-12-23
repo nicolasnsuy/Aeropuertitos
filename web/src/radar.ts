@@ -20,9 +20,8 @@ export function radarAppliesToAirport(icao: string): boolean {
   return RADAR_ICAOS.has(icao.toUpperCase());
 }
 
-// La escena regional tambien aplica: su marco abarca IAD y DCA.
 export function radarAppliesToScene(scene: string): boolean {
-  return scene === "REGIONAL" || radarAppliesToAirport(scene);
+  return radarAppliesToAirport(scene);
 }
 
 export interface RadarBbox {

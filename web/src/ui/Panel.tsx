@@ -30,13 +30,11 @@ export interface PanelProps {
   bridge: GlBridge;
   airports: AirportConfig[];
   scene: string;
-  regional: string;
   onScene: (id: string) => void;
   focus: string;
-  regionalIcaos: string[];
-  onFocus: (icao: string) => void;
   live: LiveData | null;
   localTime: string | null;
+  osmTimestamp?: string | null;
   // Fase 38: clima AWC del aeropuerto de enfoque y toggles de capa.
   wx: WxData | null;
   wxLayers: WxLayers;
@@ -61,19 +59,27 @@ export interface PanelProps {
   onClear: () => void;
   onTv: () => void;
   fmtAge: (sec: number | null | undefined) => string;
+  routeOn?: boolean;
+  onRouteOn?: (v: boolean) => void;
 }
 
 export function searchAircraft(list: LiveAircraft[], query: string): LiveAircraft[] {
   const q = query.trim().toUpperCase();
   if (q.length < 2) return [];
   return list
-    .filter((a) => [a.callsign, a.reg, a.type].some((v) => v?.toUpperCase().includes(q)))
+    .filter((a) => [a.callsign, a.reg, a.type, a.hex].some((v) => v?.toUpperCase().includes(q)))
     .slice(0, 8);
 }
 
 const Row = ({ k, children }: { k: string; children: ReactNode }) => (
   <div className="p-row"><span>{k}</span><b>{children}</b></div>
 );
+
+function formatVisibility(value: string | null | undefined, unit: string | null | undefined, empty: string): string {
+  if (value == null || value === "") return empty;
+  const u = unit?.trim();
+  return u ? `${value} ${u}` : value;
+}
 
 export default function Panel(p: PanelProps) {
   const [page, setPage] = useState<Page>("inicio");
@@ -126,8 +132,8 @@ export default function Panel(p: PanelProps) {
           >{p.collapsed ? "☰" : "–"}</button>
         </div>
         <div className="p-scenes" role="group" aria-label={tr("panel.airport")}>
-          {[...p.airports.map((a) => [a.icao, a.iata]), [p.regional, "Regional"]].map(([id, label]) => (
-            <button key={id} aria-pressed={p.scene === id} onClick={() => p.onScene(id)}>{label}</button>
+          {p.airports.map((a) => (
+            <button key={a.icao} aria-pressed={p.scene === a.icao} onClick={() => p.onScene(a.icao)}>{a.iata}</button>
           ))}
         </div>
         {open && (
@@ -135,7 +141,11 @@ export default function Panel(p: PanelProps) {
             <input
               type="text" placeholder={tr("search.placeholder")} aria-label={tr("search.aria")}
               value={query} onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && hits[0]) { setQuery(""); p.onPick(hits[0].hex); }
+              }}
             />
+            {query.trim().length === 1 && <p>{tr("search.hint")}</p>}
             {query.trim().length >= 2 ? (
               <div className="p-hits">
                 {hits.map((a) => (
@@ -153,6 +163,32 @@ export default function Panel(p: PanelProps) {
                   ? tr("home.realtime")
                   : p.delaySec > 0 ? tr("home.delayed", { n: p.delaySec }) : tr("home.loadingTraffic")}
               </p>
+            )}
+            {query.trim().length < 2 && (
+              <>
+                <p className="p-wx-note">{tr("home.rememberedLegend")}</p>
+                {p.aircraft.length > 0 && (
+                  <div className="p-hits" role="listbox" aria-label={tr("home.aircraftList")}>
+                    {p.aircraft.slice(0, 12).map((a) => (
+                      <button key={a.hex} role="option" onClick={() => p.onPick(a.hex)}>
+                        <b>{a.callsign || a.reg || a.hex}</b>
+                        <span>{[a.type, a.reg].filter(Boolean).join(" · ")}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="p-scenes" role="group" aria-label={tr("wx.layers")}>
+                  <button aria-pressed={p.wxLayers.sigmet} onClick={() => p.onWxLayers({ ...p.wxLayers, sigmet: !p.wxLayers.sigmet })}>
+                    {tr("wx.layerSigmet")}
+                  </button>
+                  <button aria-pressed={p.wxLayers.pirep} onClick={() => p.onWxLayers({ ...p.wxLayers, pirep: !p.wxLayers.pirep })}>
+                    {tr("wx.layerPirep")}
+                  </button>
+                  <button aria-pressed={p.radarOn} onClick={() => p.onRadar(!p.radarOn)}>
+                    {tr("wx.layerRadar")}
+                  </button>
+                </div>
+              </>
             )}
             <nav>
               <button onClick={() => setPage("coleccion")}>{tr("nav.collection")}<i>›</i></button>
@@ -177,7 +213,7 @@ export default function Panel(p: PanelProps) {
   return <section className="ink-panel" aria-label="Aeropuertitos">{content}</section>;
 }
 
-function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, airports, scene, regional, aircraft, live }: PanelProps & { sel: SelectedInfo }) {
+function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, aircraft, live, routeOn, onRouteOn }: PanelProps & { sel: SelectedInfo }) {
   const lang = useLang();
   const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const a = aircraft.find((x) => x.hex === sel.hex);
@@ -199,20 +235,36 @@ function AircraftPage({ sel, bridge, follow, onFollow, fmtAge, airports, scene, 
         {sel.airlineName ?? sel.liveryAirline ?? tr("card.noAirline")}
         {sel.liverySpecial ? ` · ★ ${sel.liveryName}` : ""}
       </p>
-      <Row k={tr("card.type")}>{sel.typeDesc ?? sel.type ?? "?"}</Row>
-      <Row k={tr("card.reg")}>{sel.reg ?? "?"}</Row>
+      <Row k={tr("card.type")}>{sel.typeDesc ?? sel.type ?? tr("common.noData")}</Row>
+      <Row k={tr("card.reg")}>{sel.reg ?? tr("common.noData")}</Row>
       {age !== null && <Row k={tr("card.age")}>{age <= 0 ? tr("card.new") : `${age} ${age === 1 ? tr("card.yearOne") : tr("card.yearMany")}`} ({sel.year})</Row>}
-      {scene === regional && <Row k={tr("card.airport")}>{airports.find((x) => x.icao === sel.srcIcao)?.iata ?? sel.srcIcao}</Row>}
       {sel.ground
         ? <Row k={tr("card.stand")}>{sel.stand ?? tr("card.taxiing")}</Row>
-        : <Row k={tr("card.altitude")}>{sel.altFt != null ? `${sel.altFt.toLocaleString(intlLocale(lang))} ft` : "?"}</Row>}
-      {route && <Row k={tr("card.route")}>{formatRouteLine(route)}</Row>}
+        : <Row k={tr("card.altitude")}>{sel.altFt != null ? `${sel.altFt.toLocaleString(intlLocale(lang))} ft` : tr("common.noData")}</Row>}
+      {route
+        ? <Row k={tr("card.route")}>{formatRouteLine(route)}</Row>
+        : <Row k={tr("card.route")}>{tr("card.routeUnknown")}</Row>}
       {route && <p className="p-acars-note">{tr("card.routeSource", { source: route.source })}</p>}
-      {sel.lastHeardSec == null && <Row k={tr("card.speed")}>{sel.speedKt != null ? `${sel.speedKt} kt` : "?"}</Row>}
-      <Row k={tr("card.lastSignal")}>{sel.lastHeardSec != null ? fmtAge(sel.lastHeardSec) : tr("card.live")}</Row>
+      {!sel.remembered && <Row k={tr("card.speed")}>{sel.speedKt != null ? `${sel.speedKt} kt` : tr("common.noData")}</Row>}
+      {sel.headingDeg != null && <Row k={tr("card.heading")}>{`${Math.round(sel.headingDeg)}°`}</Row>}
+      {sel.vertRateFpm != null && <Row k={tr("card.vertRate")}>{`${sel.vertRateFpm} ft/min`}</Row>}
+      {sel.squawk && <Row k={tr("card.squawk")}>{sel.squawk}</Row>}
+      <Row k={tr("card.lastSignal")}>{
+        sel.remembered || (sel.lastHeardSec != null && sel.lastHeardSec > 2)
+          ? fmtAge(sel.lastHeardSec)
+          : tr("card.live")
+      }</Row>
+      {sel.remembered && <p className="p-acars-note">{tr("card.remembered")}</p>}
+      {sel.srcType === "opensky" && <p className="p-acars-note">{tr("card.sourceOpensky")}</p>}
       <button className="p-main" aria-pressed={follow} onClick={() => onFollow(!follow)}>
         {follow ? tr("card.following") : tr("card.follow")}
       </button>
+      {sel.ground && onRouteOn && (
+        <button className="p-main" aria-pressed={!!routeOn} onClick={() => onRouteOn(!routeOn)}>
+          {tr("card.routeToggle")}
+        </button>
+      )}
+      {sel.ground && routeOn && <p className="p-acars-note">{tr("card.routePredicted")}</p>}
       <AcarsSection icao={sel.srcIcao} callsign={a?.callsign ?? null} tail={sel.reg} hex={sel.hex} />
     </>
   );
@@ -421,47 +473,52 @@ function CollectionPage({ bridge, collection, onResetCollection }: PanelProps) {
   );
 }
 
-function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, onFocus, airports, fmtAge, light, onLight, wx, wxLayers, onWxLayers, radarOn, onRadar, radarAt }: PanelProps) {
+function DetailPage({ live, localTime, focus, airports, fmtAge, light, onLight, wx, wxLayers, onWxLayers, radarOn, onRadar, radarAt, osmTimestamp }: PanelProps) {
   const lang = useLang();
   const tr = (k: string, params?: Record<string, string | number>) => translate(lang, k, params);
   const air = live?.aircraft.filter((a) => !a.ground).length ?? 0;
   const ground = (live?.aircraft.length ?? 0) - air;
   const cfg = airports.find((a) => a.icao === focus);
   const m = live?.metar;
+  const atisCovered = focus.startsWith("K");
   return (
     <>
-      {scene === regional ? (
-        <div className="p-scenes" role="group" aria-label={tr("detail.airportGroup")}>
-          {regionalIcaos.map((icao) => (
-            <button key={icao} aria-pressed={focus === icao} onClick={() => onFocus(icao)}>
-              {airports.find((a) => a.icao === icao)?.iata ?? icao}
-            </button>
-          ))}
-        </div>
-      ) : <p>{cfg?.name}</p>}
+      <p>{cfg?.name}</p>
       {localTime && <Row k={tr("detail.localTime")}>{localTime}</Row>}
-      <Row k={tr("detail.landing")}>{live?.atis?.landing.join(", ") || tr("common.noData")}</Row>
-      <Row k={tr("detail.departing")}>{live?.atis?.departing.join(", ") || tr("common.noData")}</Row>
+      <Row k={tr("detail.landing")}>{live?.atis?.landing.join(", ") || (atisCovered ? tr("common.noData") : tr("detail.atisUncovered"))}</Row>
+      <Row k={tr("detail.departing")}>{live?.atis?.departing.join(", ") || (atisCovered ? tr("common.noData") : tr("detail.atisUncovered"))}</Row>
       <Row k={tr("detail.airborne")}>{air}</Row>
       <Row k={tr("detail.ground")}>{ground}</Row>
       <Row k={tr("detail.stands")}>{live?.stands ? tr("detail.standsValue", { occupied: live.stands.occupied, total: live.stands.total }) : tr("common.noData")}</Row>
       <h2>{tr("detail.weather")}</h2>
       {m ? (
         <>
-          <Row k={tr("detail.wind")}>{tr("detail.windValue", { dir: m.windDir ?? "VRB", kt: m.windKt ?? "?", gust: m.gustKt ?? "" })}</Row>
-          <Row k={tr("detail.visibility")}>{m.visibility ?? "?"} SM</Row>
-          <Row k={tr("detail.temperature")}>{m.tempC ?? "?"} °C</Row>
-          <Row k={tr("detail.category")}>{m.flightCategory ?? "?"}</Row>
+          <Row k={tr("detail.wind")}>{tr("detail.windValue", { dir: m.windDir ?? "VRB", kt: m.windKt ?? tr("common.noData"), gust: m.gustKt ?? "" })}</Row>
+          <Row k={tr("detail.visibility")}>{formatVisibility(m.visibility, m.visibilityUnit, tr("common.noData"))}</Row>
+          <Row k={tr("detail.temperature")}>{m.tempC != null ? `${m.tempC} °C` : tr("common.noData")}</Row>
+          <Row k={tr("detail.category")}>{m.flightCategory ?? tr("common.noData")}</Row>
+          {m.obsTime
+            ? <Row k={tr("detail.observed")}>{m.obsTime}</Row>
+            : live?.feeds?.metar?.ageSec != null
+              ? <Row k={tr("detail.fetched")}>{fmtAge(live.feeds.metar.ageSec)}</Row>
+              : null}
         </>
       ) : <p>{tr("detail.noMetar")}</p>}
       <h2>ATIS {live?.atis?.code ?? ""}</h2>
-      <p className="p-atis">{live?.atis?.text ?? tr("detail.noAtis")}</p>
+      <p className="p-atis">{live?.atis?.text ?? (atisCovered ? tr("detail.noAtis") : tr("detail.atisUncovered"))}</p>
+      {live?.atis?.time
+        ? <p className="p-wx-note">{tr("detail.observed")}: {live.atis.time}</p>
+        : live?.atis && live.feeds?.atis?.ageSec != null
+          ? <p className="p-wx-note">{tr("detail.fetched")}: {fmtAge(live.feeds.atis.ageSec)}</p>
+          : null}
       <h2>{tr("wx.taf")}</h2>
       {wx?.taf ? <TafBlock taf={wx.taf} /> : <p>{tr("wx.tafNone")}</p>}
+      {wx?.taf?.issueTime && <p className="p-wx-note">{tr("detail.issued")}: {wx.taf.issueTime}</p>}
       <h2>{tr("wx.winds")}</h2>
       {wx?.winds ? <WindsBlock winds={wx.winds} /> : <p>{tr("wx.windsNone")}</p>}
       <h2>{tr("nas.title")}</h2>
       {wx?.nas ? <NasBlock nas={wx.nas} /> : <p>{tr("nas.none")}</p>}
+      {wx?.nas?.applicable && wx.nas.updateTime && <p className="p-wx-note">{tr("detail.observed")}: {wx.nas.updateTime}</p>}
       <h2>{tr("wx.layers")}</h2>
       <div className="p-scenes" role="group" aria-label={tr("wx.layers")}>
         <button aria-pressed={wxLayers.sigmet} onClick={() => onWxLayers({ ...wxLayers, sigmet: !wxLayers.sigmet })}>
@@ -488,9 +545,15 @@ function DetailPage({ live, localTime, focus, scene, regional, regionalIcaos, on
           <button key={id} aria-pressed={light === id} onClick={() => onLight(id)}>{tr(key)}</button>
         ))}
       </div>
+      {osmTimestamp && <Row k={tr("detail.osm")}>{osmTimestamp}</Row>}
+      <p className="p-wx-note">{tr("detail.heightFallback")}</p>
       <h2>{tr("detail.sources")}</h2>
       {live && Object.entries(live.feeds).map(([name, f]) => (
-        <Row key={name} k={name}>{f.ok ? fmtAge(f.ageSec) : tr("detail.feedError")}</Row>
+        <Row key={name} k={name}>{
+          name === "atis" && !atisCovered
+            ? tr("detail.atisUncovered")
+            : f.ok ? fmtAge(f.ageSec) : tr("detail.feedError")
+        }</Row>
       ))}
       {wx && Object.entries(wx.feeds).map(([name, f]) => (
         <Row key={`wx-${name}`} k={`wx ${name}`}>{f.ok ? fmtAge(f.ageSec) : tr("detail.feedError")}</Row>

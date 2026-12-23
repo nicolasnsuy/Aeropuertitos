@@ -96,7 +96,61 @@ export function buildTaxiGraph(geometry) {
     edges: [...edgeMap.values()],
   };
   connectStands(graph, geometry);
+  connectRunwayEnds(graph, geometry);
   return graph;
+}
+
+// Cabeceras lejos del grafo (SUMU: ~345-364 m): un conector al punto
+// mas cercano del rodaje, mismo criterio que los stands de DCA.
+export const RUNWAY_END_NEAR_M = 150;
+export const RUNWAY_END_MAX_M = 450;
+
+function mainComponentMask(graph) {
+  const adj = graph.nodes.map(() => []);
+  for (const [a, b] of graph.edges) { adj[a].push(b); adj[b].push(a); }
+  const comp = new Array(graph.nodes.length).fill(-1);
+  const sizes = [];
+  for (let s = 0; s < comp.length; s++) {
+    if (comp[s] >= 0) continue;
+    const id = sizes.length;
+    let n = 0;
+    const stack = [s];
+    comp[s] = id;
+    while (stack.length) {
+      const u = stack.pop();
+      n++;
+      for (const v of adj[u]) if (comp[v] < 0) { comp[v] = id; stack.push(v); }
+    }
+    sizes.push(n);
+  }
+  const main = sizes.indexOf(Math.max(0, ...sizes));
+  return comp.map((c) => c === main);
+}
+
+export function connectRunwayEnds(graph, geometry) {
+  const rings = blockers(geometry);
+  const runways = geometry.features.filter((f) => f.kind === "runway" && !f.polygon && f.path.length >= 2);
+  const inMain = mainComponentMask(graph);
+  const candidates = (p) => graph.edges
+    .map(([i, j], e) => ({ e, i, j, ...segDist(p, graph.nodes[i], graph.nodes[j]) }))
+    .filter((c) => inMain[c.i] && inMain[c.j])
+    .sort((x, y) => x.d - y.d);
+  let added = 0;
+  for (const f of runways) {
+    for (const end of [f.path[0], f.path[f.path.length - 1]]) {
+      const hit = candidates(end)[0];
+      if (!hit || hit.d <= RUNWAY_END_NEAR_M || hit.d > RUNWAY_END_MAX_M) continue;
+      if (blocked(end, hit.q, rings)) continue;
+      const at = splitAt(graph, hit.e, hit.t, hit.q);
+      const n = graph.nodes.length;
+      graph.nodes.push([Math.round(end[0] * 10) / 10, Math.round(end[1] * 10) / 10]);
+      const w = Math.hypot(graph.nodes[at][0] - end[0], graph.nodes[at][1] - end[1]);
+      graph.edges.push([at, n, Math.round(w * 10) / 10]);
+      added++;
+    }
+  }
+  graph.runwayLinks = added;
+  return added;
 }
 
 const segDist = (p, a, b) => {

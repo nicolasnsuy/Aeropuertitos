@@ -52,19 +52,20 @@ export interface TierParams {
   // antes generaba a 1024). Baja no tiene FULL (fullLodCap -1) y
   // conserva 1024, sin uso.
   liverySideMaxPx: number;
+  // Muestras MSAA del pase de color de tinta. 0 = sin MSAA.
+  inkSamples: number;
+  // Piso de DPR en tinta (la linea se ve dentada por debajo).
+  inkDprFloor: number;
 }
 
 export const TIER_PARAMS: Record<QualityTier, TierParams> = {
   alta: {
     // Cap DPR at 2 so InkPass (2 full-scene passes + 4x MSAA) stays fast on HiDPI displays.
     pixelRatioCap: 2,
-    // Fase 17: sombras 4096 y tope de 120 fps (sigue a la pantalla:
-    // ProMotion en iPad, monitores rapidos en PC; en una de 60 Hz
-    // el vsync manda y queda en 60). Antes: 2048 y 60 (Fase 12.2,
-    // pensado para un navegador debil que no existe: la Pi no
-    // renderiza, es solo el servidor Coolify).
     shadowMapSize: 4096,
-    fpsCap: 120,
+    // 60 fps de base. ProMotion (120) solo si la ultima ventana de FPS
+    // esta sana; lo aplica el renderer.
+    fpsCap: 60,
     groundTextureMaxPx: 4096,
     aircraftShadows: true,
     cars: true,
@@ -78,6 +79,8 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     lightPointScale: 1,
     textureCacheMB: 256,
     liverySideMaxPx: 2048,
+    inkSamples: 4,
+    inkDprFloor: 2,
   },
   media: {
     pixelRatioCap: 1.5,
@@ -98,6 +101,8 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     lightPointScale: 1,
     textureCacheMB: 160,
     liverySideMaxPx: 2048,
+    inkSamples: 2,
+    inkDprFloor: 1.5,
   },
   baja: {
     pixelRatioCap: 1,
@@ -116,6 +121,8 @@ export const TIER_PARAMS: Record<QualityTier, TierParams> = {
     lightPointScale: 1,
     textureCacheMB: 48,
     liverySideMaxPx: 1024,
+    inkSamples: 0,
+    inkDprFloor: 1,
   },
 };
 

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { TIER_PARAMS, fpsGateAllows, nextAutoTier, stepDownTier, stepUpTier } from "./quality";
 
 describe("TIER_PARAMS (mapeo de escalones)", () => {
-  it("alta: pixelRatio 2, sombras 4096, 120 fps, textura 4096", () => {
+  it("alta: pixelRatio 2, sombras 4096, 60 fps, textura 4096, MSAA 4", () => {
     const p = TIER_PARAMS.alta;
     expect(p.pixelRatioCap).toBe(2);
     expect(p.shadowMapSize).toBe(4096);
-    expect(p.fpsCap).toBe(120);
+    expect(p.fpsCap).toBe(60);
+    expect(p.inkSamples).toBe(4);
+    expect(p.inkDprFloor).toBe(2);
     expect(p.groundTextureMaxPx).toBe(4096);
     expect(p.aircraftShadows).toBe(true);
   });

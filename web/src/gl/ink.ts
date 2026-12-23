@@ -70,12 +70,14 @@ void main() {
 }`;
 
 export class InkPass {
+  private samples = 4;
   private color = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
   private geo = new THREE.WebGLRenderTarget(1, 1, {
     minFilter: THREE.NearestFilter,
     magFilter: THREE.NearestFilter,
     depthTexture: new THREE.DepthTexture(1, 1, THREE.UnsignedIntType),
   });
+
   private normalMat = new THREE.MeshNormalMaterial();
   private mat = new THREE.ShaderMaterial({
     uniforms: {
@@ -102,6 +104,17 @@ export class InkPass {
   constructor() {
     this.quad.frustumCulled = false;
     this.quadScene.add(this.quad);
+  }
+
+  setSamples(n: number): void {
+    const next = Math.max(0, Math.floor(n));
+    if (next === this.samples) return;
+    this.samples = next;
+    const w = Math.max(1, this.color.width);
+    const h = Math.max(1, this.color.height);
+    this.color.dispose();
+    this.color = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: next });
+    this.mat.uniforms.tColor.value = this.color.texture;
   }
 
   render(

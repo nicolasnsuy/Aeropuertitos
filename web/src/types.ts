@@ -154,6 +154,8 @@ export interface LiveData {
     windKt: number | null;
     gustKt: number | null;
     visibility: string | null;
+    visibilityUnit?: string | null;
+    obsTime?: string | null;
     tempC: number | null;
     altimeter: number | null;
   } | null;

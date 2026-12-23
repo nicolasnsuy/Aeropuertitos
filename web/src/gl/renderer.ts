@@ -240,6 +240,8 @@ export interface GlAircraftState {
   speedKt: number | null;
   // Recordado: estacionado sin transponder (Fase 22).
   remembered?: boolean;
+  // Feed ADS-B fallido: se congela y se apaga el modelo.
+  stale?: boolean;
   // Fase 19: la muestra viene en pushback (departure.ts): no se
   // ancla al stand ni se fuerza el rumbo de puerta, y el
   // remolcador de vehicles.ts queda enganchado toda la maniobra.
@@ -688,6 +690,9 @@ export class GlRenderer {
   private pickNdc = new THREE.Vector2();
   private qualitySig = "";
   private fpsCap = TIER_PARAMS.media.fpsCap;
+  private fpsCapHigh = 60;
+  private lastFpsHealthy = false;
+  private standVerdictCache = new Map<string, { x: number; y: number; key: string; stop: { x: number; y: number }; heading: number | null }>();
   private lastFrameAt = 0;
   private shadowKey = "";
   // Fase 8.1: mapa de entorno para reflejos (RoomEnvironment via PMREM
@@ -862,7 +867,8 @@ export class GlRenderer {
       // Los datos de aviacion no necesitan 60 fps y en la Pi cada frame
       // WebGL a pantalla completa es fill-rate puro.
       const nowMs = performance.now();
-      if (this.fpsCap > 0 && nowMs - this.lastFrameAt < 1000 / this.fpsCap - 1) return;
+      const cap = this.lastFpsHealthy ? this.fpsCapHigh : this.fpsCap;
+      if (cap > 0 && nowMs - this.lastFrameAt < 1000 / cap - 1) return;
       this.lastFrameAt = nowMs;
       try {
         this.frame();
@@ -871,6 +877,7 @@ export class GlRenderer {
         const durMs = performance.now() - nowMs;
         this.tileGen.noteFrame(durMs);
         this.bridge.onFrame?.(durMs);
+        this.lastFpsHealthy = durMs < 12;
       } catch (err) {
         this.fail(err);
       }
@@ -967,7 +974,7 @@ export class GlRenderer {
       // (el factor de sprites entra por frame en updateLightStyle,
       // pero el presupuesto de texturas y el capado de liveries
       // conviene aplicarlos aca, una sola vez por cambio).
-      q.lightPointScale, q.textureCacheMB, q.liverySideMaxPx,
+      q.lightPointScale, q.textureCacheMB, q.liverySideMaxPx, q.inkSamples, q.inkDprFloor,
     ].join("|");
     if (sig === this.qualitySig) return;
     this.qualitySig = sig;
@@ -979,9 +986,11 @@ export class GlRenderer {
       this.scene.environment = q.envReflections ? this.envTex : null;
     }
     this.fpsCap = q.fpsCap;
-    // Tinta: en pantallas de densidad 1 se dibuja al doble para que la
-    // linea no salga dentada.
-    const pr = Math.min(Math.max(window.devicePixelRatio || 1, INK ? 2 : 1), q.pixelRatioCap);
+    this.fpsCapHigh = q.fpsCap >= 60 && q.inkSamples >= 4 ? 120 : q.fpsCap;
+    if (this.ink) this.ink.setSamples(q.inkSamples);
+    // Tinta: el piso de DPR sale del escalon (Alta 2, Media 1.5, Baja 1).
+    const floor = INK ? q.inkDprFloor : 1;
+    const pr = Math.min(Math.max(window.devicePixelRatio || 1, floor), q.pixelRatioCap);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     if (shadowSize <= 0) {
@@ -1807,7 +1816,7 @@ export class GlRenderer {
     return aircraftAtStand({
       x: ac.x,
       y: ac.y,
-      headingDeg: ac.headingDeg,
+      headingDeg: ac.headingDeg ?? orientations.get(standPointKey(standX, standY))?.headingDeg ?? stops?.get(standPointKey(standX, standY))?.headingDeg ?? null,
       poses: this.fillStandPoses(standX, standY, stops, orientations),
       geo: groundGeometryFor(plate.data.features),
     });
@@ -3146,6 +3155,13 @@ export class GlRenderer {
         for (const ac of snapshot) {
           if (!ac.ground || ac.pushback || (ac.speedKt ?? 0) >= 2) continue;
           if (standByHex.has(ac.hex)) continue;
+          const cached = this.standVerdictCache.get(ac.hex);
+          if (cached && Math.hypot(cached.x - ac.x, cached.y - ac.y) < 5 && !claimedStands.has(cached.key)) {
+            claimedStands.add(cached.key);
+            standByHex.set(ac.hex, cached.stop);
+            if (cached.heading != null) standHeadingByHex.set(ac.hex, cached.heading);
+            continue;
+          }
           let bestKey: string | null = null;
           let bestD = Infinity;
           let bestStop: { x: number; y: number; room?: number } | null = null;
@@ -3173,6 +3189,9 @@ export class GlRenderer {
             claimedStands.add(bestKey);
             standByHex.set(ac.hex, bestStop);
             if (bestHeading != null) standHeadingByHex.set(ac.hex, bestHeading);
+            this.standVerdictCache.set(ac.hex, { x: ac.x, y: ac.y, key: bestKey, stop: bestStop, heading: bestHeading });
+          } else {
+            this.standVerdictCache.delete(ac.hex);
           }
         }
         continue;
@@ -3279,6 +3298,7 @@ export class GlRenderer {
         node.sizeF = sizeF;
         node.outer.scale.setScalar(sizeF);
       }
+      node.outer.scale.setScalar(sizeF * (ac.stale ? 0.9 : ac.remembered ? 0.94 : 1));
       node.lastSeenAt = nowMs;
       if (!defer) node.lod = lod;
       // Fase 29: de dia, el avion lejano (un punto de pocos px) no lleva

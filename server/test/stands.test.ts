@@ -8,12 +8,29 @@ const stands = [
 ];
 
 describe("ocupacion de stands", () => {
-  it("marca ocupado el stand con un avion en tierra a menos de 40 m", () => {
-    const { list, occupied, byHex } = computeOccupancy(stands, [{ hex: "abc", x: 15, y: 10 }]);
+  it("marca ocupado el stand con un avion detenido a menos de 25 m", () => {
+    const { list, occupied, byHex } = computeOccupancy(stands, [{ hex: "abc", x: 15, y: 10, speedKt: 0 }]);
     expect(occupied).toBe(1);
     expect(list[0].occupied).toBe(true);
     expect(list[0].hex).toBe("abc");
     expect(byHex.get("abc")).toBe("A1");
+  });
+
+  it("un avion en movimiento no ocupa el stand", () => {
+    const { occupied, byHex } = computeOccupancy(stands, [{ hex: "abc", x: 2, y: 0, speedKt: 12 }]);
+    expect(occupied).toBe(0);
+    expect(byHex.has("abc")).toBe(false);
+  });
+
+  it("dos aviones no ocupan el mismo stand: gana el mas cercano", () => {
+    const { list, occupied, byHex } = computeOccupancy(stands, [
+      { hex: "near", x: 1, y: 0, speedKt: 0 },
+      { hex: "far", x: 8, y: 0, speedKt: 0 },
+    ]);
+    expect(occupied).toBe(1);
+    expect(list[0].hex).toBe("near");
+    expect(byHex.get("near")).toBe("A1");
+    expect(byHex.has("far")).toBe(false);
   });
 
   it("un avion lejos no ocupa ningun stand", () => {
@@ -50,20 +67,20 @@ describe("ocupacion con veto de pavimento (Fase 36)", () => {
   });
 
   it("un avion detenido EN la taxilane a 38 m del stand NO lo ocupa", () => {
-    const { list, occupied, byHex } = computeOccupancy(oneStand, [{ hex: "aal", x: 38, y: 0 }], 40, geo);
+    const { list, occupied, byHex } = computeOccupancy(oneStand, [{ hex: "aal", x: 38, y: 0, speedKt: 0 }], 25, geo);
     expect(occupied).toBe(0);
     expect(list[0].occupied).toBe(false);
     expect(byHex.has("aal")).toBe(false);
   });
 
-  it("el mismo avion sin geometria si lo ocupa (comportamiento previo)", () => {
-    const { occupied, byHex } = computeOccupancy(oneStand, [{ hex: "aal", x: 38, y: 0 }]);
-    expect(occupied).toBe(1);
-    expect(byHex.get("aal")).toBe("B20");
+  it("el mismo avion a 38 m no ocupa: la captura es 25 m", () => {
+    const { occupied, byHex } = computeOccupancy(oneStand, [{ hex: "aal", x: 38, y: 0, speedKt: 0 }]);
+    expect(occupied).toBe(0);
+    expect(byHex.has("aal")).toBe(false);
   });
 
   it("un avion bien en el stand lo ocupa aunque el stand este cerca de la calle", () => {
-    const { occupied, byHex } = computeOccupancy(oneStand, [{ hex: "aal", x: 3, y: -2 }], 40, geo);
+    const { occupied, byHex } = computeOccupancy(oneStand, [{ hex: "aal", x: 3, y: -2, speedKt: 0 }], 25, geo);
     expect(occupied).toBe(1);
     expect(byHex.get("aal")).toBe("B20");
   });
@@ -73,15 +90,15 @@ describe("ocupacion con veto de pavimento (Fase 36)", () => {
     // reporta casi sobre la marca y se lo acepta; el que espera sobre
     // la lane a 25 m del punto, no.
     const onLane = [{ ref: "29", x: 43, y: 0 }];
-    const parked = computeOccupancy(onLane, [{ hex: "ava", x: 44, y: 3 }], 40, geo);
+    const parked = computeOccupancy(onLane, [{ hex: "ava", x: 44, y: 3, speedKt: 0 }], 25, geo);
     expect(parked.byHex.get("ava")).toBe("29");
-    const waiting = computeOccupancy(onLane, [{ hex: "ava", x: 38, y: 25 }], 40, geo);
+    const waiting = computeOccupancy(onLane, [{ hex: "ava", x: 38, y: 25, speedKt: 0 }], 25, geo);
     expect(waiting.byHex.has("ava")).toBe(false);
   });
 
   it("un avion sobre la pista no ocupa el stand de enfrente", () => {
     const nearRunway = [{ ref: "R1", x: 0, y: -262 }];
-    const { byHex } = computeOccupancy(nearRunway, [{ hex: "x", x: 0, y: -300 }], 40, geo);
+    const { byHex } = computeOccupancy(nearRunway, [{ hex: "x", x: 0, y: -300, speedKt: 0 }], 25, geo);
     expect(byHex.has("x")).toBe(false);
   });
 });

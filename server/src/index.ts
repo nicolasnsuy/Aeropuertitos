@@ -1,5 +1,4 @@
 import Fastify from "fastify";
-import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +15,8 @@ import { AirframesService, loadAcarsStore, saveAcarsStore } from "./lib/airframe
 import { RoutesService, loadRouteStore, saveRouteStore } from "./lib/routes.js";
 import { airportBbox, filterSigmets, SigmetPoller } from "./lib/weather.js";
 import { eventsForAirport, nasApplies, NasPoller } from "./lib/nas.js";
-import { loadRadarFrames, radarApplies, RadarService, RADAR_REGIONAL_KEY } from "./lib/radar.js";
+import { loadRadarFrames, radarApplies, RadarService } from "./lib/radar.js";
+import { loadCachedGeometry, wantsGzip } from "./lib/geometryHttp.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // En dev el server corre desde server/src (tsx); en prod desde server/dist.
@@ -40,6 +40,7 @@ let focus: { icao: string; at: number } | null = null;
 const ADSB_OFF = process.env.ADSB_OFF === "1";
 const isFocus = (icao: string) => !ADSB_OFF && !!focus && focus.icao === icao && Date.now() - focus.at < ADSB_IDLE_MS;
 
+const occupancyCache = new Map<string, ReturnType<typeof computeOccupancy>>();
 const pollers = new Map<string, AirportPoller>();
 for (const cfg of AIRPORTS) {
   const p = new AirportPoller(cfg, () => isFocus(cfg.icao));
@@ -54,7 +55,7 @@ for (const cfg of AIRPORTS) {
       return { ...a, x, y };
     });
     const parkedOpts = cfg.retainOldSignalMs
-      ? { minDwellMs: 0, standMaxM: 40, ttlMs: cfg.retainOldSignalMs }
+      ? { minDwellMs: 0, standMaxM: 25, ttlMs: cfg.retainOldSignalMs }
       : undefined;
     const next = updateParked(prev, pts, statikLoaded.stands, Date.now(), parkedOpts);
     if (next === prev) return;
@@ -182,18 +183,15 @@ app.get("/api/weather/:icao", async (req, reply) => {
 // imagen en X-Radar-Time: el cliente coloca el plano desde la
 // caja, no desde su propio marco, y la alineacion se sostiene.
 // Solo EEUU: SKBO/SUMU responden radar-no-disponible sin gastar
-// pedidos. La escena regional usa la clave REGIONAL (union de los
-// marcos de IAD y DCA en el marco comun).
+// pedidos. Un aeropuerto por vez: no hay escena Regional.
 const radarService = new RadarService();
 const radarFrames = await loadRadarFrames(geometryDir, AIRPORTS);
 
 app.get("/api/radar/:icao", async (req, reply) => {
   const key = ((req.params as { icao: string }).icao ?? "").toUpperCase();
-  if (key !== RADAR_REGIONAL_KEY) {
-    const cfg = getAirport(key);
-    if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
-    if (!radarApplies(cfg.icao)) return reply.code(404).send({ error: "radar-no-disponible" });
-  }
+  const cfg = getAirport(key);
+  if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
+  if (!radarApplies(cfg.icao)) return reply.code(404).send({ error: "radar-no-disponible" });
   const def = radarFrames.get(key);
   if (!def) return reply.code(404).send({ error: "radar-no-disponible" });
   const img = await radarService.getImage(def);
@@ -207,14 +205,37 @@ app.get("/api/radar/:icao", async (req, reply) => {
   return reply.type(img.contentType).send(img.bytes);
 });
 
+async function sendCachedJson(
+  req: { headers: { "if-none-match"?: string; "accept-encoding"?: string } },
+  reply: { header: (k: string, v: string) => unknown; code: (n: number) => { send: (b?: unknown) => unknown }; type: (t: string) => { send: (b: unknown) => unknown }; send: (b: unknown) => unknown },
+  file: string,
+  missing: string
+) {
+  const cached = await loadCachedGeometry(file);
+  if (!cached) return reply.code(404).send({ error: missing });
+  reply.header("ETag", cached.etag);
+  reply.header("Cache-Control", "public, max-age=60, must-revalidate");
+  if (req.headers["if-none-match"] === cached.etag) return reply.code(304).send();
+  if (wantsGzip(req.headers["accept-encoding"])) {
+    reply.header("Content-Encoding", "gzip");
+    reply.header("Vary", "Accept-Encoding");
+    return reply.type("application/json").send(cached.gzip);
+  }
+  return reply.type("application/json").send(cached.raw);
+}
+
 app.get("/api/geometry/:icao", async (req, reply) => {
   const { icao } = req.params as { icao: string };
   const cfg = getAirport(icao);
   if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
-  const file = path.join(geometryDir, `${cfg.icao}.json`);
-  if (!existsSync(file)) return reply.code(404).send({ error: "geometria-no-generada" });
-  const raw = await readFile(file, "utf8");
-  reply.type("application/json").send(raw);
+  return sendCachedJson(req, reply, path.join(geometryDir, `${cfg.icao}.json`), "geometria-no-generada");
+});
+
+app.get("/api/taxigraph/:icao", async (req, reply) => {
+  const { icao } = req.params as { icao: string };
+  const cfg = getAirport(icao);
+  if (!cfg) return reply.code(404).send({ error: "aeropuerto-no-configurado" });
+  return sendCachedJson(req, reply, path.join(geometryDir, `${cfg.icao}-taxi.json`), "grafo-no-generado");
 });
 
 app.get("/api/live/:icao", async (req, reply) => {
@@ -224,12 +245,10 @@ app.get("/api/live/:icao", async (req, reply) => {
   const p = pollers.get(cfg.icao)!;
   const q = req.query as { focus?: string };
   if (q.focus === "1") {
-    const switched = focus?.icao !== cfg.icao;
     focus = { icao: cfg.icao, at: Date.now() };
-    // Al cambiar de aeropuerto, el primer dato no espera al proximo tick.
-    if (switched && p.adsb.at && Date.now() - p.adsb.at > 10_000) {
-      await p.fetchAdsb().catch(() => {});
-    }
+    // Al volver a un aeropuerto se sirve el ultimo snapshot. El poll
+    // normal (y ensureFresh si nunca hubo dato) renueva cuando toca;
+    // no se fuerza un fetchAdsb solo porque cambio el foco.
   } else if (focus?.icao === cfg.icao) {
     focus.at = Date.now();
   }
@@ -243,15 +262,25 @@ app.get("/api/live/:icao", async (req, reply) => {
     .filter((a) => a.ground)
     .map((a) => {
       const [x, y] = project(a.lat, a.lon, cfg.lat, cfg.lon);
-      return { hex: a.hex, x, y };
+      return { hex: a.hex, x, y, speedKt: a.speedKt };
     });
   // Fase 36: la ocupacion recibe la geometria de pavimento para el
   // veto de stands.ts (un detenido sobre una calle o pista no ocupa
   // el stand de enfrente).
-  const occ = computeOccupancy(statik.stands, groundPts, undefined, {
-    taxiSegs: statik.taxiSegs,
-    runwaySegs: statik.runwaySegs,
-  });
+  const occKey = `${cfg.icao}:${p.adsb.at}`;
+  let occ = occupancyCache.get(occKey);
+  if (!occ) {
+    occ = computeOccupancy(statik.stands, groundPts, undefined, {
+      taxiSegs: statik.taxiSegs,
+      runwaySegs: statik.runwaySegs,
+    });
+    occupancyCache.set(occKey, occ);
+    if (occupancyCache.size > 16) {
+      const first = occupancyCache.keys().next().value;
+      if (first) occupancyCache.delete(first);
+    }
+  }
+  if (!occ) occ = computeOccupancy(statik.stands, groundPts);
   // Ocupacion por memoria: los recordados y los escuchados que matchean por
   // linea. El cliente ancla la nariz a la marca de parada del stand.
   const parkedState = parkedByIcao.get(cfg.icao)!;
@@ -306,6 +335,8 @@ app.get("/api/live/:icao", async (req, reply) => {
           windKt: p.metar.data.windKt,
           gustKt: p.metar.data.gustKt,
           visibility: p.metar.data.visibility,
+          visibilityUnit: p.metar.data.visibilityUnit,
+          obsTime: p.metar.data.obsTime,
           tempC: p.metar.data.tempC,
           altimeter: p.metar.data.altimeter,
         }
@@ -314,7 +345,7 @@ app.get("/api/live/:icao", async (req, reply) => {
       // at/ageMs: hora del dato (el cliente fecha los fixes con ella y no
       // repite uno viejo); pollSec: cada cuanto se renueva (Fase 29).
       adsb: { ageSec: age(p.adsb.at), ok: p.adsb.ok, at: p.adsb.at || null, ageMs: p.adsb.at ? now - p.adsb.at : null, pollSec: ADSB_POLL_SEC },
-      atis: { ageSec: age(p.atis.at), ok: p.atis.ok },
+      atis: { ageSec: age(p.atis.at), ok: cfg.atis === false ? true : p.atis.ok },
       metar: { ageSec: age(p.metar.at), ok: p.metar.ok },
     },
   };

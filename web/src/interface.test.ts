@@ -4,6 +4,8 @@ import { collectionCards, collectionId, COLLECTION_V2_KEY, loadInkCollection, pa
 import { resolveLivery, SPECIAL_LIVERIES } from "./liveries";
 import { pickTv, tvScore, tvView, type TvCandidate } from "./tv";
 import { searchAircraft } from "./ui/Panel";
+import { translate } from "./i18n";
+import { PLACEHOLDER_AIRPORTS } from "./scene";
 import type { LiveAircraft } from "./types";
 
 function fakeStorage(): StorageLike & { data: Map<string, string> } {
@@ -90,12 +92,27 @@ describe("modo TV", () => {
 
 describe("busqueda del panel", () => {
   const list = [
-    { callsign: "UAL12", reg: "N1UA", type: "B738" },
-    { callsign: null, reg: "N2AA", type: "A320" },
+    { hex: "abc111", callsign: "UAL12", reg: "N1UA", type: "B738" },
+    { hex: "def222", callsign: null, reg: "N2AA", type: "A320" },
   ] as LiveAircraft[];
-  it("busca por vuelo, matricula o tipo desde dos letras", () => {
+  it("busca por vuelo, matricula, tipo o hex desde dos letras", () => {
     expect(searchAircraft(list, "ual")).toEqual([list[0]]);
     expect(searchAircraft(list, " a32 ")).toEqual([list[1]]);
     expect(searchAircraft(list, "n")).toEqual([]);
+    expect(searchAircraft(list, "def")).toEqual([list[1]]);
+  });
+});
+
+describe("carga y estados honestos", () => {
+  it("el selector de respaldo son IAD, DCA, BOG y MVD", () => {
+    expect(PLACEHOLDER_AIRPORTS.map((a) => a.iata)).toEqual(["IAD", "DCA", "BOG", "MVD"]);
+  });
+  it("los avisos de carga y reintento existen en ambos idiomas", () => {
+    expect(translate("es", "load.retry")).toBe("Reintentar");
+    expect(translate("es", "load.geometry")).toMatch(/mapa/);
+    expect(translate("en", "load.live")).toMatch(/snapshot/);
+    expect(translate("es", "load.stale", { n: 40 })).toBe("Tráfico de hace 40 s.");
+    expect(translate("es", "common.noData")).toBe("sin datos");
+    expect(translate("es", "detail.atisUncovered")).toMatch(/no cubierto/);
   });
 });

@@ -63,6 +63,16 @@ describe("buildSelectedInfo", () => {
     expect(info.vertRateFpm).toBeNull();
     expect(info.ground).toBe(true);
     expect(info.squawk).toBe("1200");
+    expect(info.lastHeardSec).toBe(2);
+    expect(info.remembered).toBe(false);
+    expect(info.headingDeg).toBe(300);
+    expect(info.srcType).toBeNull();
+  });
+
+  it("avion recordado: lastHeardSec sale de seenSec", () => {
+    const info = buildSelectedInfo(aircraft({ remembered: true, seenSec: 40 }), null, null);
+    expect(info.remembered).toBe(true);
+    expect(info.lastHeardSec).toBe(40);
   });
   it("avion en el aire: altitud y vertical presentes, stand null aunque venga en los datos", () => {
     const info = buildSelectedInfo(

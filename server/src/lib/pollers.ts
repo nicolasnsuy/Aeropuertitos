@@ -84,8 +84,47 @@ export function mapOpenSkyState(
   };
 }
 
+// Visibilidad del METAR crudo: EEUU en SM, el resto en metros (9999 = 10 km o mas).
+// El campo visib de AWC viene normalizado a millas y no sirve como unidad fuente.
+export function parseMetarVisibility(
+  raw: string,
+  visib: unknown
+): { visibility: string | null; unit: string | null } {
+  const sm = raw.match(/\b((?:M)?\d+(?:\s+\d\/\d)?|\d\/\d)SM\b/i);
+  if (sm) return { visibility: sm[1].replace(/\s+/g, " "), unit: "SM" };
+  if (/\bCAVOK\b/i.test(raw)) return { visibility: "10+", unit: "km" };
+  const meters = raw.match(/(?:KT|MPS)\s+(?:\d{3}V\d{3}\s+)?(\d{4})\b/);
+  if (meters) {
+    if (meters[1] === "9999") return { visibility: "10+", unit: "km" };
+    return { visibility: String(Number(meters[1])), unit: "m" };
+  }
+  if (visib != null && visib !== "") return { visibility: String(visib), unit: "SM" };
+  return { visibility: null, unit: null };
+}
+
 // Une los ultimos resultados de cada fuente (en orden de prioridad): los
 // recientes se suman sin repetir hex; un hex ya visto no se reemplaza.
+export function enrichIdentities(
+  list: LiveAircraft[],
+  store: Map<string, { type: string | null; reg: string | null; desc: string | null; year: number | null; category: string | null }>
+): LiveAircraft[] {
+  for (const a of list) {
+    if (a.type || a.reg) {
+      store.set(a.hex, { type: a.type, reg: a.reg, desc: a.desc, year: a.year, category: a.category });
+    } else {
+      const hit = store.get(a.hex);
+      if (hit) {
+        a.type = hit.type;
+        a.reg = hit.reg;
+        a.desc = hit.desc;
+        a.year = hit.year;
+        a.category = hit.category;
+      }
+    }
+  }
+  return list;
+}
+
 export function mergeSourceSnapshots(
   snaps: ({ at: number; list: LiveAircraft[] } | undefined)[],
   nowMs: number
@@ -185,6 +224,8 @@ export interface MetarState {
   windKt: number | null;
   gustKt: number | null;
   visibility: string | null;
+  visibilityUnit: string | null;
+  obsTime: string | null;
   tempC: number | null;
   altimeter: number | null;
   fetchedAt: number;
@@ -215,6 +256,10 @@ export class AirportPoller {
 
   // Fase 29: el ADS-B se pide solo mientras este aeropuerto es el
   // elegido (ver index.ts); los demas quedan quietos.
+  // Identidad vista alguna vez por hex (tipo/matricula). OpenSky no
+  // las trae: si el hex ya se vio con adsb.fi, se rellena.
+  identities = new Map<string, { type: string | null; reg: string | null; desc: string | null; year: number | null; category: string | null }>();
+
   constructor(private cfg: AirportConfig, private shouldPollAdsb: () => boolean = () => true) {}
 
   start() {
@@ -296,9 +341,9 @@ export class AirportPoller {
           const data = await this.fetchJson(src.url, 10000, extra);
           adsbGate.ok(host);
           anyOk = true;
-          const maxGroundSeenSec = this.cfg.retainOldSignalMs
-            ? Math.max(ADSB_MAX_SEEN_SEC, Math.floor(this.cfg.retainOldSignalMs / 1000))
-            : ADSB_MAX_SEEN_SEC;
+          // 24 h de SUMU vive solo en parked memory. El feed en vivo
+          // usa el mismo corte de seen que el resto de aeropuertos.
+          const maxGroundSeenSec = ADSB_MAX_SEEN_SEC;
           let parsed: LiveAircraft[];
           if (os) {
             const nowSec = typeof data?.time === "number" ? data.time : Math.floor(Date.now() / 1000);
@@ -352,9 +397,12 @@ export class AirportPoller {
       // Fusion: los resultados recientes de todas las fuentes, sin repetir
       // hex. Gana la primera en orden (adsb.fi trae mas datos del tipo).
       const now = Date.now();
-      this.adsb.data = mergeSourceSnapshots(
-        sources.map((src) => this.adsbSnaps.get(src.id)),
-        now
+      this.adsb.data = enrichIdentities(
+        mergeSourceSnapshots(
+          sources.map((src) => this.adsbSnaps.get(src.id)),
+          now
+        ),
+        this.identities
       );
       this.adsb.at = now;
       this.adsb.ok = true;
@@ -401,13 +449,18 @@ export class AirportPoller {
         );
         const rec = Array.isArray(data) ? data[0] : null;
         if (!rec) throw new Error("METAR vacio");
+        const vis = parseMetarVisibility(String(rec.rawOb ?? ""), rec.visib);
         this.metar.data = {
           raw: rec.rawOb ?? "",
           flightCategory: rec.fltCat ?? null,
           windDir: typeof rec.wdir === "number" ? rec.wdir : null,
           windKt: typeof rec.wspd === "number" ? rec.wspd : null,
           gustKt: typeof rec.wgst === "number" ? rec.wgst : null,
-          visibility: rec.visib != null ? String(rec.visib) : null,
+          visibility: vis.visibility,
+          visibilityUnit: vis.unit,
+          obsTime: typeof rec.obsTime === "number"
+            ? new Date(rec.obsTime * 1000).toISOString()
+            : typeof rec.reportTime === "string" ? rec.reportTime : null,
           tempC: typeof rec.temp === "number" ? rec.temp : null,
           altimeter: typeof rec.altim === "number" ? rec.altim : null,
           fetchedAt: Date.now(),

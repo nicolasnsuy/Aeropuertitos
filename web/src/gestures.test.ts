@@ -24,10 +24,10 @@ const view = (over: Partial<ViewState> = {}): ViewState => ({
 describe("isTap", () => {
   it("acepta toques cortos y quietos", () => {
     expect(isTap(0, 0)).toBe(true);
-    expect(isTap(5.9, 299)).toBe(true);
+    expect(isTap(10.9, 299)).toBe(true);
   });
   it("rechaza arrastres y toques largos", () => {
-    expect(isTap(6, 100)).toBe(false);
+    expect(isTap(11, 100)).toBe(false);
     expect(isTap(2, 300)).toBe(false);
     expect(isTap(40, 500)).toBe(false);
   });

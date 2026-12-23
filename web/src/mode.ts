@@ -11,8 +11,12 @@ export const DEMO = params?.get("demo") === "1";
 export const DEMO_TIME: "dia" | "noche" = params?.get("t") === "night" ? "noche" : "dia";
 // Fase 30: ?t=day|night fija dia o noche tambien fuera del demo.
 export const TIME_FORCE: "dia" | "noche" | null = params?.get("t") === "night" ? "noche" : params?.get("t") === "day" ? "dia" : null;
-// ?a=ICAO abre ese aeropuerto (Fase 30).
-export const AIRPORT_FORCE: string | null = params?.get("a")?.toUpperCase() ?? null;
+// ?a=ICAO abre ese aeropuerto (Fase 30). REGIONAL ya no existe: cae a KIAD.
+export const AIRPORT_FORCE: string | null = (() => {
+  const raw = params?.get("a")?.toUpperCase() ?? null;
+  if (!raw) return null;
+  return raw === "REGIONAL" ? "KIAD" : raw;
+})();
 // ?v=x,y,escala abre esa vista exacta (metros locales del aeropuerto, px/m).
 const vParts = params?.get("v")?.split(",").map(Number) ?? [];
 export const VIEW_FORCE: { cx: number; cy: number; scale: number } | null =

@@ -56,7 +56,7 @@ export const DICT_ES: Dict = {
   "search.aria": "Buscar avión",
   "search.noMatch": "Ningún avión coincide.",
   "home.intro":
-    "Los aviones de Dulles y Reagan National, en miniatura. Tocá uno para ver su ficha.",
+    "Los aviones de IAD, DCA, BOG y MVD, en miniatura. Tocá uno para ver su ficha.",
   "home.realtime": "En tiempo real.",
   "home.delayed": (p) => `Se ve lo que pasó hace ${p.n} s.`,
   "home.loadingTraffic": "Cargando el tráfico.",
@@ -84,6 +84,31 @@ export const DICT_ES: Dict = {
   "card.following": "Siguiendo",
   "card.route": "Ruta",
   "card.routeSource": (p) => `Ruta según bases comunitarias ADS-B (${p.source}).`,
+  "card.routeUnknown": "ruta no resuelta",
+  "card.heading": "Rumbo",
+  "card.vertRate": "Velocidad vertical",
+  "card.squawk": "Squawk",
+  "card.remembered": "Última señal conocida; ya no está en el feed.",
+  "load.retry": "Reintentar",
+  "load.airports": "No se pudo leer la lista de aeropuertos.",
+  "load.geometry": "No se pudo cargar el mapa de este aeropuerto.",
+  "load.live": "No se pudo actualizar el tráfico. Se muestra el último dato.",
+  "load.stale": (p) => `Tráfico de hace ${p.n} s.`,
+  "home.rememberedLegend": "Etiqueta en cursiva: avión recordado, sin transponder ahora.",
+  "search.hint": "Escribí al menos 2 letras.",
+  "detail.atisUncovered": "ATIS no cubierto para este aeropuerto.",
+  "detail.observed": "Observado",
+  "detail.issued": "Emitido",
+  "card.routeToggle": "Ruta de rodaje prevista",
+  "card.routePredicted": "La línea punteada es una ruta prevista, no una autorización.",
+  "tv.now": (p) => `${p.id} · Esc o un toque para salir`,
+  "home.hint": "Tocá un avión, pellizcá para acercar y abrí el menú.",
+  "home.aircraftList": "Aviones en el mapa",
+  "map.aria": "Mapa del aeropuerto",
+  "card.sourceOpensky": "Posición de OpenSky; tipo y matrícula no vienen en esa fuente.",
+  "detail.osm": "Geometría OSM",
+  "detail.fetched": "Pedido",
+  "detail.heightFallback": "Alturas de edificio sin tag OSM usan el fallback por tipo (8 m en edificios genéricos).",
   // ACARS (ficha)
   "acars.serverError": "No se pudo consultar el servidor.",
   "acars.searching": "Buscando…",
@@ -171,7 +196,7 @@ export const DICT_ES: Dict = {
   "nas.max": (p) => `máximo ${p.v}`,
   "nas.reopen": (p) => `reapertura ${p.v}`,
   "wx.layers": "Capas de clima",
-  "wx.layerSigmet": "Avisos SIGMET",
+  "wx.layerSigmet": "Avisos (SIGMET / G-AIRMET)",
   "wx.layerPirep": "Reportes PIREP",
   "wx.layerRadar": "Radar",
   "wx.radarAt": (p) => `Radar ${p.time} UTC`,
@@ -264,7 +289,7 @@ export const DICT_ES: Dict = {
     "Rutas de vuelo: bases comunitarias de adsb.lol y adsbdb (orientativas; un mismo callsign puede cubrir más de un par de ciudades).",
   "credits.simulated": "El tren, los autos, los camiones y los mobile lounges son simulados.",
   "credits.fan":
-    "Inspirado en Tiny SFO. Proyecto de fan, sin afiliación con IAD, DCA, MWAA ni ninguna de las fuentes.",
+    "Inspirado en Tiny SFO. Proyecto de fan, sin afiliación con IAD, DCA, BOG, MVD ni ninguna de las fuentes. Casas de SUMU, plataforma E de IAD y conectores de DCA son geometría derivada.",
 };
 
 export const DICT_EN: Dict = {
@@ -296,7 +321,7 @@ export const DICT_EN: Dict = {
   "search.aria": "Search aircraft",
   "search.noMatch": "No aircraft matches.",
   "home.intro":
-    "The aircraft of Dulles and Reagan National, in miniature. Click one to see its info card.",
+    "The aircraft of IAD, DCA, BOG and MVD, in miniature. Click one to see its info card.",
   "home.realtime": "In real time.",
   "home.delayed": (p) => `You are seeing what happened ${p.n} s ago.`,
   "home.loadingTraffic": "Loading traffic.",
@@ -323,6 +348,31 @@ export const DICT_EN: Dict = {
   "card.following": "Following",
   "card.route": "Route",
   "card.routeSource": (p) => `Route from community ADS-B databases (${p.source}).`,
+  "card.routeUnknown": "route unresolved",
+  "card.heading": "Heading",
+  "card.vertRate": "Vertical speed",
+  "card.squawk": "Squawk",
+  "card.remembered": "Last known signal; no longer in the feed.",
+  "load.retry": "Retry",
+  "load.airports": "Could not load the airport list.",
+  "load.geometry": "Could not load this airport map.",
+  "load.live": "Could not refresh traffic. Showing the last snapshot.",
+  "load.stale": (p) => `Traffic from ${p.n} s ago.`,
+  "home.rememberedLegend": "Italic label: remembered aircraft, transponder now off.",
+  "search.hint": "Type at least 2 letters.",
+  "detail.atisUncovered": "ATIS is not covered for this airport.",
+  "detail.observed": "Observed",
+  "detail.issued": "Issued",
+  "card.routeToggle": "Predicted taxi route",
+  "card.routePredicted": "The dashed line is a predicted route, not a clearance.",
+  "tv.now": (p) => `${p.id} · Esc or tap to exit`,
+  "home.hint": "Tap a plane, pinch to zoom, and open the menu.",
+  "home.aircraftList": "Aircraft on the map",
+  "map.aria": "Airport map",
+  "card.sourceOpensky": "Position from OpenSky; that source does not include type or registration.",
+  "detail.osm": "OSM geometry",
+  "detail.fetched": "Fetched",
+  "detail.heightFallback": "Building heights without an OSM tag use the type fallback (8 m for generic buildings).",
   "acars.serverError": "Could not query the server.",
   "acars.searching": "Searching…",
   "acars.refresh": "Refresh ACARS",
@@ -406,7 +456,7 @@ export const DICT_EN: Dict = {
   "nas.max": (p) => `maximum ${p.v}`,
   "nas.reopen": (p) => `reopens ${p.v}`,
   "wx.layers": "Weather layers",
-  "wx.layerSigmet": "SIGMET advisories",
+  "wx.layerSigmet": "Advisories (SIGMET / G-AIRMET)",
   "wx.layerPirep": "PIREP reports",
   "wx.layerRadar": "Radar",
   "wx.radarAt": (p) => `Radar ${p.time} UTC`,
@@ -498,7 +548,7 @@ export const DICT_EN: Dict = {
     "Flight routes: community databases at adsb.lol and adsbdb (indicative only; one callsign can cover more than one city pair).",
   "credits.simulated": "The train, cars, trucks and mobile lounges are simulated.",
   "credits.fan":
-    "Inspired by Tiny SFO. A fan project, not affiliated with IAD, DCA, MWAA or any of the sources.",
+    "Inspired by Tiny SFO. A fan project, not affiliated with IAD, DCA, BOG, MVD or any of the sources. SUMU houses, IAD Concourse E apron and DCA connectors are derived geometry.",
 };
 
 export const DICTS: Record<Lang, Dict> = { es: DICT_ES, en: DICT_EN };
@@ -519,9 +569,19 @@ function defaultStorage(): StorageLike | null {
   }
 }
 
+export function defaultLangFromNavigator(
+  language: string | undefined = typeof navigator === "undefined" ? undefined : navigator.language
+): Lang {
+  return language?.toLowerCase().startsWith("en") ? "en" : "es";
+}
+
 export function loadLang(storage: StorageLike | null = defaultStorage()): Lang {
   try {
-    return storage?.getItem(LANG_KEY) === "en" ? "en" : "es";
+    const saved = storage?.getItem(LANG_KEY);
+    if (saved === "en" || saved === "es") return saved;
+    // En tests (sin documento) se conserva el espanol de siempre.
+    if (typeof document === "undefined") return "es";
+    return defaultLangFromNavigator();
   } catch {
     return "es";
   }

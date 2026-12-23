@@ -33,10 +33,8 @@ export const RADAR_LAYER = "nexrad-n0q";
 export const RADAR_TTL_MS = 300_000; // el mosaico N0Q sale ~cada 5 min
 export const RADAR_MAX_PX = 1024; // lado largo maximo de la imagen pedida
 
-// Los aeropuertos con cobertura NEXRAD util. La Regional tambien
-// aplica (su marco abarca IAD y DCA, ambos en EEUU).
+// Los aeropuertos con cobertura NEXRAD util. Un aeropuerto por escena.
 const RADAR_ICAOS = new Set(["KIAD", "KDCA"]);
-export const RADAR_REGIONAL_KEY = "REGIONAL";
 
 export function radarApplies(icao: string): boolean {
   return RADAR_ICAOS.has(icao.toUpperCase());
@@ -206,11 +204,9 @@ async function loadFrame(
   return ext ? frameRect(ext) : null;
 }
 
-// Mapa clave de escena -> definicion de imagen. Claves: los ICAO
-// con cobertura y "REGIONAL" (union de los marcos de IAD y DCA
-// expresada en el marco de IAD, el mismo marco comun que usa el
-// cliente para la escena regional). Sin geometria no hay entrada:
-// el endpoint responde no-disponible.
+// Mapa ICAO -> definicion de imagen. Solo aeropuertos con cobertura
+// NEXRAD. Sin geometria no hay entrada: el endpoint responde
+// no-disponible.
 export async function loadRadarFrames(
   geometryDir: string,
   airports: AirportConfig[]
@@ -227,23 +223,6 @@ export async function loadRadarFrames(
     if (!frame) continue;
     const { width, height } = radarImageSize(frame);
     out.set(cfg.icao, { key: cfg.icao, bbox: frameBbox(frame, cfg.lat, cfg.lon), width, height });
-  }
-  const iad = airports.find((a) => a.icao === "KIAD");
-  const dca = airports.find((a) => a.icao === "KDCA");
-  if (iad && dca && frames.has("KIAD") && frames.has("KDCA")) {
-    const union = unionRects([
-      frames.get("KIAD")!,
-      rectInOtherFrame(frames.get("KDCA")!, dca, iad),
-    ]);
-    if (union) {
-      const { width, height } = radarImageSize(union);
-      out.set(RADAR_REGIONAL_KEY, {
-        key: RADAR_REGIONAL_KEY,
-        bbox: frameBbox(union, iad.lat, iad.lon),
-        width,
-        height,
-      });
-    }
   }
   return out;
 }

@@ -4,17 +4,23 @@
 // frame cadence and never runs a duplicate rAF loop.
 import { useEffect, useRef } from "react";
 import { LABEL_H, placeLabelsInto, type LabelJob, type PlacedLabel } from "./labels";
+import { shouldDrawAircraftLabel } from "./labelVisibility";
 import { aircraftSize } from "./aircraftTypes";
 import type { GlAircraftState, GlBridge } from "./gl/renderer";
-
-// Por debajo de esta escala (px por metro) solo se rotula el seleccionado.
-const MIN_SCALE = 0.28;
 // Fase 35: las dos unicas fuentes posibles, construidas una vez (el
 // string se armaba por avion y por frame).
 const FONT = "600 10.5px system-ui, sans-serif";
 const FONT_ITALIC = "italic 600 10.5px system-ui, sans-serif";
 
-export default function LabelOverlay({ bridge, byHex }: { bridge: GlBridge; byHex: Map<string, GlAircraftState> }) {
+export default function LabelOverlay({
+  bridge,
+  byHex,
+  stale = false,
+}: {
+  bridge: GlBridge;
+  byHex: Map<string, GlAircraftState>;
+  stale?: boolean;
+}) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current, ctx = canvas?.getContext("2d");
@@ -36,7 +42,9 @@ export default function LabelOverlay({ bridge, byHex }: { bridge: GlBridge; byHe
       let jobN = 0;
       for (const [hex, [x, y]] of bridge.anchors) {
         const a = byHex.get(hex);
-        if (!a || (scale < MIN_SCALE && hex !== selected)) continue;
+        if (!a) continue;
+        const moving = !a.ground || (a.speedKt ?? 0) >= 2;
+        if (!shouldDrawAircraftLabel(scale, hex, selected, moving)) continue;
         const text = a.callsign || a.reg || hex, italic = !!a.remembered;
         const font = italic ? FONT_ITALIC : FONT;
         const key = font + text;
@@ -46,7 +54,6 @@ export default function LabelOverlay({ bridge, byHex }: { bridge: GlBridge; byHe
           widths.set(key, (tw = ctx.measureText(text).width));
         }
         const size = aircraftSize(a.type, a.category);
-        const moving = !a.ground || (a.speedKt ?? 0) >= 2;
         let job = jobs[jobN];
         if (!job) {
           job = { id: "", text: "", italic: false, x: 0, y: 0, w: 0, gap: 0, priority: 0 };
@@ -71,8 +78,8 @@ export default function LabelOverlay({ bridge, byHex }: { bridge: GlBridge; byHe
       ctx.textBaseline = "middle";
       for (const { job, left, top } of placeLabelsInto(jobs, W, H, placed)) {
         ctx.font = `${job.italic ? "italic " : ""}600 10.5px system-ui, sans-serif`;
-        ctx.globalAlpha = job.italic ? 0.82 : 1;
-        ctx.fillStyle = job.priority === 3 ? "#ffd54a" : night ? "#2b3358" : "#fffdf7";
+        ctx.globalAlpha = stale ? 0.45 : job.italic ? 0.82 : 1;
+        ctx.fillStyle = stale ? "#c8c4b8" : job.priority === 3 ? "#ffd54a" : night ? "#2b3358" : "#fffdf7";
         ctx.strokeStyle = night ? "#8b95c4" : "#2b3150";
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -89,6 +96,6 @@ export default function LabelOverlay({ bridge, byHex }: { bridge: GlBridge; byHe
     return () => {
       if (bridge.onAnchorsUpdated === draw) bridge.onAnchorsUpdated = null;
     };
-  }, [bridge, byHex]);
+  }, [bridge, byHex, stale]);
   return <canvas ref={ref} className="map glmap" aria-hidden="true" />;
 }

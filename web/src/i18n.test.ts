@@ -16,6 +16,7 @@ import {
   DICT_ES,
   LANG_KEY,
   getLang,
+  defaultLangFromNavigator,
   loadLang,
   saveLang,
   setLang,
@@ -88,11 +89,13 @@ describe("diccionario completo", () => {
 });
 
 describe("persistencia", () => {
-  it("default espanol; 'en' guardado se respeta; basura cae a espanol", () => {
-    expect(loadLang(fakeStorage())).toBe("es");
+  it("respeta el idioma guardado; sin guardar usa navigator.language", () => {
     expect(loadLang(fakeStorage({ [LANG_KEY]: "en" }))).toBe("en");
+    expect(loadLang(fakeStorage({ [LANG_KEY]: "es" }))).toBe("es");
     expect(loadLang(fakeStorage({ [LANG_KEY]: "fr" }))).toBe("es");
     expect(loadLang(null)).toBe("es");
+    expect(defaultLangFromNavigator("en-US")).toBe("en");
+    expect(defaultLangFromNavigator("es-AR")).toBe("es");
   });
 
   it("saveLang escribe la clave aeropuertitos-idioma", () => {

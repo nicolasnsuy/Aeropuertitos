@@ -34,8 +34,10 @@ export interface SelectedInfo {
   // Stand/puerta solo si esta en tierra y el server lo cruzo con un stand.
   stand: string | null;
   srcIcao: string;
-  // Segundos desde la ultima senal, solo en los recordados.
+  // Segundos desde la ultima senal (vivo o recordado).
   lastHeardSec: number | null;
+  remembered: boolean;
+  srcType: string | null;
 }
 
 export function buildSelectedInfo(
@@ -63,7 +65,9 @@ export function buildSelectedInfo(
     squawk: a.squawk ?? null,
     stand: a.ground ? a.stand ?? null : null,
     srcIcao: a.srcIcao,
-    lastHeardSec: a.remembered ? a.seenSec : null,
+    lastHeardSec: a.seenSec,
+    remembered: !!a.remembered,
+    srcType: a.srcType ?? null,
   };
 }
 

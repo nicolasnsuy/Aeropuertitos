@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AIRPORT_FORCE, DEMO, DEMO_TIME, TIME_FORCE, DEMO_VIEW, VIEW_FORCE, demoLive } from "./mode";
+import { PLACEHOLDER_AIRPORTS, resolveSceneIcao } from "./scene";
+import {
+  createAirportMotionCache,
+  restoreAirportMotion,
+  snapshotStillFresh,
+  stashAirportMotion,
+} from "./sceneCache";
 import type { AirportConfig, GeoFeature, Geometry, LiveAircraft, LiveData, NasrData, StandInfo, TaxiRouteData, WxData, WxPirep, WxSigmet } from "./types";
 import { buildWxScene, formatWxAltitude, formatWxBand, pirepId, type WxLayers, type WxScene } from "./wx";
 import { loadRadarLayer, loadWxLayers, saveRadarLayer, saveWxLayers } from "./wxPrefs";
@@ -40,10 +47,8 @@ import {
   airportOffset,
   fitRectForFeatures,
   fitViewForRect,
-  mergeAircraft,
   projectLatLon,
   unprojectLatLon,
-  screenToWorld,
   effScaleOf,
   type SourcedAircraft,
   type ViewState,
@@ -95,8 +100,6 @@ import {
   type SelectedInfo,
 } from "./selectedInfo";
 
-const REGIONAL = "REGIONAL";
-const REGIONAL_ICAOS = ["KIAD", "KDCA"];
 // Lista de stands vacia y ESTABLE: el bridge GL la usa como "sin datos
 // todavia" sin cambiar de identidad entre frames (ver getPlates).
 const EMPTY_STANDS: StandInfo[] = [];
@@ -213,8 +216,20 @@ export default function App() {
   const [tvMode, setTvMode] = useState(() => new URLSearchParams(location.search).get("tv") === "1");
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [airports, setAirports] = useState<AirportConfig[]>([]);
-  const [scene, setScene] = useState<string>(AIRPORT_FORCE ?? "KIAD");
-  const [focus, setFocus] = useState<string>(AIRPORT_FORCE ?? "KIAD");
+  const [scene, setScene] = useState<string>(() => resolveSceneIcao(AIRPORT_FORCE ?? "KIAD"));
+  const [focus, setFocus] = useState<string>(() => resolveSceneIcao(AIRPORT_FORCE ?? "KIAD"));
+  const [airportsError, setAirportsError] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
+  const [liveError, setLiveError] = useState(false);
+  const [loadNonce, setLoadNonce] = useState(0);
+  const liveFailRef = useRef(0);
+  const liveStaleRef = useRef(false);
+  const frozenAircraftRef = useRef<GlAircraftState[] | null>(null);
+  const [hintOn, setHintOn] = useState(() => {
+    try { return localStorage.getItem("aeropuertitos-hint") !== "1"; } catch { return false; }
+  });
+  const [tvLabel, setTvLabel] = useState<string | null>(null);
+  const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const [geoMap, setGeoMap] = useState<Record<string, Geometry>>({});
   const [nasrMap, setNasrMap] = useState<Record<string, NasrData | null>>({});
   const [liveMap, setLiveMap] = useState<Record<string, LiveData>>({});
@@ -261,8 +276,12 @@ export default function App() {
   const [delaySec, setDelaySec] = useState(0);
   const playbackRef = useRef<PlaybackBuffer | null>(null);
   if (!playbackRef.current) playbackRef.current = new PlaybackBuffer();
+  const motionCacheRef = useRef(createAirportMotionCache<Track>());
+  const sceneMotionIcaoRef = useRef(resolveSceneIcao(AIRPORT_FORCE ?? "KIAD"));
   // Fase 29: ultima hora de dato ADS-B vista por aeropuerto.
   const adsbAtRef = useRef(new Map<string, number>());
+  const radarCacheRef = useRef(new Map<string, RadarSceneData>());
+  const wxFetchedAtRef = useRef(new Map<string, number>());
   // Fase 7: en movil sin preferencia guardada el menu arranca oculto
   // (el panel fijo se comia la pantalla del celular). La preferencia
   // guardada manda siempre; el default movil no se persiste hasta que
@@ -471,7 +490,7 @@ export default function App() {
     const tv = tvRef.current;
     let smp = tv.hex && tracksRef.current.has(tv.hex) ? sampleTrack(tracksRef.current.get(tv.hex)!, now) : null;
     // El que se va del mapa cede el turno; se mira cada tanto, no por cuadro.
-    const gone = !smp?.valid || (now - tv.since > TV_MOVE_MS && tv.checked < now - 1000 && !onMap(smp.x, smp.y));
+    const gone = !smp?.valid || (now - tv.since > (reducedMotion ? 800 : TV_MOVE_MS) && tv.checked < now - 1000 && !onMap(smp.x, smp.y));
     if (now - tv.checked > 1000) tv.checked = now;
     if (gone || now - tv.since > TV_HOLD_MS) {
       const list: TvCandidate[] = [];
@@ -497,6 +516,8 @@ export default function App() {
         tvRef.current = hex === tv.hex ? { ...tv, since: now } : {
           hex, since: now, checked: now, from: { cx: view.cx, cy: view.cy, scale: view.scale },
         };
+        const picked = tracksRef.current.get(hex)?.data;
+        setTvLabel(picked?.callsign || picked?.reg || hex);
         smp = sampleTrack(tracksRef.current.get(hex)!, now);
       } else if (!smp?.valid) return;
     }
@@ -505,8 +526,9 @@ export default function App() {
     const ground = timeModeRef.current === "retraso" ? smp.ground : tracksRef.current.get(hex)!.data.ground;
     const to = { cx: smp.x, cy: smp.y, scale: tvScale(ground) };
     // Ya en viaje, la escala solo se acerca de a poco (despegues).
-    const next = from && now - since < TV_MOVE_MS
-      ? tvView(from, to, (now - since) / TV_MOVE_MS, Math.min(window.innerWidth, window.innerHeight))
+    const moveMs = reducedMotion ? 800 : TV_MOVE_MS;
+    const next = from && now - since < moveMs
+      ? tvView(from, to, (now - since) / moveMs, Math.min(window.innerWidth, window.innerHeight))
       : { ...to, scale: view.scale + (to.scale - view.scale) * (1 - Math.exp(-dtMs / 1500)) };
     view.cx = next.cx;
     view.cy = next.cy;
@@ -686,6 +708,7 @@ export default function App() {
   const prevGroundPosRef = useRef(new Map<string, { x: number; y: number }>());
   const glSnapshotRef = useRef<() => GlAircraftState[]>(() => []);
   glSnapshotRef.current = () => {
+    if (liveStaleRef.current && frozenAircraftRef.current) return frozenAircraftRef.current;
     const now = performance.now();
     const pool = glPoolRef.current;
     const out = pool.arr;
@@ -734,6 +757,7 @@ export default function App() {
       s.ground = delayed ? smp.ground : a.ground;
       s.vertRate = delayed ? smp.vertRateFpm : a.vertRate;
       s.remembered = !!a.remembered;
+      s.stale = liveStaleRef.current;
       s.speedKt = delayed ? Math.round(smp.speedMs / KT_TO_MS) : a.speedKt;
       // Fase 19: en pushback el renderer no ancla al stand y el
       // remolcador queda enganchado (vehicles.ts).
@@ -784,7 +808,9 @@ export default function App() {
         prevGround.delete(hex);
       }
     }
-    return out;
+    if (liveStaleRef.current) frozenAircraftRef.current = out.map((s) => ({ ...s, stale: true }));
+    else frozenAircraftRef.current = null;
+    return liveStaleRef.current && frozenAircraftRef.current ? frozenAircraftRef.current : out;
   };
   // Fase 12.1: orientaciones de stand derivadas por escena (cache
   // por identidad de features) y rumbo DIBUJADO suavizado de los
@@ -1041,12 +1067,12 @@ export default function App() {
     };
   }
 
-  const sceneIcaos = scene === REGIONAL ? REGIONAL_ICAOS : [scene];
-  const frameIcao = scene === REGIONAL ? "KIAD" : scene;
+  const sceneIcaos = [scene];
+  const frameIcao = scene;
   const frameCfg = airports.find((a) => a.icao === frameIcao) ?? null;
-  const focusCfg = airports.find((a) => a.icao === focus) ?? null;
-  const focusLive = liveMap[focus] ?? null;
-  const focusWx = wxMap[focus] ?? null;
+  const focusCfg = airports.find((a) => a.icao === scene) ?? frameCfg;
+  const focusLive = liveMap[scene] ?? null;
+  const focusWx = wxMap[scene] ?? null;
   // Fase 38: escena de clima de la vista: fusiona los aeropuertos
   // de la escena, proyecta al marco comun y aplica los toggles. El
   // memo devuelve el MISMO objeto mientras no cambien los datos ni
@@ -1217,8 +1243,12 @@ export default function App() {
   }, [selectedHex]);
 
   useEffect(() => {
-    fetch("/api/airports").then((r) => r.json()).then(setAirports).catch(() => {});
-  }, []);
+    setAirportsError(false);
+    fetch("/api/airports")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("airports"))))
+      .then((list: AirportConfig[]) => { setAirports(list); setAirportsError(false); })
+      .catch(() => setAirportsError(true));
+  }, [loadNonce]);
 
   // Carga geometria y NASR de los aeropuertos de la escena, a demanda
   // Fase 30: un pedido de geometria por aeropuerto. El efecto vuelve a correr
@@ -1230,10 +1260,13 @@ export default function App() {
       if (!geoMap[icao] && !geoPendingRef.current.has(icao)) {
         geoPendingRef.current.add(icao);
         fetch(`/api/geometry/${icao}`)
-          .then((r) => (r.ok ? r.json() : null))
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error("geometry"))))
           // Fase 28: plataformas que OSM no trae (Concourse E de IAD).
-          .then((g) => { if (g) setGeoMap((m) => ({ ...m, [icao]: { ...g, features: deriveMissingAprons(g.features) } })); })
-          .catch(() => {})
+          .then((g) => {
+            setGeoError((prev) => (prev === icao ? null : prev));
+            setGeoMap((m) => ({ ...m, [icao]: { ...g, features: deriveMissingAprons(g.features) } }));
+          })
+          .catch(() => setGeoError(icao))
           .finally(() => geoPendingRef.current.delete(icao));
       }
       // La FAA solo publica EEUU (prefijo K): afuera ni se pide, sin 404.
@@ -1249,7 +1282,7 @@ export default function App() {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scene, geoMap, nasrMap]);
+  }, [scene, geoMap, nasrMap, loadNonce]);
 
   // Aeropuertos de la escena con features ya trasladadas al marco comun
   const sceneAirports = useMemo<SceneAirport[]>(() => {
@@ -1358,22 +1391,28 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, geoMap, sceneAirports]);
 
-  // Al cambiar de escena: limpiar seleccion y tracks
+  // Al cambiar de escena: limpiar seleccion. Tracks y playback del
+  // aeropuerto anterior se guardan; al volver se restauran.
   useEffect(() => {
+    const prev = sceneMotionIcaoRef.current;
+    if (prev !== scene) {
+      stashAirportMotion(motionCacheRef.current, prev, tracksRef.current, playbackRef.current!);
+      const restored = restoreAirportMotion(motionCacheRef.current, scene);
+      tracksRef.current = restored.tracks;
+      playbackRef.current = restored.playback;
+      sceneMotionIcaoRef.current = scene;
+    }
     setSelectedHex(null);
     setFollow(false);
     setTaxiRoute(null);
-    tracksRef.current.clear();
-    adsbAtRef.current.clear();
+    setFocus(scene);
+    liveStaleRef.current = liveMapRef.current[scene]?.feeds?.adsb?.ok === false;
+    frozenAircraftRef.current = null;
     prevGroundPosRef.current.clear();
     fpsWindowRef.current = [];
     fpsCountRef.current = 0;
     frameMsSumRef.current = 0;
     fpsIgnoreUntilRef.current = performance.now() + 2500;
-    // Fase 15: el buffer de retraso guarda posiciones en el marco de
-    // la escena: al cambiar de escena se resetea igual que los tracks
-    // (la profundidad del retraso vuelve a crecer desde cero).
-    playbackRef.current?.reset();
     tvRef.current = { hex: null, since: 0, checked: 0, from: null };
   }, [scene]);
 
@@ -1416,60 +1455,80 @@ export default function App() {
     return () => clearInterval(id);
   }, [tvMode]);
 
-  // Poll de datos en vivo de los aeropuertos de la escena cada 5 s.
-  // En regional se fusionan cliente-side deduplicando por hex (mergeAircraft).
+  // Poll de datos en vivo del aeropuerto activo. Al volver a uno ya
+  // visto, si el snapshot cacheado sigue dentro del intervalo de poll
+  // no se pide de nuevo: tracks y playback ya se restauraron.
   useEffect(() => {
     let alive = true;
     const load = async () => {
       const origin = frameCfg ?? focusCfg;
       if (!origin) return;
-      const results = await Promise.allSettled(
-        sceneIcaos.map((icao) =>
-          DEMO && icao === "KIAD"
-            ? demoLive()
-            : (fetch(`/api/live/${icao}${icao === (focusCfg ?? frameCfg)?.icao ? "?focus=1" : ""}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error("live")))) as Promise<LiveData>)
-        )
-      );
+      const icao = scene;
+      const cached = liveMapRef.current[icao];
+      const pollSec = cached?.feeds?.adsb?.pollSec ?? 10;
+      const skipFetch = !DEMO && snapshotStillFresh(cached?.feeds?.adsb?.at, Date.now(), pollSec)
+        && tracksRef.current.size > 0;
+      if (skipFetch) {
+        liveFailRef.current = 0;
+        setLiveError(false);
+        liveStaleRef.current = false;
+        frozenAircraftRef.current = null;
+        return;
+      }
+      let value: LiveData;
+      try {
+        value = DEMO && icao === "KIAD"
+          ? await demoLive()
+          : await (fetch(`/api/live/${icao}?focus=1`).then((r) => (r.ok ? r.json() : Promise.reject(new Error("live")))) as Promise<LiveData>);
+      } catch {
+        liveFailRef.current += 1;
+        if (alive && liveFailRef.current > 1) {
+          setLiveError(true);
+          liveStaleRef.current = true;
+        }
+        return;
+      }
       if (!alive) return;
-      const lists: { icao: string; aircraft: LiveAircraft[] }[] = [];
-      const newMap: Record<string, LiveData> = { ...liveMapRef.current };
-      results.forEach((res, i) => {
-        if (res.status === "fulfilled") {
-          const liveAc = res.value.aircraft.filter((a) => {
-            const cat = a.category?.trim().toUpperCase() ?? "";
-            if (cat.startsWith("C") || cat.startsWith("B")) return false;
-            const typ = a.type?.trim().toUpperCase() ?? "";
-            if (typ === "GND" || typ === "TWR" || typ === "SERV" || typ === "VEH") return false;
-            return true;
-          });
-          const aircraft = [...liveAc, ...rememberedAircraft({ ...res.value, aircraft: liveAc })];
-          newMap[sceneIcaos[i]] = { ...res.value, aircraft };
-          lists.push({ icao: sceneIcaos[i], aircraft });
+      if (value.feeds?.adsb && value.feeds.adsb.ok === false) {
+        liveFailRef.current += 1;
+        if (liveFailRef.current > 1) {
+          setLiveError(true);
+          liveStaleRef.current = true;
         }
+      } else {
+        liveFailRef.current = 0;
+        setLiveError(false);
+        liveStaleRef.current = false;
+        frozenAircraftRef.current = null;
+      }
+      const liveAc = value.aircraft.filter((a) => {
+        const cat = a.category?.trim().toUpperCase() ?? "";
+        if (cat.startsWith("C") || cat.startsWith("B")) return false;
+        const typ = a.type?.trim().toUpperCase() ?? "";
+        if (typ === "GND" || typ === "TWR" || typ === "SERV" || typ === "VEH") return false;
+        return true;
       });
-      if (!lists.length) return;
-      setLiveMap(newMap);
+      const aircraft = [...liveAc, ...rememberedAircraft({ ...value, aircraft: liveAc })];
+      const newMap: Record<string, LiveData> = { ...liveMapRef.current, [icao]: { ...value, aircraft } };
+      const prevLive = liveMapRef.current[icao];
+      liveMapRef.current = newMap;
+      const nextAt = value.feeds?.adsb?.at ?? null;
+      const sameAdsb = prevLive?.feeds?.adsb?.at != null && prevLive.feeds.adsb.at === nextAt;
+      const sameAtis = (prevLive?.atis?.time ?? null) === (value.atis?.time ?? null);
+      if (!sameAdsb || !sameAtis) setLiveMap(newMap);
       // Fase 29: el server renueva el ADS-B cada 5-30 s y solo del
-      // aeropuerto elegido. Si ningun aeropuerto de la escena trae un
-      // dato nuevo, no se empuja nada (antes se repetia el fix viejo con
-      // hora nueva y el avion quedaba quieto y despues saltaba). El fix
-      // se fecha con la edad del dato, no con la hora de llegada.
-      let fresh = false;
-      let ageMs = 0;
-      results.forEach((res, i) => {
-        if (res.status !== "fulfilled") return;
-        const a = res.value.feeds?.adsb;
-        const at = a?.at ?? null;
-        const k = sceneIcaos[i];
-        if (DEMO || at == null || adsbAtRef.current.get(k) !== at) {
-          fresh = true;
-          if (at != null) adsbAtRef.current.set(k, at);
-          ageMs = Math.max(ageMs, Math.min(30_000, a?.ageMs ?? 0));
-        }
-      });
+      // aeropuerto elegido. Si el dato no es nuevo, no se empuja nada
+      // (antes se repetia el fix viejo con hora nueva y el avion
+      // quedaba quieto y despues saltaba). El fix se fecha con la
+      // edad del dato, no con la hora de llegada.
+      const feed = value.feeds?.adsb;
+      const at = feed?.at ?? null;
+      const fresh = DEMO || at == null || adsbAtRef.current.get(icao) !== at;
+      if (at != null) adsbAtRef.current.set(icao, at);
       if (!fresh) return;
-      const merged = mergeAircraft(lists);
-      const now = performance.now() - ageMs;
+      const feedAgeMs = feed?.ageMs ?? 0;
+      const merged = aircraft.map((a) => ({ ...a, srcIcao: icao }));
+      const nowBase = performance.now();
       const map = tracksRef.current;
       const seen = new Set<string>();
       const pb = playbackRef.current!;
@@ -1479,6 +1538,8 @@ export default function App() {
         // Fase 13: el fix alimenta el modelo predictivo (motion.ts);
         // la posicion renderizada sale de muestrear ese estado, no
         // de interpolar entre los dos ultimos fixes.
+        const seenMs = Math.max(0, (a.seenSec ?? 0) * 1000);
+        const now = nowBase - Math.max(feedAgeMs, seenMs);
         const fix = {
           x: pos[0], y: pos[1],
           altFt: a.altFt, ground: a.ground,
@@ -1567,7 +1628,7 @@ export default function App() {
       await load();
       // Align client poll interval with the server's ADS-B pollSec so we don't
       // over-poll when the server only refreshes every 10-30 s.
-      const focusLive = liveMapRef.current[(focusCfg ?? frameCfg)?.icao ?? ""];
+      const focusLive = liveMapRef.current[scene];
       const serverPollSec = focusLive?.feeds?.adsb?.pollSec;
       pollMs = DEMO
         ? 5000
@@ -1589,7 +1650,7 @@ export default function App() {
       document.removeEventListener("visibilitychange", onVis);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scene, frameCfg?.icao, airports.length]);
+  }, [scene, frameCfg?.icao, airports.length, loadNonce]);
 
   // Fase 38: poll de clima del cliente, 60 s por aeropuerto de la
   // escena. El server cachea AWC con sus cadencias (TAF 10 min,
@@ -1600,21 +1661,18 @@ export default function App() {
     if (DEMO) return;
     let alive = true;
     const load = async () => {
-      const icaos = scene === REGIONAL ? REGIONAL_ICAOS : [scene];
-      const entries = await Promise.all(
-        icaos.map(async (icao) => {
-          try {
-            const r = await fetch(`/api/weather/${icao}`);
-            if (!r.ok) return null;
-            return [icao, (await r.json()) as WxData] as const;
-          } catch {
-            return null;
-          }
-        })
-      );
-      if (!alive) return;
-      const got = entries.filter((e): e is NonNullable<typeof e> => e != null);
-      if (got.length) setWxMap((prev) => ({ ...prev, ...Object.fromEntries(got) }));
+      const icao = scene;
+      const fetchedAt = wxFetchedAtRef.current.get(icao);
+      if (fetchedAt && Date.now() - fetchedAt < 60_000) return;
+      try {
+        const r = await fetch(`/api/weather/${icao}`);
+        if (!r.ok || !alive) return;
+        const data = (await r.json()) as WxData;
+        wxFetchedAtRef.current.set(icao, Date.now());
+        setWxMap((prev) => ({ ...prev, [icao]: data }));
+      } catch {
+        // se conserva el dato anterior
+      }
     };
     load();
     const id = setInterval(load, 60000);
@@ -1643,12 +1701,24 @@ export default function App() {
   // (X-Radar-Bbox), asi la alineacion no depende del marco local.
   // Un fallo deja la imagen anterior (o ninguna): la escena sigue.
   useEffect(() => {
-    radarRef.current = null;
-    setRadarAt(null);
+    const cachedRadar = radarCacheRef.current.get(scene);
+    if (cachedRadar && Date.now() - cachedRadar.at < RADAR_REFRESH_MS) {
+      radarRef.current = cachedRadar;
+      setRadarAt(cachedRadar.at);
+    } else {
+      radarRef.current = cachedRadar ?? null;
+      setRadarAt(cachedRadar?.at ?? null);
+    }
     if (!radarOn || !radarAppliesToScene(scene) || !frameCfg) return;
     const origin = { lat: frameCfg.lat, lon: frameCfg.lon };
     let alive = true;
     const load = async () => {
+      const hit = radarCacheRef.current.get(scene);
+      if (hit && Date.now() - hit.at < RADAR_REFRESH_MS) {
+        radarRef.current = hit;
+        setRadarAt(hit.at);
+        return;
+      }
       try {
         const res = await fetch(`/api/radar/${scene}`);
         if (!res.ok || !alive) return;
@@ -1665,7 +1735,9 @@ export default function App() {
           }
           if (radarUrlRef.current) URL.revokeObjectURL(radarUrlRef.current);
           radarUrlRef.current = url;
-          radarRef.current = { image: img, at, rect: radarRect(bbox, origin.lat, origin.lon) };
+          const data = { image: img, at, rect: radarRect(bbox, origin.lat, origin.lon) };
+          radarRef.current = data;
+          radarCacheRef.current.set(scene, data);
           setRadarAt(at);
         };
         img.onerror = () => URL.revokeObjectURL(url);
@@ -1807,7 +1879,7 @@ export default function App() {
       .catch(() => { if (alive) setTaxiRoute(null); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.hex, selected?.ground, selected?.stand, selected?.lat, selected?.lon, selectedCtxIcao, departingKey]);
+  }, [selected?.hex, selected?.ground, selected?.stand, selectedCtxIcao, departingKey]);
 
   // Arboles procedurales: puntos deterministas dentro de poligonos de bosque
   // y pasto (semilla por centroide, sin parpadeo entre cargas).
@@ -1866,6 +1938,11 @@ export default function App() {
       if (window.innerWidth <= MOBILE_BREAKPOINT_PX) {
         // En el celular la hoja tapa la mitad de abajo.
         const d = panDeltaOrbit(0, -0.26 * window.innerHeight, view, DEFAULT_ORBIT);
+        view.cx -= d.dx;
+        view.cy -= d.dy;
+      } else if (!tvMode) {
+        // En escritorio la tarjeta ocupa la izquierda: el avion queda a la derecha.
+        const d = panDeltaOrbit(142, 0, view, DEFAULT_ORBIT);
         view.cx -= d.dx;
         view.cy -= d.dy;
       }
@@ -1965,7 +2042,7 @@ export default function App() {
       // Hit test: primero el raycast contra los modelos 3D (renderer.pick);
       // si no acierta, el avion mas cercano a 26 px de su ancla dibujada.
       let best: string | null = null;
-      let bestDist = 26;
+      let bestDist = viewRef.current.scale < 0.28 ? 40 : 26;
       if (glActiveRef.current && glBridgeRef.current?.pick) {
         try {
           best = glBridgeRef.current.pick(tap.x, tap.y);
@@ -1981,6 +2058,15 @@ export default function App() {
       }
       setSelectedHex(best);
       if (!best) setFollow(false);
+      else {
+        const t = tracksRef.current.get(best);
+        const s = t && sampleTrack(t, performance.now());
+        setFollow(!!s && s.valid && onMap(s.x, s.y));
+        if (hintOn) {
+          setHintOn(false);
+          try { localStorage.setItem("aeropuertitos-hint", "1"); } catch { /* ignore */ }
+        }
+      }
       // Fase 38: con avion acertado se cierra la lectura de clima;
       // sin avion, el tap prueba contra los poligonos SIGMET y las
       // marcas PIREP (pickWeather del bridge) y un tap en vacio la
@@ -2003,30 +2089,6 @@ export default function App() {
         } else {
           setWxSel(null);
         }
-      }
-      // En regional, el click tambien define el aeropuerto de enfoque:
-      // el del avion elegido o el mas cercano al punto clickeado.
-      if (sceneRef.current === REGIONAL) {
-        const [wx, wy] = screenToWorld(tap.x, tap.y, v, W, H);
-        let bestAp: string | null = null;
-        let bestApD = Infinity;
-        for (const ap of sceneAirportsRef.current) {
-          const dd = Math.hypot(wx - ap.offset[0], wy - ap.offset[1]);
-          if (dd < bestApD) { bestApD = dd; bestAp = ap.icao; }
-        }
-        if (best) {
-          const t = tracksRef.current.get(best);
-          if (t) {
-            const smp = sampleTrack(t, performance.now());
-            let bd = Infinity;
-            for (const ap of sceneAirportsRef.current) {
-              const dd = Math.hypot(smp.x - ap.offset[0], smp.y - ap.offset[1]);
-              if (dd < bd) { bd = dd; bestAp = ap.icao; }
-            }
-          }
-        }
-        if (bestAp && bestApD < 12000) setFocus(bestAp);
-        else if (bestAp && best) setFocus(bestAp);
       }
     };
     const onWheel = (e: WheelEvent) => {
@@ -2081,17 +2143,40 @@ export default function App() {
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       if (e.key === "Escape") {
         if (tvMode) setTvMode(false);
+        else if (wxSel) setWxSel(null);
         else {
           setSelectedHex(null);
           setFollow(false);
         }
       } else if (e.key === "m" || e.key === "M") {
         setMenuHidden((h) => toggleMenuHidden(h));
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
+        const step = 48;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        const d = panDeltaOrbit(dx, dy, viewRef.current, DEFAULT_ORBIT);
+        viewRef.current.cx -= d.dx;
+        viewRef.current.cy -= d.dy;
+      } else if (e.key === "+" || e.key === "=") {
+        zoomStep(1.35);
+      } else if (e.key === "-" || e.key === "_") {
+        zoomStep(1 / 1.35);
+      } else if (e.key === "[" || e.key === "]") {
+        const list = [...tracksRef.current.keys()].sort();
+        if (!list.length) return;
+        const i = selectedHex ? list.indexOf(selectedHex) : -1;
+        const next = e.key === "]"
+          ? list[(i + 1) % list.length]
+          : list[(i <= 0 ? list.length : i) - 1];
+        const t = tracksRef.current.get(next);
+        const s = t && sampleTrack(t, performance.now());
+        setSelectedHex(next);
+        setFollow(!!s && s.valid && onMap(s.x, s.y));
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tvMode]);
+  }, [tvMode, wxSel, selectedHex]);
 
   const sceneAircraft = useMemo(
     () => sceneIcaos.flatMap((icao) => liveMap[icao]?.aircraft ?? [])
@@ -2101,8 +2186,9 @@ export default function App() {
   );
 
   const onSceneChange = (v: string) => {
-    setScene(v);
-    if (v !== REGIONAL) setFocus(v);
+    const next = resolveSceneIcao(v);
+    setScene(next);
+    setFocus(next);
     setWxSel(null);
   };
 
@@ -2120,12 +2206,12 @@ export default function App() {
 
   return (
     <>
-      <canvas ref={canvasRef} className="map" />
+      <canvas ref={canvasRef} className="map" tabIndex={0} aria-label={translate(lang, "map.aria")} />
       {glBridgeRef.current && (
         <GlView bridge={glBridgeRef.current} onStatus={setGlStatus} onUnmount={onGlUnmount} />
       )}
       {glStatus === "ready" && glBridgeRef.current && (
-        <LabelOverlay bridge={glBridgeRef.current} byHex={glPoolRef.current.byHex} />
+        <LabelOverlay bridge={glBridgeRef.current} byHex={glPoolRef.current.byHex} stale={liveError} />
       )}
       {glStatus === "failed" && (
         <div className="gl-failed" role="alert">
@@ -2135,14 +2221,33 @@ export default function App() {
         </div>
       )}
       {tvMode && (
-        <div className="tv-exit" onClick={() => setTvMode(false)}><span>{translate(lang, "tv.exit")}</span></div>
+        <div className="tv-exit" onClick={() => setTvMode(false)}>
+          <span>{tvLabel ? translate(lang, "tv.now", { id: tvLabel }) : translate(lang, "tv.exit")}</span>
+        </div>
       )}
+      {!tvMode && (airportsError || geoError === scene || liveError) && (
+        <div className="map-banner" role="alert">
+          <p>{airportsError ? translate(lang, "load.airports") : geoError === scene ? translate(lang, "load.geometry") : translate(lang, "load.live")}</p>
+          <button onClick={() => { setLoadNonce((n) => n + 1); setGeoError(null); setLiveError(false); liveFailRef.current = 0; }}>{translate(lang, "load.retry")}</button>
+        </div>
+      )}
+      {!tvMode && !liveError && focusLive?.feeds?.adsb?.ageSec != null && (focusLive.feeds.adsb.ageSec ?? 0) > (focusLive.feeds.adsb.pollSec ?? 10) * 2 && (
+        <div className="map-banner map-banner-stale" role="status">
+          {translate(lang, "load.stale", { n: focusLive.feeds.adsb.ageSec })}
+        </div>
+      )}
+      {!tvMode && hintOn && (
+        <div className="map-banner map-banner-hint" role="status">{translate(lang, "home.hint")}</div>
+      )}
+      <div className="sr-only" aria-live="polite">{selInfo ? selInfo.title : ""}</div>
       {!tvMode && glBridgeRef.current && (
         <Panel
           bridge={glBridgeRef.current}
-          airports={airports} scene={scene} regional={REGIONAL} onScene={onSceneChange}
-          focus={focus} regionalIcaos={REGIONAL_ICAOS} onFocus={setFocus}
+          airports={airports.length ? airports : PLACEHOLDER_AIRPORTS.map((a) => ({ ...a, name: a.iata, lat: 0, lon: 0, adsbRadiusNm: 25, timezone: "UTC" }))}
+          scene={scene} onScene={onSceneChange}
+          focus={scene}
           live={focusLive} localTime={focusCfg ? localTime(focusCfg) : null}
+          osmTimestamp={geoMap[scene]?.osmTimestamp ?? null}
           wx={focusWx} wxLayers={wxLayers} onWxLayers={setWxLayers}
           radarOn={radarOn} onRadar={setRadarOn} radarAt={radarAt}
           delaySec={timeMode === "retraso" ? delaySec : null}
@@ -2163,19 +2268,25 @@ export default function App() {
             if (seen) viewRef.current.scale = Math.max(viewRef.current.scale, 1.2);
             setSelectedHex(hex);
             setFollow(seen);
+            if (hintOn) {
+              setHintOn(false);
+              try { localStorage.setItem("aeropuertitos-hint", "1"); } catch { /* ignore */ }
+            }
           }}
           onClear={() => { setSelectedHex(null); setFollow(false); }}
           onTv={() => {
             setSelectedHex(null);
             setFollow(false);
             tvRef.current = { hex: null, since: 0, checked: 0, from: null };
+        setTvLabel(null);
             setTvMode(true);
           }}
           fmtAge={fmtAge}
+          routeOn={routeOn} onRouteOn={setRouteOn}
         />
       )}
       {wxSel && (
-        <div className="wx-card" role="dialog">
+        <div className="wx-card" role="dialog" aria-modal="true">
           <button
             className="wx-card-close"
             onClick={() => setWxSel(null)}

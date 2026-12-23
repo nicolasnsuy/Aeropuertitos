@@ -1,14 +1,18 @@
 # Aeropuertitos
 
-Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado en tinysfo.com. Arranca con **IAD (Washington Dulles)** y **DCA (Washington National)**, cada uno solo o juntos en la vista regional, y está pensada para sumar aeropuertos con poco trabajo. Todo el render es procedural desde datos abiertos (OSM y FAA NASR); no usa arte, tiles ni código de Tiny SFO.
+Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado en tinysfo.com. Muestra **un aeropuerto a la vez**: IAD (Washington Dulles), DCA (Washington National), BOG (Bogotá El Dorado) y MVD (Montevideo Carrasco). Al cambiar de aeropuerto se conserva la última geometría, tráfico, clima y reproducción de cada campo, así volver no obliga a pedir de nuevo. Todo el render es procedural desde datos abiertos (OSM y FAA NASR); no usa arte, tiles ni código de Tiny SFO.
+
+## Cambios recientes
+
+- **2026-12-23**: un aeropuerto por vez (se retira la vista Regional); caché por ICAO al volver; estados de carga y reintento; callsigns en el encuadre inicial; ficha honesta (`sin datos`, edad de la señal, rumbo/VS/squawk); geometría HTTP con ETag y gzip; ocupación de stands a 25 m, detenido y exclusiva; horas de observación METAR/ATIS/TAF/NAS; MSAA y piso de DPR por escalón de calidad; anchos de pista y conectores de cabecera en SUMU. El grafo de SUMU queda en 230 nodos y 237 aristas.
 
 ## Qué muestra
 
-- Mapa en canvas 2D dibujado desde geometría local de OpenStreetMap (sin servidores de tiles, anda offline en la LAN).
-- Aviones en vivo por ADS-B, con interpolación entre actualizaciones para que el movimiento sea suave.
-- Panel con pistas en uso (aterrizaje y despegue) leídas del ATIS, texto completo del ATIS, resumen METAR y estado de cada fuente.
-- Buscador por callsign, matrícula o tipo; click en un avión para ver su ficha y seguirlo.
-- Modo TV (desde la tarjeta o con `?tv=1`): pantalla limpia que sigue aviones interesantes. Esc o un toque para salir.
+- Mapa WebGL de tinta dibujado desde geometría local de OpenStreetMap (sin servidores de tiles). Un aeropuerto por escena: IAD, DCA, BOG o MVD.
+- Aviones en vivo por ADS-B, con interpolación entre actualizaciones. Al volver a un campo se pinta el último snapshot cacheado; la edad se muestra si el dato ya no está fresco. Si el feed falla, los aviones se congelan y se apagan, con reintento en el mapa.
+- Panel con pistas en uso leídas del ATIS (solo EEUU), resumen METAR con unidades de visibilidad y hora de observación, y estado de cada fuente. En BOG y MVD el ATIS se declara no cubierto.
+- Buscador por callsign, matrícula, tipo o hex (desde 2 letras, Enter elige el primero); click o lista de aviones para ver la ficha. Datos faltantes dicen `sin datos`.
+- Modo TV (desde la tarjeta o con `?tv=1`): pantalla limpia que sigue aviones interesantes, con callsign visible. Esc o un toque para salir.
 - **Fase 2**: rutas de rodaje predichas sobre un grafo de taxiways (línea punteada para el avión seleccionado), ocupación de stands/puertas (marcadores en el mapa y contador "Puertas ocupadas X de Y"), modo día/noche automático según el sol en el aeropuerto (o manual) con luces de pista reales de FAA NASR, y color de aerolínea por callsign en cada avión.
 - **Fase 3**: vista inclinada (pseudo 3D) o cenital, edificios extruidos con alturas OSM, marcas de pista completas (umbrales, centerline, designadores rotados), siluetas de avión a escala real por tipo, entorno con rutas, agua, bosque y autos animados, viñeta de nubes, y vista **Regional IAD + DCA** en una sola escena.
 - **Fase 4**: liveries pintadas por aerolínea y especiales por matrícula, modelos pseudo 3D por tipo con deriva vertical pintada, **colección de liveries vistas**, y edificios **oclusores** (los aviones pasan detrás de las terminales). Incluye además el fix del smearing del cache estático y de los umbrales de zoom en vista inclinada (ver la sección Fase 4).
@@ -21,11 +25,11 @@ Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado e
 
 ## Arquitectura
 
-- `server/` — Fastify + TypeScript. Pollers con cache en memoria por aeropuerto: ADS-B cada 5 s (adsb.fi v3, con fallback a adsb.lol), ATIS cada 60 s (atis.info), METAR cada 5 min (aviationweather.gov). En producción también sirve el build de la web.
-- `web/` — Vite + React + TypeScript. Canvas propio, sin librerías de mapas. La transformación de vista (inclinada/cenital) vive en `web/src/view.ts` y los tamaños reales de avión en `web/src/aircraftTypes.ts`, ambos con tests (vitest, `npm test` en la raíz corre server y web). La Fase 5 suma un renderer WebGL con three.js en `web/src/gl/` (vista inclinada; desde la Fase 11 también la Regional inclinada, compuesta de dos placas; el resto sigue en el canvas 2D). Todo el 3D es procedural y empaquetado: ningún modelo ni textura se descarga en runtime, así que la app sigue andando offline en la LAN.
+- `server/` — Fastify + TypeScript. Pollers con cache en memoria por aeropuerto: ADS-B cada `ADSB_POLL_SEC` (5, 10 o 30; por defecto 10; adsb.fi v3, con fallback a adsb.lol y OpenSky), ATIS cada 60 s (atis.info, solo EEUU), METAR cada 5 min (aviationweather.gov). En producción también sirve el build de la web. Al volver a un aeropuerto se sirve el último snapshot; no se fuerza un fetch ADS-B solo porque cambió el foco.
+- `web/` — Vite + React + TypeScript. Un aeropuerto por escena. La geometría, el NASR, el vivo, el clima y el radar se guardan por ICAO; al volver se pinta el último snapshot y solo se pide de nuevo si ya venció el intervalo normal. El renderer WebGL con three.js vive en `web/src/gl/` (tinta). Todo el 3D es procedural y empaquetado: ningún modelo ni textura se descarga en runtime.
 - `scripts/fetch-geometry.mjs` — baja de Overpass (OpenStreetMap) las features `aeroway` del aeropuerto más el contexto visual de la Fase 3 (edificios con altura, rutas principales, agua, bosque/pasto, parkings), las proyecta a metros locales y escribe `web/public/geometry/<ICAO>.json`. En zonas urbanas aplica filtros de tamaño y distancia para que el archivo no se infle. Al final llama a `scripts/build-taxi-graph.mjs`, que arma el grafo de taxiways (nodos por snap de 15 m, aristas con largo) en `web/public/geometry/<ICAO>-taxi.json`.
 - `scripts/fetch-nasr.mjs` — baja la suscripción NASR de 28 días de la FAA y escribe `web/public/geometry/<ICAO>-nasr.json` con la iluminación por pista y cabecera (borde HIRL/MIRL, centerline, TDZ, ALS, VGSI).
-- El server calcula la ocupación de stands en cada respuesta de `/api/live/<ICAO>` (avión en tierra a menos de 40 m de un stand) y expone `GET /api/taxi-route/<ICAO>?fromLat=&fromLon=&to=dep|arr` con la ruta predicha (Dijkstra sobre el grafo) en metros locales.
+- El server calcula la ocupación de stands una vez por poll ADS-B: avión en tierra detenido a menos de 25 m, un ocupante por stand, con el mismo veto de pavimento que el cliente. `/api/geometry` y `/api/taxigraph` se sirven con caché en memoria, ETag y gzip. `GET /api/taxi-route/<ICAO>?fromLat=&fromLon=&to=dep|arr` devuelve la ruta predicha (Dijkstra sobre el grafo) en metros locales.
 - Sin base de datos y sin autenticación en ningún lado.
 
 ## Cómo correrlo local
@@ -42,7 +46,7 @@ npm run build
 npm start       # todo en :8080
 ```
 
-Tests (parser de ATIS, proyección, grafo, stands, vista inclinada, tamaños de avión, fusión regional, liveries, colección, oclusión y decisión de cache estático):
+Tests (parser de ATIS, proyección, grafo, stands, vista inclinada, tamaños de avión, caché por aeropuerto, liveries, colección, oclusión y cache HTTP de geometría):
 
 ```bash
 npm test
@@ -69,7 +73,7 @@ Proyecto interno de fan, sin afiliación con ningún aeropuerto ni con las fuent
 ## Fase 2 (hecha)
 
 - **Rutas de rodaje predichas**: grafo de taxiways generado desde la geometría OSM y ruteo Dijkstra. Para el avión en tierra seleccionado se dibuja la ruta punteada (es predicción, no clearance): a la pista de despegue del ATIS si está en un stand o en movimiento, o a la zona de terminales si está detenido fuera de stand. Endpoint `GET /api/taxi-route/<ICAO>`.
-- **Ocupación de puertas**: stands de la geometría OSM cruzados con ADS-B en tierra (radio 40 m). Contador en el panel, marcadores en el mapa y "Stand/Puerta" en la ficha del avión.
+- **Ocupación de puertas**: stands de la geometría OSM cruzados con ADS-B en tierra detenido (radio 25 m, un ocupante por stand). Contador en el panel, marcadores en el mapa y "Stand/Puerta" en la ficha del avión.
 - **Día/noche e iluminación NASR**: modo automático según salida/puesta del sol en el aeropuerto (día desde 30 min antes del amanecer hasta 30 min después del atardecer) o manual (Auto / Día / Noche). De noche se oscurece la paleta, brillan las centerlines de taxiway en verde y se encienden las luces de borde (cada 60 m) y de centerline (cada 15 m) de las pistas que NASR marca con esos sistemas.
 - **Colores por aerolínea**: tabla de prefijos ICAO del callsign (35 aerolíneas) con nombre y color de marca. El avión se rellena con ese color y la ficha muestra la aerolínea. Es color plano, no livery pintada.
 
@@ -82,9 +86,9 @@ Proyecto interno de fan, sin afiliación con ningún aeropuerto ni con las fuent
 - **Entorno y atmósfera**: rutas con autos animados, lagunas, bosque con árboles procedurales deterministas, textura de pasto moteada y viñeta de nubes suave en los bordes (tenue de noche). La capa estática se cachea en un canvas offscreen y solo se re-renderiza cuando la vista se asienta.
 - **Segundo aeropuerto, DCA**: KDCA entró por el camino de configuración de siempre (config + geometría + grafo + NASR), con sus 3 pistas (01/19, 15/33, 04/22) y 119 stands.
 
-### Vista Regional IAD + DCA
+### Un aeropuerto a la vez
 
-El selector suma la opción **Regional · IAD + DCA**: una sola escena con los dos aeropuertos en un marco de coordenadas compartido. El marco usa como origen el centro de IAD; la geometría de DCA (que se genera en metros locales a DCA) se traslada al cargarla sumando el vector entre orígenes calculado con la proyección real (el origen de DCA cae a unos +36,0 km este y -11,3 km sur del de IAD). Lo mismo se aplica a sus stands, luces y rutas de rodaje. Los aviones se piden a los dos endpoints `/api/live/<ICAO>` y se fusionan en el cliente deduplicando por hex (los círculos ADS-B de 25 NM se solapan; gana la posición más fresca). El panel (ATIS, METAR, puertas, detalle) sigue al aeropuerto de **enfoque**: se elige con los botones IAD/DCA, con un click en el mapa o al elegir un avión. Entre los dos aeropuertos no se dibuja geografía inventada: solo las dos placas detalladas sobre el fondo de pasto. El zoom permite alejar hasta encuadrar ambos (unos 45 km) y a esa escala se apagan marcas finas, árboles, autos y etiquetas.
+El selector ofrece IAD, DCA, BOG y MVD. `?a=ICAO` abre ese campo; `?a=REGIONAL` cae a KIAD. Al cambiar de aeropuerto se deja de pedir ADS-B del anterior (el server solo pide el ICAO en foco) y se guarda su último estado. Al volver se reconstruye la escena desde la geometría cacheada y se pintan los aviones del último snapshot; no se fuerza un fetch solo porque el campo volvió a estar activo. La edad del snapshot se muestra si el dato ya no está fresco.
 
 ## Fase 4 (hecha): liveries, modelos, colección, oclusores y fix de render
 
@@ -1085,14 +1089,13 @@ solo de KIAD (la flota ni se construye en otra escena).
   Pistas 14L/32R y 14R/32L de 3.800 m: OJO, los designadores son los
   ACTUALES; la renumeración desde 13L/31R y 13R/31L consta en
   Wikipedia y la geometría OSM ya usa los nuevos.
-- **SUMU Montevideo Carrasco** (−34,8384, −56,0308): 1.147 features,
-  51 stands mapeados, 56 taxiways, la terminal de pasajeros de
-  Carrasco, 10 barras de espera; grafo de 120 nodos, 88 % en la
-  componente principal, todos los stands cubiertos (las dos
-  cabeceras quedan a ~350 m del grafo: el ruteo entra por el nodo
-  más cercano, como avisa `check-geometry`). Pistas 07/25 (3.200 m)
-  y 01/19 (2.250 m), ambas abiertas e iluminadas según Wikipedia y
-  OurAirports; la cerrada es la vieja 10/28.
+- **SUMU Montevideo Carrasco** (−34,8384, −56,0308): 26.368 features
+  (incluye casas derivadas), 51 stands mapeados, la terminal de
+  pasajeros de Carrasco; pistas 07/25 (3.200 m × 45 m) y 01/19
+  (2.250 m × 45 m). El grafo de rodaje queda en 230 nodos y 237
+  aristas, con 2 conectores de cabecera al componente principal.
+  Las señales de 24 h quedan en la memoria de estacionados; el
+  feed en vivo usa el corte normal de ~45 s.
 - Ningún stand fue derivado: en ambos aeropuertos OSM trae las
   posiciones de estacionamiento mapeadas, así que salieron del
   pipeline estándar. La orientación de cada stand se deriva en
