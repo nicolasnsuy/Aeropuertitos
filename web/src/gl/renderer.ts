@@ -160,6 +160,9 @@ import { createLoungeFleet, type LoungeFleet } from "../lounges";
 import { LoungeLayer, SERVICE_MIN_SCALE, ServiceLayer, VansLayer } from "./vehicles";
 import { PUSHBACK_MAX_KT } from "../servicePlan";
 import { vehicleScaleForAircraft } from "../vehicleModels";
+import { aircraftSize } from "../aircraftTypes";
+import type { ClearAircraft } from "../vehicleClear";
+import { insideCloudClear } from "./fieldMarks";
 import {
   FLASHER_MAX_PX,
   FLASHER_SIZE_WORLD_M,
@@ -1651,8 +1654,7 @@ export class GlRenderer {
     // Tinta: fuera de la textura de suelo no hay calles ni lotes, y los
     // edificios sueltos quedaban flotando sobre el pasto.
     if (ground) {
-      buildings = buildings.filter((b) =>
-        b.cx > ground.minX && b.cx < ground.maxX && b.cy > ground.minY && b.cy < ground.maxY);
+      buildings = buildings.filter((b) => insideCloudClear(ground, b.cx, b.cy));
     }
     if (!buildings.length) return;
     if (!this.roofTex) {
@@ -1982,7 +1984,7 @@ export class GlRenderer {
       }
       const ext = groundExtent(plate.data.features);
       if (ext) {
-        const pts = streetlightPoints(plate.data.features, ext);
+        const pts = streetlightPoints(plate.data.features, ext).filter((p) => insideCloudClear(ext, p.x, p.y));
         if (pts.length) {
           const geos: THREE.BufferGeometry[] = [];
           for (const p of pts) {
@@ -2678,6 +2680,31 @@ export class GlRenderer {
     plate.life = null;
   }
 
+  private obstacleScratch: ClearAircraft[] = [];
+
+  private groundObstacles(byHex: Map<string, GlAircraftState>): ClearAircraft[] {
+    return this.groundObstaclesFrom(byHex.values());
+  }
+
+  private groundObstaclesFrom(list: Iterable<GlAircraftState>): ClearAircraft[] {
+    const out = this.obstacleScratch;
+    out.length = 0;
+    for (const ac of list) {
+      if (!ac.ground) continue;
+      const size = aircraftSize(ac.type, ac.category);
+      const xf = this.renderXforms.get(ac.hex);
+      out.push({
+        x: xf?.x ?? ac.x,
+        y: xf?.y ?? ac.y,
+        headingDeg: xf?.headingDeg ?? ac.headingDeg,
+        lengthM: size.length,
+        spanM: size.span,
+        ground: true,
+      });
+    }
+    return out;
+  }
+
   // Arboles, autos, transito, tren y barras de espera (Fase 22).
   private updateLife(nowMs: number, view: ViewState, traffic: GlAircraftState[]): void {
     const tSec = nowMs / 1000;
@@ -2694,7 +2721,7 @@ export class GlRenderer {
         };
         this.shadowKey = "";
       }
-      plate.life.layer.update(tSec, view.scale, this.night);
+      plate.life.layer.update(tSec, view.scale, this.night, this.groundObstaclesFrom(traffic));
       plate.life.lamps.set(occupiedRunways(plate.life.holds, traffic), view.scale);
       // Reloj de pared: la sorpresa sale a la misma hora para todos.
       plate.life.eggs?.update(Date.now() / 1000, view.scale, this.night);
@@ -2739,6 +2766,7 @@ export class GlRenderer {
       // los aviones (vehicleModels.vehicleScaleForAircraft), cada uno
       // sobre su ancla de suelo; posiciones y rutas no cambian.
       const vehF = vehicleScaleForAircraft(this.bridge.getAircraftSizeFactor());
+      const obstacles = this.groundObstacles(byHex);
       for (const plate of this.plates) {
         const standPts = plateStandPts(plate.data);
         if (plate.icao === "KIAD") {
@@ -2746,12 +2774,12 @@ export class GlRenderer {
             plate.loungeFleet = createLoungeFleet(plate.data.features, standPts);
             plate.loungeLayer = new LoungeLayer(this.scene, plate.loungeFleet);
           }
-          plate.loungeLayer?.update(dt, this.night, quality.loungeRaise, vehF);
+          plate.loungeLayer?.update(dt, this.night, quality.loungeRaise, vehF, obstacles);
         }
         if (quality.serviceCap > 0) {
           if (!plate.vansLayer) plate.vansLayer = new VansLayer(this.scene);
           plate.vansLayer.ensure(plate.data.features, standPts);
-          plate.vansLayer.update(dt, this.night, vehF);
+          plate.vansLayer.update(dt, this.night, vehF, obstacles);
         } else {
           plate.vansLayer?.clear();
         }

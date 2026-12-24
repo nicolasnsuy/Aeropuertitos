@@ -1,5 +1,6 @@
 // Que huella lleva modelo propio y con que reglas (Fase 21).
 import type { GroundExtent } from "../gl/groundTexture";
+import { insideCloudClear } from "../gl/fieldMarks";
 import type { GeoFeature } from "../types";
 import { ccw, Frame, HeroKit, inside, signedArea, type P2 } from "./kit";
 import {
@@ -102,13 +103,7 @@ export function buildHeroes(
     ? allHomes.filter((f) => {
         const p = f.path[0];
         if (!p) return false;
-        const inset = 40;
-        return (
-          p[0] >= clip.minX + inset &&
-          p[0] <= clip.maxX - inset &&
-          p[1] >= clip.minY + inset &&
-          p[1] <= clip.maxY - inset
-        );
+        return insideCloudClear(clip, p[0], p[1]);
       })
     : allHomes;
   if (allHomes.length) {

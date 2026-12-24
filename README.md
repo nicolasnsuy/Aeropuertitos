@@ -4,6 +4,7 @@ Mapa vivo en miniatura de aeropuertos, para uso interno y sin login, inspirado e
 
 ## Cambios recientes
 
+- **2026-12-23**: los people movers de IAD rodean la huella de cada avión en tierra y, si el paso se cierra, recalculan la ruta; los camiones de servicio no entran a taxiways ni a stands. Las alas tienen perfil con borde redondeado y las góndolas quedan por delante del ala. El anillo de nubes es opaco y fuera de su hueco no se dibuja suelo, casas, postes ni autos. ``
 - **2026-12-23**: un aeropuerto por vez (se retira la vista Regional); caché por ICAO al volver; estados de carga y reintento; callsigns en el encuadre inicial; ficha honesta (`sin datos`, edad de la señal, rumbo/VS/squawk); geometría HTTP con ETag y gzip; ocupación de stands a 25 m, detenido y exclusiva; horas de observación METAR/ATIS/TAF/NAS; MSAA y piso de DPR por escalón de calidad; anchos de pista y conectores de cabecera en SUMU. El grafo de SUMU queda en 230 nodos y 237 aristas.
 
 ## Qué muestra

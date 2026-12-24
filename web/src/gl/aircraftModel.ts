@@ -379,6 +379,105 @@ export function liveryMaterials(
   return mats;
 }
 
+// Ala con perfil: el extruido plano se leia como una tabla. Cada estacion
+// lleva un perfil simetrico, mas grueso en la raiz y fino en la punta.
+// El semiala sin espejar crece hacia -Z, igual que el extruido anterior.
+function airfoilWing(
+  rootLE: number,
+  rootTE: number,
+  tipLE: number,
+  tipTE: number,
+  rootZ: number,
+  tipZ: number,
+  thickRoot: number,
+  thickTip: number,
+  stations = 7
+): THREE.BufferGeometry {
+  const ring = 14;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  // Coseno: mas puntos en borde de ataque y de fuga, asi el perfil
+  // se lee redondeado y no como una tabla.
+  const chordT = (i: number) => 0.5 - 0.5 * Math.cos((Math.PI * i) / ring);
+  const section = (le: number, te: number, z: number, thick: number, s: number) => {
+    const chord = Math.max(0.4, le - te);
+    for (let i = 0; i <= ring; i++) {
+      const t = chordT(i);
+      const x = le - chord * t;
+      const camber = thick * 0.08 * Math.sin(Math.PI * t);
+      const yt = camber + thick * 0.58 * Math.sin(Math.PI * t) * (1 - 0.12 * t);
+      positions.push(x, yt, z);
+      uvs.push(t, s);
+    }
+    for (let i = 0; i <= ring; i++) {
+      const t = chordT(i);
+      const x = le - chord * t;
+      const camber = thick * 0.08 * Math.sin(Math.PI * t);
+      const yt = camber - thick * 0.36 * Math.sin(Math.PI * t);
+      positions.push(x, yt, z);
+      uvs.push(t, s);
+    }
+  };
+  const stride = (ring + 1) * 2;
+  for (let s = 0; s < stations; s++) {
+    const k = s / (stations - 1);
+    const le = rootLE + (tipLE - rootLE) * k;
+    const te = rootTE + (tipTE - rootTE) * k;
+    const z = -(rootZ + (tipZ - rootZ) * k);
+    const thick = thickRoot + (thickTip - thickRoot) * k;
+    section(le, te, z, thick, k);
+  }
+  for (let s = 0; s < stations - 1; s++) {
+    const a = s * stride;
+    const b = (s + 1) * stride;
+    for (let i = 0; i < stride; i++) {
+      const i2 = (i + 1) % stride;
+      idx.push(a + i, b + i, b + i2, a + i, b + i2, a + i2);
+    }
+  }
+  // Tapas de raiz y punta.
+  const cap = (station: number, flip: boolean) => {
+    const base = station * stride;
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < stride; i++) {
+      cx += positions[(base + i) * 3];
+      cy += positions[(base + i) * 3 + 1];
+      cz += positions[(base + i) * 3 + 2];
+    }
+    const c = positions.length / 3;
+    positions.push(cx / stride, cy / stride, cz / stride);
+    uvs.push(0.5, station === 0 ? 0 : 1);
+    for (let i = 0; i < stride; i++) {
+      const i2 = (i + 1) % stride;
+      if (flip) idx.push(c, base + i2, base + i);
+      else idx.push(c, base + i, base + i2);
+    }
+  };
+  cap(0, false);
+  cap(stations - 1, true);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function nacelleGeometry(radius: number, length: number, radial: number): THREE.BufferGeometry {
+  // Tras rotateZ(PI/2), -Y queda en +X (morro): ahi va la admision.
+  const pts = [
+    new THREE.Vector2(radius * 0.74, -length / 2),
+    new THREE.Vector2(radius * 0.98, -length / 2 + length * 0.08),
+    new THREE.Vector2(radius, -length * 0.05),
+    new THREE.Vector2(radius * 0.9, length * 0.28),
+    new THREE.Vector2(radius * 0.64, length / 2),
+  ];
+  const geo = new THREE.LatheGeometry(pts, radial);
+  geo.rotateZ(Math.PI / 2);
+  return geo;
+}
+
 // Perfil del fuselaje SIMPLE (Fase 5): radio en funcion de t (0 = cola,
 // 1 = morro).
 function fuselageProfile(p: ModelParams): THREE.Vector2[] {
@@ -418,15 +517,8 @@ function buildSimpleGeometries(p: ModelParams): THREE.BufferGeometry[] {
   const tipLE = 0.03 * L;
   const tipTE = -0.09 * L;
   const halfSpan = span / 2;
-  const wingShape = new THREE.Shape();
-  wingShape.moveTo(rootLE, R * 0.55);
-  wingShape.lineTo(tipLE, halfSpan);
-  wingShape.lineTo(tipTE, halfSpan);
-  wingShape.lineTo(rootTE, R * 0.55);
-  wingShape.closePath();
-  const wingThick = Math.max(0.14, (rootLE - rootTE) * 0.1);
-  const wing = new THREE.ExtrudeGeometry(wingShape, { depth: wingThick, bevelEnabled: false });
-  wing.rotateX(-Math.PI / 2); // planta al plano XZ, espesor a +Y
+  const wingThick = Math.max(0.22, (rootLE - rootTE) * 0.14);
+  const wing = airfoilWing(rootLE, rootTE, tipLE, tipTE, R * 0.55, halfSpan, wingThick, wingThick * 0.28);
   geos.push(wing);
 
   // 2: estabilizador horizontal (misma idea, en la cola)
@@ -435,14 +527,7 @@ function buildSimpleGeometries(p: ModelParams): THREE.BufferGeometry[] {
   const hTipLE = -0.4 * L;
   const hTipTE = -0.47 * L;
   const hHalf = span * 0.17;
-  const hShape = new THREE.Shape();
-  hShape.moveTo(hRootLE, R * 0.4);
-  hShape.lineTo(hTipLE, hHalf);
-  hShape.lineTo(hTipTE, hHalf);
-  hShape.lineTo(hRootTE, R * 0.4);
-  hShape.closePath();
-  const hStab = new THREE.ExtrudeGeometry(hShape, { depth: wingThick * 0.8, bevelEnabled: false });
-  hStab.rotateX(-Math.PI / 2);
+  const hStab = airfoilWing(hRootLE, hRootTE, hTipLE, hTipTE, R * 0.4, hHalf, wingThick * 0.7, wingThick * 0.22, 5);
   geos.push(hStab);
 
   // 3: deriva vertical (forma lateral extruida en Z, centrada). Las UV de
@@ -586,15 +671,8 @@ function buildFullGeometries(p: ModelParams): THREE.BufferGeometry[] {
   const tipChord = rootChord * prof.wingTaper;
   const tipLE = rootLE - Math.tan((prof.wingLeSweepDeg * Math.PI) / 180) * (halfSpan - R * 0.55);
   const tipTE = tipLE - tipChord;
-  const wingShape = new THREE.Shape();
-  wingShape.moveTo(rootLE, R * 0.55);
-  wingShape.lineTo(tipLE, halfSpan);
-  wingShape.lineTo(tipTE, halfSpan);
-  wingShape.lineTo(rootTE, R * 0.55);
-  wingShape.closePath();
-  const wingThick = Math.max(0.13, rootChord * 0.09);
-  const wing = new THREE.ExtrudeGeometry(wingShape, { depth: wingThick, bevelEnabled: false });
-  wing.rotateX(-Math.PI / 2);
+  const wingThick = Math.max(0.22, rootChord * 0.13);
+  const wing = airfoilWing(rootLE, rootTE, tipLE, tipTE, R * 0.55, halfSpan, wingThick, wingThick * 0.26);
   // Fase 10: diedro real horneado en la geometria (el armado ya no
   // rota la semiala en FULL; motores y winglets suben con wingYAt).
   bakeDihedral(wing, R * 0.55, WING_DIHEDRAL_DEG);
@@ -606,14 +684,10 @@ function buildFullGeometries(p: ModelParams): THREE.BufferGeometry[] {
   const hRootLE = -0.355 * L;
   const hTipChord = hRootChord * 0.45;
   const hTipLE = hRootLE - Math.tan((prof.hstabSweepDeg * Math.PI) / 180) * (hHalf - R * 0.4);
-  const hShape = new THREE.Shape();
-  hShape.moveTo(hRootLE, R * 0.4);
-  hShape.lineTo(hTipLE, hHalf);
-  hShape.lineTo(hTipLE - hTipChord, hHalf);
-  hShape.lineTo(hRootLE - hRootChord, R * 0.4);
-  hShape.closePath();
-  const hStab = new THREE.ExtrudeGeometry(hShape, { depth: wingThick * 0.8, bevelEnabled: false });
-  hStab.rotateX(-Math.PI / 2);
+  const hStab = airfoilWing(
+    hRootLE, hRootLE - hRootChord, hTipLE, hTipLE - hTipChord,
+    R * 0.4, hHalf, wingThick * 0.72, wingThick * 0.22, 5
+  );
   bakeDihedral(hStab, R * 0.4, HSTAB_DIHEDRAL_DEG);
   geos.push(hStab);
 
@@ -661,8 +735,7 @@ function buildFullGeometries(p: ModelParams): THREE.BufferGeometry[] {
   // chico) y largo en proporcion. Fase 10: 28 segmentos radiales.
   const engR = p.engineRadius;
   const engLen = p.propellers ? 0.1 * L : engR * 2 * (p.enginePosition === "rear" ? 2.1 : 1.85);
-  const eng = new THREE.CylinderGeometry(engR, engR * 0.93, engLen, GEOMETRY_SEGMENTS.full.engineRadial);
-  eng.rotateZ(Math.PI / 2);
+  const eng = nacelleGeometry(engR, engLen, GEOMETRY_SEGMENTS.full.engineRadial);
   geos.push(eng);
   const intake = new THREE.CircleGeometry(engR * 0.84, GEOMETRY_SEGMENTS.full.intakeRadial);
   intake.rotateY(Math.PI / 2);
@@ -1215,7 +1288,7 @@ function buildAircraftInner(p: ModelParams, mats: LiveryMaterials, lod: Lod): Bu
   // (diedro), la admision lleva el disco del fan con su cono spinner
   // y un pilon une la gondola con el ala (Fase 10).
   const engY = p.enginePosition === "rear" ? p.centerHeight + R * 0.3 : wingY - R * 0.42;
-  const engX = p.enginePosition === "rear" ? -0.37 * L : 0.05 * L;
+  const rearEngX = -0.37 * L;
   const engLen = p.propellers
     ? 0.1 * L
     : full
@@ -1225,10 +1298,30 @@ function buildAircraftInner(p: ModelParams, mats: LiveryMaterials, lod: Lod): Bu
     p.engineCount === 4
       ? [0.17, 0.36].map((f) => f * p.span)
       : [0.19 * p.span];
+  const wingThick = full
+    ? Math.max(0.22, p.profile.wingRootChordFrac * L * 0.13)
+    : Math.max(0.22, (0.16 * L - -0.17 * L) * 0.14);
+  const localLe = (zAbs: number) => {
+    const halfSpan = p.span / 2;
+    const rootZ = R * 0.55;
+    const rootLE = full ? p.profile.wingPosFrac * L : 0.16 * L;
+    const tipLE = full
+      ? rootLE - Math.tan((p.profile.wingLeSweepDeg * Math.PI) / 180) * (halfSpan - rootZ)
+      : 0.03 * L;
+    const k = Math.max(0, Math.min(1, (zAbs - rootZ) / Math.max(0.1, halfSpan - rootZ)));
+    return rootLE + (tipLE - rootLE) * k;
+  };
   for (const side of [1, -1]) {
     for (const zAbs of engZs) {
       const z = p.enginePosition === "rear" ? side * (R + (full ? p.engineRadius : R * 0.34)) : side * zAbs;
-      const y = p.enginePosition === "rear" || !full ? engY : wingYAt(zAbs) - R * 0.42;
+      // La admision queda por delante del borde de ataque: desde arriba
+      // la gondola se ve, no queda escondida bajo el ala.
+      const engX = p.enginePosition === "rear"
+        ? rearEngX
+        : localLe(zAbs) + engLen * 0.34 - engLen / 2;
+      const underside = wingYAt(zAbs) - wingThick * 0.32;
+      const hung = Math.max(p.engineRadius + 0.5, underside - p.engineRadius - 0.12);
+      const y = p.enginePosition === "rear" ? engY : hung;
       add(geos[GEO.engine], mats.engine, engX, y, z);
       add(geos[GEO.intake], full && !p.propellers ? getFanMat() : darkMat, engX, y, z);
       if (full && !p.propellers) {
@@ -1237,11 +1330,11 @@ function buildAircraftInner(p: ModelParams, mats: LiveryMaterials, lod: Lod): Bu
         spinner.scale.set(p.engineRadius * 0.55, p.engineRadius * 0.3, p.engineRadius * 0.3);
         // Pilon: de la parte alta de la gondola al intrados del ala.
         if (p.enginePosition === "wing") {
-          const wingUnderY = wingYAt(zAbs) - 0.04;
-          const engTopY = y + p.engineRadius * 0.75;
-          const pylonH = Math.max(0.1, wingUnderY - engTopY);
-          const pylon = add(geos[FGEO.beam], mats.engine, engX - engLen * 0.04, engTopY + pylonH / 2, z);
-          pylon.scale.set(engLen * 0.52, pylonH, p.engineRadius * 0.34);
+          const wingUnderY = wingYAt(zAbs) - wingThick * 0.28;
+          const engTopY = y + p.engineRadius * 0.82;
+          const pylonH = Math.max(0.12, wingUnderY - engTopY);
+          const pylon = add(geos[FGEO.beam], mats.engine, engX - engLen * 0.02, engTopY + pylonH / 2, z);
+          pylon.scale.set(engLen * 0.46, pylonH, p.engineRadius * 0.28);
         }
       }
     }
@@ -1260,17 +1353,22 @@ function buildAircraftInner(p: ModelParams, mats: LiveryMaterials, lod: Lod): Bu
         props.push(disc);
       } else {
         const z = side * 0.19 * p.span;
-        const frontX = engX + engLen / 2 + 0.3;
+        const propEngX = localLe(0.19 * p.span) + engLen * 0.34 - engLen / 2;
+        const propY = Math.max(
+          p.engineRadius + 0.5,
+          wingYAt(0.19 * p.span) - wingThick * 0.32 - p.engineRadius - 0.12
+        );
+        const frontX = propEngX + engLen / 2 + 0.3;
         const disc = new THREE.Mesh(geos[GEO.prop], getPropDiscMat());
         disc.layers.set(NO_OUTLINE_LAYER);
-        disc.position.set(frontX, engY, z);
+        disc.position.set(frontX, propY, z);
         g.add(disc);
         props.push(disc);
         const propR = Math.min(2.0, p.span * 0.075);
         const blades = new THREE.Mesh(geos[FGEO.blades], getPropBladesMat());
         blades.layers.set(NO_OUTLINE_LAYER);
         blades.scale.set(1, propR, propR);
-        blades.position.set(frontX - 0.06, engY, z);
+        blades.position.set(frontX - 0.06, propY, z);
         blades.rotation.x = side > 0 ? 0.5 : 1.15;
         blades.visible = false; // arranca girando; el renderer decide
         g.add(blades);

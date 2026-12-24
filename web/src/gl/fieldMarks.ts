@@ -111,11 +111,81 @@ export class RouteRibbon {
 // los aviones que vuelan mas alto quedan por encima.
 const CLOUD_Y = 130;
 export const CLOUD_START_M = -40;
+// El suelo se corta un poco antes de donde la nube ya es opaca.
+export const CLOUD_CLEAR_INSET_M = 52;
+
+// Distancia con signo al rectangulo de esquinas redondeadas del anillo.
+// Negativa adentro, igual que el shader de CloudRing.
+export function cloudRectDist(
+  extent: { minX: number; maxX: number; minY: number; maxY: number },
+  x: number,
+  y: number
+): number {
+  const cx = (extent.minX + extent.maxX) / 2;
+  const cy = (extent.minY + extent.maxY) / 2;
+  const hx = (extent.maxX - extent.minX) / 2;
+  const hy = (extent.maxY - extent.minY) / 2;
+  const radius = 0.35 * Math.min(hx, hy);
+  const qx = Math.abs(x - cx) - hx + radius;
+  const qy = Math.abs(y - cy) - hy + radius;
+  const ox = Math.max(qx, 0);
+  const oy = Math.max(qy, 0);
+  return Math.hypot(ox, oy) + Math.min(Math.max(qx, qy), 0) - radius;
+}
+
+// El mismo hueco que deja libre el anillo de nubes. Fuera de el no
+// se dibuja suelo, casas, autos ni arboles: quedarian debajo de la nube.
+export function insideCloudClear(
+  extent: { minX: number; maxX: number; minY: number; maxY: number },
+  x: number,
+  y: number
+): boolean {
+  return cloudRectDist(extent, x, y) < -CLOUD_CLEAR_INSET_M;
+}
+
+// Contorno del hueco, para recortar el dibujo del suelo.
+export function cloudClearRing(
+  extent: { minX: number; maxX: number; minY: number; maxY: number },
+  steps = 10
+): [number, number][] {
+  const cx = (extent.minX + extent.maxX) / 2;
+  const cy = (extent.minY + extent.maxY) / 2;
+  const hx = Math.max(1, (extent.maxX - extent.minX) / 2 - CLOUD_CLEAR_INSET_M);
+  const hy = Math.max(1, (extent.maxY - extent.minY) / 2 - CLOUD_CLEAR_INSET_M);
+  const radius = Math.max(0, 0.35 * Math.min(
+    (extent.maxX - extent.minX) / 2,
+    (extent.maxY - extent.minY) / 2
+  ) - CLOUD_CLEAR_INSET_M);
+  const ix = Math.max(0, hx - radius);
+  const iy = Math.max(0, hy - radius);
+  const pts: [number, number][] = [];
+  const corner = (ox: number, oy: number, a0: number) => {
+    for (let i = 0; i <= steps; i++) {
+      const a = a0 + (Math.PI / 2) * (i / steps);
+      pts.push([cx + ox + Math.cos(a) * radius, cy + oy + Math.sin(a) * radius]);
+    }
+  };
+  if (radius < 1) {
+    return [
+      [cx - hx, cy - hy],
+      [cx + hx, cy - hy],
+      [cx + hx, cy + hy],
+      [cx - hx, cy + hy],
+    ];
+  }
+  corner(ix, iy, 0);
+  corner(-ix, iy, Math.PI / 2);
+  corner(-ix, -iy, Math.PI);
+  corner(ix, -iy, Math.PI * 1.5);
+  return pts;
+}
 
 export class CloudRing {
   private mat = new THREE.ShaderMaterial({
     transparent: true,
-    depthWrite: false,
+    depthWrite: true,
+    depthTest: true,
+    alphaTest: 0.45,
     uniforms: {
       rectA: { value: new THREE.Vector4() },
       rectB: { value: new THREE.Vector4() },
@@ -152,13 +222,13 @@ void main() {
   float d = min(rectDist(rectA), rectDist(rectB));
   vec2 p = w + vec2(time * 4.0, time * 1.5);
   float n = fbm(p / 620.0);
-  float edge = d - ${CLOUD_START_M.toFixed(1)} + (n - 0.5) * 680.0;
-  float a = smoothstep(0.0, 220.0, edge);
-  if (a < 0.01) discard;
+  float edge = d - ${CLOUD_START_M.toFixed(1)} + (n - 0.5) * 8.0;
+  float a = smoothstep(-2.0, 12.0, edge);
+  if (a < 0.55) discard;
   float m = fbm(p / cell), body = fbm(p / cell + vec2(0.29, -0.19));
-  // Dos tonos, como el resto de la tinta.
+  // Dos tonos, como el resto de la tinta. Opaca: no se ve nada debajo.
   float t = smoothstep(0.02, 0.06, m - body + 0.05) * 0.55 + 0.25 * smoothstep(0.5, 0.56, m);
-  gl_FragColor = vec4(mix(shade, lit, t), a * 0.98);
+  gl_FragColor = vec4(mix(shade, lit, t), 1.0);
 }`,
   });
   // Fase 39: el plano es unitario y set() lo escala al rect de fondo

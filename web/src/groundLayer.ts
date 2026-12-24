@@ -28,6 +28,7 @@ import {
 } from "./inkGround";
 import { offsetPolyline, parkingStripeLines, roadMarkings } from "./roads";
 import { groundExtent, type GroundExtent } from "./gl/groundTexture";
+import { cloudClearRing } from "./gl/fieldMarks";
 import {
   SERVICE_ROAD_WIDTH_M,
   distToPolygon,
@@ -337,6 +338,24 @@ export function drawGroundLayer(
   const zs = effScaleOf(view);
 
   fillBackground(ctx, W, H, night);
+  // Fuera del hueco de nubes no queda dibujo: el anillo tapa el pasto.
+  const clearRings = airports
+    .map((ap) => groundExtent(ap.allFeatures ?? ap.features))
+    .filter((ext): ext is GroundExtent => !!ext)
+    .map((ext) => cloudClearRing(ext));
+  if (clearRings.length) {
+    ctx.save();
+    ctx.beginPath();
+    for (const ring of clearRings) {
+      ring.forEach(([x, y], i) => {
+        const [sx, sy] = toScreen(x, y);
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      });
+      ctx.closePath();
+    }
+    ctx.clip();
+  }
 
   const byKind = (kinds: string[]) => {
     const out: GeoFeature[] = [];
@@ -1120,4 +1139,5 @@ export function drawGroundLayer(
       ctx.fillText(ap.cfg.iata, sx, sy);
     }
   }
+  if (clearRings.length) ctx.restore();
 }

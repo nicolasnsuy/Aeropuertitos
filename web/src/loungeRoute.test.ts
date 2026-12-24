@@ -169,6 +169,28 @@ describe("loungeRoute: sintetico", () => {
     expect(len).toBeGreaterThan(305);
   });
 
+  it("un avion en tierra obliga a rodear", () => {
+    const feats = [apronFeature(220, 160)];
+    const router = buildLoungeRouter(feats);
+    const clear = router.route([-150, 0], [150, 0]);
+    expect(clear).not.toBeNull();
+    const blocked = router.route([-150, 0], [150, 0], [{
+      x: 0, y: 0, headingDeg: 90, lengthM: 40, spanM: 36, ground: true,
+    }]);
+    expect(blocked).not.toBeNull();
+    let closest = Infinity;
+    for (let i = 1; i < blocked!.length; i++) {
+      const len = Math.hypot(blocked![i][0] - blocked![i - 1][0], blocked![i][1] - blocked![i - 1][1]);
+      for (let d = 0; d <= len; d += 4) {
+        const k = len > 0 ? d / len : 0;
+        const x = blocked![i - 1][0] + (blocked![i][0] - blocked![i - 1][0]) * k;
+        const y = blocked![i - 1][1] + (blocked![i][1] - blocked![i - 1][1]) * k;
+        closest = Math.min(closest, Math.hypot(x, y));
+      }
+    }
+    expect(closest).toBeGreaterThan(12);
+  });
+
   it("destino encerrado por edificios: sin ruta (null)", () => {
     const feats = [
       apronFeature(500, 500),
@@ -207,5 +229,31 @@ describe("loungeRoute: lejos de las puertas (Fase 32)", () => {
     }
     expect(total).toBeGreaterThan(1000);
     expect(inGates / total).toBeLessThan(0.15);
+  });
+
+  it("KIAD: la ruta no atraviesa la huella de un stand", () => {
+    const geo = loadGeo("KIAD");
+    const stands = standsOf(geo);
+    const docks = deriveLoungeDocks(geo.features, stands).map((d) => d.point);
+    const router = buildLoungeRouter(geo.features);
+    let samples = 0;
+    let hits = 0;
+    for (const from of docks) for (const to of docks) {
+      if (from === to) continue;
+      const r = router.route(from, to);
+      expect(r).not.toBeNull();
+      for (let i = 1; i < r!.length; i++) {
+        const len = Math.hypot(r![i][0] - r![i - 1][0], r![i][1] - r![i - 1][1]);
+        for (let d = 0; d <= len; d += 6) {
+          const k = len > 0 ? d / len : 0;
+          const x = r![i - 1][0] + (r![i][0] - r![i - 1][0]) * k;
+          const y = r![i - 1][1] + (r![i][1] - r![i - 1][1]) * k;
+          samples++;
+          if (stands.some((s) => Math.hypot(s.x - x, s.y - y) < 22)) hits++;
+        }
+      }
+    }
+    expect(samples).toBeGreaterThan(100);
+    expect(hits).toBe(0);
   });
 });

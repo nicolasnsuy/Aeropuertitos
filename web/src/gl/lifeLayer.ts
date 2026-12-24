@@ -3,6 +3,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { along, planLife, trainAt, TRAIN_LEN, type LifePlan, type Lane } from "../life";
+import { hitsAnyAircraft, type ClearAircraft } from "../vehicleClear";
 import { RAIL_DECK_M, roadDeckZ } from "../heroes/models";
 import { chunkByCell } from "../viewCulling";
 import type { GeoFeature } from "../types";
@@ -86,7 +87,8 @@ export class LifeLayer {
   private group = new THREE.Group();
   private trees: THREE.InstancedMesh[] = [];
   private cars: THREE.InstancedMesh[] = [];
-  private traffic: { mesh: THREE.InstancedMesh; lamps: THREE.InstancedMesh; items: { lane: Lane; at: number }[] }[] = [];
+  private traffic: { mesh: THREE.InstancedMesh; lamps: THREE.InstancedMesh; items: { lane: Lane; at: number; d: number }[] }[] = [];
+  private lastT = 0;
   private train: THREE.InstancedMesh | null = null;
   private mastLamps: THREE.Mesh | null = null;
   private plan: LifePlan;
@@ -192,7 +194,7 @@ export class LifeLayer {
   }
 
   private buildTraffic(truck: boolean, mat: THREE.Material, lampMat: THREE.Material): void {
-    const items: { lane: Lane; at: number }[] = [];
+    const items: { lane: Lane; at: number; d: number }[] = [];
     const lanes = this.plan.lanes.filter((l) => l.truck === truck);
     const cap = truck ? MAX_TRUCKS : MAX_CARS;
     const total = lanes.reduce((s, l) => s + l.len, 0);
@@ -200,7 +202,10 @@ export class LifeLayer {
     const step = Math.max(truck ? TRUCK_SPACING_M : CAR_SPACING_M, total / cap);
     lanes.forEach((lane, k) => {
       const n = Math.max(lane.len >= step / 2 ? k % 2 : 0, Math.round(lane.len / step));
-      for (let i = 0; i < n; i++) items.push({ lane, at: ((i + ((k * 0.37) % 1)) * lane.len) / n });
+      for (let i = 0; i < n; i++) {
+        const at = ((i + ((k * 0.37) % 1)) * lane.len) / n;
+        items.push({ lane, at, d: at });
+      }
     });
     if (!items.length) return;
     const mesh = this.instanced(this.keep(truck ? truckGeo() : carGeo()), mat, items.length);
@@ -220,7 +225,9 @@ export class LifeLayer {
     this.traffic.push({ mesh, lamps, items });
   }
 
-  update(tSec: number, scale: number, night: boolean): void {
+  update(tSec: number, scale: number, night: boolean, aircraft: readonly ClearAircraft[] = []): void {
+    const dt = this.lastT > 0 ? Math.min(0.1, Math.max(0, tSec - this.lastT)) : 0.016;
+    this.lastT = tSec;
     for (const t of this.trees) t.visible = scale >= TREE_MIN_SCALE;
     const carLayer = scale >= CAR_OUTLINE_SCALE ? 0 : NO_OUTLINE_LAYER;
     for (const t of this.cars) {
@@ -233,8 +240,15 @@ export class LifeLayer {
       mesh.layers.set(carLayer);
       lamps.visible = mesh.visible && night;
       if (!mesh.visible) continue;
-      items.forEach(({ lane, at }, i) => {
-        const d = (at + tSec * lane.mps) % lane.len;
+      items.forEach((item, i) => {
+        const { lane } = item;
+        const next = (item.d + dt * lane.mps) % lane.len;
+        const probe = along(lane.path, lane.cum, lane.dir === 1 ? next : lane.len - next);
+        const px = probe.x - probe.uy * lane.off;
+        const py = probe.y + probe.ux * lane.off;
+        // Si el paso siguiente pisa un avion, el vehiculo espera.
+        if (!hitsAnyAircraft(px, py, aircraft, lane.truck ? 8 : 5)) item.d = next;
+        const d = item.d;
         const p = along(lane.path, lane.cum, lane.dir === 1 ? d : lane.len - d);
         const ux = p.ux * lane.dir, uy = p.uy * lane.dir;
         // off se mide sobre el sentido de la via, no del auto.

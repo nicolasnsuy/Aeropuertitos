@@ -54,6 +54,7 @@ import {
 import { modelParams, type ModelParams } from "./modelParams";
 import type { StandInfo } from "../types";
 import type { GlAircraftState } from "./renderer";
+import { hitsAnyAircraft, type ClearAircraft } from "../vehicleClear";
 
 function headingToRotY(headingDeg: number): number {
   // Igual que en renderer.ts: el modelo mira a +X.
@@ -604,8 +605,8 @@ export class LoungeLayer {
     }
   }
 
-  update(dt: number, night: boolean, raiseEnabled: boolean, scaleF = 1): void {
-    this.fleet.update(dt);
+  update(dt: number, night: boolean, raiseEnabled: boolean, scaleF = 1, aircraft: readonly ClearAircraft[] = []): void {
+    this.fleet.update(dt, aircraft);
     setVehicleNight(night);
     const snaps = this.fleet.snapshots();
     for (let i = 0; i < this.nodes.length; i++) {
@@ -1002,11 +1003,13 @@ export class VansLayer {
     }
   }
 
-  update(dt: number, night: boolean, scaleF = 1): void {
+  update(dt: number, night: boolean, scaleF = 1, aircraft: readonly ClearAircraft[] = []): void {
     setVehicleNight(night);
     for (const v of this.vans) {
       v.mesh.scale.setScalar(scaleF);
-      v.dist += v.speed * v.dir * dt;
+      const next = v.dist + v.speed * v.dir * dt;
+      const probe = roadPosition(v.road, Math.max(0, Math.min(v.road.len, next)));
+      if (!hitsAnyAircraft(probe.x, probe.y, aircraft, 7)) v.dist = next;
       if (v.dist >= v.road.len) {
         v.dist = v.road.len;
         v.dir = -1;

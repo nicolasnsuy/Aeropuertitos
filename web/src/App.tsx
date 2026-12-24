@@ -17,7 +17,7 @@ import { lightingProfileFor } from "./lightingProfiles";
 import { rememberedAircraft } from "./parked";
 import LabelOverlay from "./LabelOverlay";
 import Panel from "./ui/Panel";
-import { CLOUD_START_M } from "./gl/fieldMarks";
+import { insideCloudClear } from "./gl/fieldMarks";
 import { COLLECTION_V2_KEY, collectionId, loadInkCollection } from "./collectionInk";
 import { pickTv, pushRecent, TV_HOLD_MS, TV_MOVE_MS, tvScale, tvView, type CameraView, type TvCandidate } from "./tv";
 import { buildGroundNav, buildTaxiIndex, groundSegmentPath, taxiSnap, type GroundNav, type TaxiIndex } from "./taxiSnap";
@@ -477,9 +477,7 @@ export default function App() {
   const mapExtentsRef = useRef<GroundExtent[]>([]);
   // Dentro de lo que no tapan las nubes (el mismo rectangulo de CloudRing).
   const onMap = (x: number, y: number): boolean =>
-    mapExtentsRef.current.some((e) =>
-      x > e.minX - CLOUD_START_M && x < e.maxX + CLOUD_START_M &&
-      y > e.minY - CLOUD_START_M && y < e.maxY + CLOUD_START_M);
+    mapExtentsRef.current.some((e) => insideCloudClear(e, x, y));
   // Un paso de la TV: elige avion cuando toca y lleva la camara hacia el.
   const stepTvRef = useRef<(now: number) => void>(() => {});
   const tvLastRef = useRef(0);

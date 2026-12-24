@@ -14,6 +14,7 @@
 import type { GeoFeature } from "./types";
 import { nearestPointOnPolygon, type Pt } from "./gl/jetBridge";
 import { buildLoungeRouter, type LoungeRouter } from "./loungeRoute";
+import { hitsAnyAircraft, type ClearAircraft } from "./vehicleClear";
 
 export type { Pt };
 
@@ -260,6 +261,8 @@ export class LoungeUnit {
   // router (o sin ruta en la grilla) manda planRoute, como antes.
   private router: LoungeRouter | null;
   private routeCache: Map<string, Pt[]> | null;
+  private obstacles: readonly ClearAircraft[] = [];
+  private replanWait = 0;
 
   constructor(
     id: number,
@@ -290,6 +293,10 @@ export class LoungeUnit {
     }
   }
 
+  setObstacles(obstacles: readonly ClearAircraft[]): void {
+    this.obstacles = obstacles;
+  }
+
   private currentDock(): LoungeDock {
     return this.docks[this.tour[this.tourPos]] ?? this.docks[0];
   }
@@ -307,42 +314,78 @@ export class LoungeUnit {
       this.dwell = dwellSeconds(this.id, ++this.stopIndex);
       return;
     }
-    this.path = this.routeTo(next.point);
-    this.cum = [0];
-    for (let i = 1; i < this.path.length; i++) {
-      this.cum.push(
-        this.cum[i - 1] +
-          Math.hypot(
-            this.path[i][0] - this.path[i - 1][0],
-            this.path[i][1] - this.path[i - 1][1]
-          )
-      );
+    const path = this.routeTo(next.point);
+    if (path.length < 2) {
+      this.state = "docked";
+      this.stateT = 0;
+      this.dwell = dwellSeconds(this.id, ++this.stopIndex);
+      return;
     }
-    this.pathLen = this.cum[this.cum.length - 1] ?? 0;
-    this.dist = 0;
+    this.applyPath(path);
     this.state = "travel";
     this.stateT = 0;
+    this.replanWait = 0;
   }
 
   // Fase 19: la ruta sale del router A* (nunca cruza un edificio ni
   // una pista), con cache por par origen-destino de la flota; si la
   // grilla no tiene ruta para el par, se cae a la ruta historica.
+  private bodyHits(x: number, y: number, headingDeg: number): boolean {
+    const heading = (headingDeg * Math.PI) / 180;
+    const fx = Math.sin(heading);
+    const fy = Math.cos(heading);
+    const half = LOUNGE_LENGTH_M / 2;
+    return (
+      hitsAnyAircraft(x, y, this.obstacles, 4) ||
+      hitsAnyAircraft(x + fx * half, y + fy * half, this.obstacles, 4) ||
+      hitsAnyAircraft(x - fx * half, y - fy * half, this.obstacles, 4)
+    );
+  }
+
+  private pathHits(path: Pt[]): boolean {
+    for (let i = 1; i < path.length; i++) {
+      const len = Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+      const heading = (Math.atan2(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]) * 180) / Math.PI;
+      for (let d = 0; d <= len; d += 6) {
+        const k = len > 0 ? d / len : 0;
+        const x = path[i - 1][0] + (path[i][0] - path[i - 1][0]) * k;
+        const y = path[i - 1][1] + (path[i][1] - path[i - 1][1]) * k;
+        if (this.bodyHits(x, y, heading)) return true;
+      }
+    }
+    return false;
+  }
+
+  private applyPath(path: Pt[]): void {
+    this.path = path;
+    this.cum = [0];
+    for (let i = 1; i < path.length; i++) {
+      this.cum.push(
+        this.cum[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1])
+      );
+    }
+    this.pathLen = this.cum[this.cum.length - 1] ?? 0;
+    this.dist = 0;
+  }
+
   private routeTo(dest: Pt): Pt[] {
     const from: Pt = [this.x, this.y];
     if (this.router) {
       const key = `${Math.round(from[0])},${Math.round(from[1])}->${Math.round(dest[0])},${Math.round(dest[1])}`;
-      const hit = this.routeCache?.get(key);
-      if (hit) return hit;
+      const hit = this.obstacles.length ? undefined : this.routeCache?.get(key);
+      if (hit && !this.pathHits(hit)) return hit;
       let routed: Pt[] | null = null;
       try {
-        routed = this.router.route(from, dest);
+        routed = this.router.route(from, dest, this.obstacles);
       } catch {
         routed = null; // un fallo del router no tumba la flota
       }
-      if (routed && routed.length >= 2) {
-        this.routeCache?.set(key, routed);
+      if (routed && routed.length >= 2 && !this.pathHits(routed)) {
+        if (!this.obstacles.length) this.routeCache?.set(key, routed);
         return routed;
       }
+      // Con router, una recta de respaldo cruzaria stands y aviones.
+      return [];
     }
     return planRoute(from, dest, this.runways);
   }
@@ -385,7 +428,23 @@ export class LoungeUnit {
         break;
       case "travel": {
         this.cabinM = LOUNGE_TRAVEL_FLOOR_M;
-        this.dist += LOUNGE_SPEED_MPS * dt;
+        const nextDist = Math.min(this.pathLen, this.dist + LOUNGE_SPEED_MPS * dt);
+        const ahead = this.posAt(nextDist);
+        // Espera si el paso siguiente pisa un avion, y rodea si hay ruta.
+        if (!this.bodyHits(ahead.x, ahead.y, ahead.headingDeg)) {
+          this.dist = nextDist;
+          this.replanWait = 0;
+        } else {
+          this.replanWait += dt;
+          if (this.replanWait >= 0.8) {
+            this.replanWait = 0;
+            const dest = this.nextDock();
+            if (dest) {
+              const routed = this.routeTo(dest.point);
+              if (routed.length >= 2) this.applyPath(routed);
+            }
+          }
+        }
         if (this.dist >= this.pathLen) {
           const dest = this.nextDock();
           if (dest) {
@@ -479,8 +538,11 @@ export class LoungeFleet {
     return this.routeCache.size;
   }
 
-  update(dtSec: number): void {
-    for (const u of this.units) u.update(dtSec);
+  update(dtSec: number, obstacles: readonly ClearAircraft[] = []): void {
+    for (const u of this.units) {
+      u.setObstacles(obstacles);
+      u.update(dtSec);
+    }
   }
 
   snapshots(): LoungeSnapshot[] {

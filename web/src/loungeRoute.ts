@@ -29,6 +29,7 @@
 
 import type { GeoFeature } from "./types";
 import { distToPolygon, pointInPolygon, type Pt } from "./terminalFront";
+import { hitsAnyAircraft, type ClearAircraft } from "./vehicleClear";
 
 export type { Pt };
 
@@ -45,6 +46,10 @@ export const LOUNGE_ROUTE = {
   GATE_ZONE_M: 55,
   GATE_COST: 8,
   GATE_EXIT_M: 70,
+  // Huella de un avion en stand, mas la media manga del lounge. El
+  // people mover rodea; no cruza el fuselaje ni el ala.
+  STAND_ALONG_M: 32,
+  STAND_ACROSS_M: 26,
   // Margen de bloqueo alrededor de la centerline de pista, ademas
   // de su media manga (la regla de la Fase 8.3 era 30 m sobre la
   // media manga para las rectas; en grilla alcanza con que la
@@ -67,7 +72,7 @@ export const LOUNGE_ROUTE = {
 const BUILDING_KINDS = new Set(["building", "terminal", "hangar"]);
 
 export interface LoungeRouter {
-  route(from: Pt, to: Pt): Pt[] | null;
+  route(from: Pt, to: Pt, blockers?: readonly ClearAircraft[]): Pt[] | null;
   // Diagnostico (tests/README): celdas pasables y dimensiones.
   passableCells: number;
   cols: number;
@@ -81,6 +86,9 @@ class GridRouter implements LoungeRouter {
   rows = 0;
   cellM = LOUNGE_ROUTE.CELL_M;
   private grid = new Uint8Array(0);
+  // Celdas tapadas por aviones en tierra durante un solo route().
+  private blockMask: Uint8Array | null = null;
+  private blockers: readonly ClearAircraft[] = [];
   private originX = 0;
   private originY = 0;
 
@@ -278,6 +286,47 @@ class GridRouter implements LoungeRouter {
         if (Math.hypot(p[0] - sx, p[1] - sy) <= Z) grid[i] = 2;
       }
     }
+    // --- bloqueado: huella del avion en cada stand ---
+    // Solo en campos con mobile lounges (IAD). En DCA los stands
+    // forman un frente continuo y bloquearlos corta la plataforma.
+    const loungeField = features.some(
+      (f) => /main terminal/i.test(f.name ?? "") || /concourse/i.test(f.name ?? "")
+    );
+    for (const f of loungeField ? features : []) {
+      if (f.kind !== "parking_position" || !f.path.length) continue;
+      const mid = f.path[Math.floor(f.path.length / 2)];
+      const a = f.path[0];
+      const b = f.path[f.path.length - 1];
+      let hx = b[0] - a[0];
+      let hy = b[1] - a[1];
+      const hl = Math.hypot(hx, hy);
+      if (hl < 1) {
+        hx = 0;
+        hy = 1;
+      } else {
+        hx /= hl;
+        hy /= hl;
+      }
+      const along = LOUNGE_ROUTE.STAND_ALONG_M;
+      const across = LOUNGE_ROUTE.STAND_ACROSS_M;
+      const reach = Math.hypot(along, across);
+      const c0 = Math.max(0, Math.floor((mid[0] - reach - this.originX) / C));
+      const c1 = Math.min(this.cols - 1, Math.floor((mid[0] + reach - this.originX) / C));
+      const r0 = Math.max(0, Math.floor((mid[1] - reach - this.originY) / C));
+      const r1 = Math.min(this.rows - 1, Math.floor((mid[1] + reach - this.originY) / C));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const i = idx(c, r);
+          if (!grid[i]) continue;
+          const p = cellCenter(c, r);
+          const dx = p[0] - mid[0];
+          const dy = p[1] - mid[1];
+          const da = dx * hx + dy * hy;
+          const dc = dx * hy - dy * hx;
+          if (Math.abs(da) <= along && Math.abs(dc) <= across) grid[i] = 0;
+        }
+      }
+    }
     let count = 0;
     for (let i = 0; i < grid.length; i++) if (grid[i]) count++;
     this.passableCells = count;
@@ -292,10 +341,10 @@ class GridRouter implements LoungeRouter {
   }
 
   private passable(cx: number, cy: number): boolean {
-    return (
-      cx >= 0 && cy >= 0 && cx < this.cols && cy < this.rows &&
-      this.grid[cy * this.cols + cx] >= 1
-    );
+    if (cx < 0 || cy < 0 || cx >= this.cols || cy >= this.rows) return false;
+    const i = cy * this.cols + cx;
+    if (this.grid[i] < 1) return false;
+    return !this.blockMask || this.blockMask[i] === 0;
   }
 
   private snap(p: Pt): [number, number] | null {
@@ -326,14 +375,49 @@ class GridRouter implements LoungeRouter {
       const x = a[0] + (b[0] - a[0]) * k, y = a[1] + (b[1] - a[1]) * k;
       const [cx, cy] = this.cellOf([x, y]);
       if (!this.passable(cx, cy)) return false;
+      if (this.blockers.length && hitsAnyAircraft(x, y, this.blockers, 8)) return false;
       if (this.grid[cy * this.cols + cx] === 2 &&
         Math.hypot(x - from[0], y - from[1]) > E && Math.hypot(x - to[0], y - to[1]) > E) return false;
     }
     return true;
   }
 
-  route(from: Pt, to: Pt): Pt[] | null {
+  route(from: Pt, to: Pt, blockers: readonly ClearAircraft[] = []): Pt[] | null {
     if (!this.grid.length || !this.passableCells) return null;
+    this.blockers = blockers;
+    this.blockMask = blockers.length ? this.maskFor(blockers) : null;
+    try {
+      return this.routeOpen(from, to);
+    } finally {
+      this.blockMask = null;
+      this.blockers = [];
+    }
+  }
+
+  private maskFor(blockers: readonly ClearAircraft[]): Uint8Array {
+    const mask = new Uint8Array(this.grid.length);
+    const C = LOUNGE_ROUTE.CELL_M;
+    for (const ac of blockers) {
+      if (!ac.ground) continue;
+      const reach = Math.hypot(ac.lengthM, ac.spanM) / 2 + 8;
+      const c0 = Math.max(0, Math.floor((ac.x - reach - this.originX) / C));
+      const c1 = Math.min(this.cols - 1, Math.floor((ac.x + reach - this.originX) / C));
+      const r0 = Math.max(0, Math.floor((ac.y - reach - this.originY) / C));
+      const r1 = Math.min(this.rows - 1, Math.floor((ac.y + reach - this.originY) / C));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const i = r * this.cols + c;
+          if (this.grid[i] < 1 || mask[i]) continue;
+          const x = this.originX + (c + 0.5) * C;
+          const y = this.originY + (r + 0.5) * C;
+          if (hitsAnyAircraft(x, y, [ac], 8)) mask[i] = 1;
+        }
+      }
+    }
+    return mask;
+  }
+
+  private routeOpen(from: Pt, to: Pt): Pt[] | null {
     const start = this.snap(from);
     const goal = this.snap(to);
     if (!start || !goal) return null;

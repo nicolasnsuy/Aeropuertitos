@@ -2,6 +2,7 @@
 // luz, transito y tren. Todo sale de la geometria y es igual en cada carga;
 // el transito y el tren son simulados.
 import { hash01 } from "./groundDetail";
+import { insideCloudClear } from "./gl/fieldMarks";
 import { groundExtent } from "./gl/groundTexture";
 import { stationOf } from "./heroes";
 import { elevatedRoad, MIN_BRIDGE_M } from "./heroes/models";
@@ -112,7 +113,28 @@ export function planLife(features: GeoFeature[]): LifePlan {
     const i = Math.floor((x - ext.minX) / CELL), j = Math.floor((y - ext.minY) / CELL);
     return i < 0 || j < 0 || i >= W || j >= H || grid[j * W + i] !== 0;
   };
-  const inExt = (p: Pt) => p[0] >= ext.minX && p[0] <= ext.maxX && p[1] >= ext.minY && p[1] <= ext.maxY;
+  const inExt = (p: Pt) => insideCloudClear(ext, p[0], p[1]);
+  const airside = (x: number, y: number) => {
+    for (const f of features) {
+      if (f.kind !== "taxiway" && f.kind !== "runway") continue;
+      const half = (f.width && f.width > 0 ? f.width : f.kind === "runway" ? 45 : 18) / 2 + 4;
+      for (let i = 1; i < f.path.length; i++) {
+        const a = f.path[i - 1], b = f.path[i];
+        const dx = b[0] - a[0], dy = b[1] - a[1];
+        const l2 = dx * dx + dy * dy;
+        let t = l2 > 0 ? ((x - a[0]) * dx + (y - a[1]) * dy) / l2 : 0;
+        t = Math.max(0, Math.min(1, t));
+        if (Math.hypot(x - (a[0] + t * dx), y - (a[1] + t * dy)) <= half) return true;
+      }
+    }
+    return false;
+  };
+  const standClear = (x: number, y: number) =>
+    features.some((f) => {
+      if (f.kind !== "parking_position" || !f.path.length) return false;
+      const mid = f.path[Math.floor(f.path.length / 2)];
+      return Math.hypot(x - mid[0], y - mid[1]) < 34;
+    });
   const runways = features.filter((f) => f.kind === "runway");
   const nearRunway = (x: number, y: number) => runways.some((r) => {
     const [a, b] = [r.path[0], r.path[r.path.length - 1]];
@@ -138,7 +160,7 @@ export function planLife(features: GeoFeature[]): LifePlan {
     for (let i = Math.ceil(x0 / FOREST_STEP); i * FOREST_STEP < x1; i++) {
       for (let j = Math.ceil(y0 / FOREST_STEP); j * FOREST_STEP < y1; j++) {
         const x = (i + hash01(i, j, 1) * 0.9) * FOREST_STEP, y = (j + hash01(i, j, 2) * 0.9) * FOREST_STEP;
-        if (blocked(soft, x, y) || !pointInPolygon(x, y, f.path)) continue;
+        if (!inExt([x, y]) || blocked(soft, x, y) || !pointInPolygon(x, y, f.path)) continue;
         tree(x, y, false);
         soft[Math.floor((y - ext.minY) / CELL) * W + Math.floor((x - ext.minX) / CELL)] = 1;
       }
@@ -150,7 +172,7 @@ export function planLife(features: GeoFeature[]): LifePlan {
       const p = along(path, cum, d);
       offs.forEach((off, k) => {
         const x = p.x - p.uy * off, y = p.y + p.ux * off;
-        if (hash01(Math.round(x), Math.round(y), 3 + k) > keep || blocked(soft, x, y) || nearRunway(x, y)) return;
+        if (!inExt([x, y]) || hash01(Math.round(x), Math.round(y), 3 + k) > keep || blocked(soft, x, y) || nearRunway(x, y)) return;
         tree(x, y, true);
         soft[Math.floor((y - ext.minY) / CELL) * W + Math.floor((x - ext.minX) / CELL)] = 1;
       });
@@ -182,7 +204,7 @@ export function planLife(features: GeoFeature[]): LifePlan {
         // Las cuatro esquinas dentro del lote y lejos de edificios y calles.
         const fits = [[-1.2, -2.4], [1.2, -2.4], [1.2, 2.4], [-1.2, 2.4]].every(([s, t]) =>
           pointInPolygon(x + ux * s - uy * t, y + uy * s + ux * t, f.path));
-        if (!fits || blocked(built, x, y)) continue;
+        if (!fits || blocked(built, x, y) || !inExt([x, y])) continue;
         plan.cars.push({ x, y, ang: Math.atan2(ux, -uy) + (hash01(n, i, 5) < 0.5 ? Math.PI : 0), tone: hash01(n, i * 31, 6) });
       }
     });
@@ -196,7 +218,7 @@ export function planLife(features: GeoFeature[]): LifePlan {
       for (const side of [1, -1]) {
         const x = p.x - p.uy * 5 * side, y = p.y + p.ux * 5 * side;
         // Afuera de la plataforma y con lugar; el brazo mira hacia adentro.
-        if (pointInPolygon(x, y, f.path) || blocked(soft, x, y)) continue;
+        if (!inExt([x, y]) || pointInPolygon(x, y, f.path) || blocked(soft, x, y)) continue;
         plan.masts.push({ x, y, ang: Math.atan2(-p.ux * side, p.uy * side) });
         break;
       }
@@ -211,12 +233,37 @@ export function planLife(features: GeoFeature[]): LifePlan {
     // 11 m o mas). Las terciarias y calles de barrio quedan quietas: con
     // ellas Carrasco tenia 470 carriles y el aeropuerto parecia un atasco.
     if (!service && (f.width ?? 8) < CAR_MIN_WIDTH_M) continue;
-    const cum = cumOf(f.path), len = cum[cum.length - 1];
-    if (len < 120) continue;
+    const rawCum = cumOf(f.path);
+    const rawLen = rawCum[rawCum.length - 1];
+    if (rawLen < 120) continue;
     if (service && !stands.some((s) => f.path.some((p) => Math.hypot(p[0] - s[0], p[1] - s[1]) < SERVICE_NEAR_STAND_M))) continue;
+    // Los camiones de rampa no circulan por taxiways, pistas ni encima
+    // de un stand: ahi estan los aviones. Se queda el tramo libre mas largo.
+    let path = f.path;
+    if (service) {
+      let best: Pt[] = [];
+      let run: Pt[] = [];
+      const flush = () => {
+        if (run.length > best.length) best = run;
+        run = [];
+      };
+      for (let d = 0; d <= rawLen; d += 8) {
+        const p = along(f.path, rawCum, Math.min(rawLen, d));
+        if (!inExt([p.x, p.y]) || airside(p.x, p.y) || standClear(p.x, p.y)) flush();
+        else run.push([p.x, p.y]);
+      }
+      flush();
+      if (best.length < 8) continue;
+      path = best;
+    } else if (f.path.some((p) => !inExt(p))) {
+      path = f.path.filter(inExt);
+      if (path.length < 2) continue;
+    }
+    const cum = cumOf(path), len = cum[cum.length - 1];
+    if (len < 80) continue;
     const w = f.width ?? 8;
     const add = (off: number, dir: 1 | -1) => plan.lanes.push({
-      path: f.path, cum, len, off, dir, truck: service, mps: service ? 7 : w >= 20 ? 20 : 12,
+      path, cum, len, off, dir, truck: service, mps: service ? 7 : w >= 20 ? 20 : 12,
       ...(elevatedRoad(f) && len >= MIN_BRIDGE_M ? { bridge: true } : {}),
     });
     // Autopista y avenida: carriles en el sentido de la via de OSM. El resto,
@@ -228,6 +275,8 @@ export function planLife(features: GeoFeature[]): LifePlan {
   }
 
   const rails = joinLines(features.filter((f) => f.kind === "rail" && f.bridge && f.path.length >= 2).map((f) => f.path))
+    .map((path) => path.filter(inExt))
+    .filter((path) => path.length >= 2)
     .map((path) => { const cum = cumOf(path); return { path, cum, len: cum[cum.length - 1] }; })
     .filter((r) => r.len > 900).sort((a, b) => b.len - a.len).slice(0, 2);
   const station = stationOf(features);

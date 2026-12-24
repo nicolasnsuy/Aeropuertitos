@@ -151,14 +151,47 @@ describe("transito (Fase 32)", () => {
   it("Carrasco: las calles de barrio y terciarias no llevan autos", () => {
     const feats = geo("SUMU");
     const lanes = planLife(feats).lanes.filter((l) => !l.truck);
-    const narrow = new Set(feats.filter((f) => f.kind === "road" && (f.width ?? 8) < 11).map((f) => f.path));
+    const narrow = feats.filter((f) => f.kind === "road" && (f.width ?? 8) < 11);
     expect(lanes.length).toBeGreaterThan(0);
-    expect(lanes.some((l) => narrow.has(l.path))).toBe(false);
+    expect(lanes.some((l) => narrow.some((f) => f.path === l.path || (
+      l.path.length === f.path.length && l.path.every((p, i) => p[0] === f.path[i][0] && p[1] === f.path[i][1])
+    )))).toBe(false);
   });
 
   it("IAD: un solo carril por calle de servicio", () => {
     const trucks = planLife(geo("KIAD")).lanes.filter((l) => l.truck);
     expect(trucks.length).toBeGreaterThan(0);
     expect(new Set(trucks.map((l) => l.path)).size).toBe(trucks.length);
+  });
+
+  it("IAD: los camiones de servicio no circulan por taxiways ni pistas", () => {
+    const feats = geo("KIAD");
+    const trucks = planLife(feats).lanes.filter((l) => l.truck);
+    const strips = feats.filter((f) => f.kind === "taxiway" || f.kind === "runway");
+    let hits = 0;
+    let samples = 0;
+    for (const lane of trucks) {
+      for (let d = 0; d <= lane.len; d += 10) {
+        const p = along(lane.path, lane.cum, d);
+        const x = p.x - p.uy * lane.off;
+        const y = p.y + p.ux * lane.off;
+        samples++;
+        const onStrip = strips.some((f) => {
+          const half = (f.width && f.width > 0 ? f.width : f.kind === "runway" ? 45 : 18) / 2 + 2;
+          for (let i = 1; i < f.path.length; i++) {
+            const a = f.path[i - 1], b = f.path[i];
+            const dx = b[0] - a[0], dy = b[1] - a[1];
+            const l2 = dx * dx + dy * dy;
+            let t = l2 > 0 ? ((x - a[0]) * dx + (y - a[1]) * dy) / l2 : 0;
+            t = Math.max(0, Math.min(1, t));
+            if (Math.hypot(x - (a[0] + t * dx), y - (a[1] + t * dy)) <= half) return true;
+          }
+          return false;
+        });
+        if (onStrip) hits++;
+      }
+    }
+    expect(samples).toBeGreaterThan(20);
+    expect(hits).toBe(0);
   });
 });
